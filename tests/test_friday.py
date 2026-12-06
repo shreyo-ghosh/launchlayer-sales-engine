@@ -125,7 +125,7 @@ class Review(unittest.TestCase):
         rows=[dict(properties=dict(description=tag,closedate=now.isoformat(),deal_currency_code="INR",amount="900")) for tag in ["[FRIDAY:li-one]","[FRIDAY:li-one] [FRIDAY:li-two]","private"]]
         def response(d):
             return io.BytesIO(f.json.dumps(d).encode())
-        info=dict(hubId=123,scopes=["crm.objects.deals.read"])
+        info=dict(portalId=123)
         send.side_effect=[response(info)]
         with self.assertRaises(ValueError):
             f.sales_review([p],"test",now)
@@ -133,6 +133,8 @@ class Review(unittest.TestCase):
         with patch.object(f.hashlib,"sha256") as sha:
             sha.return_value.hexdigest.return_value="fd2dfa0313a6823926322bf3da8ec00bfbaad7972ca47e14de9235b7064f0bc9"
             summary=f.sales_review([p],"test",now)
+        self.assertEqual(send.call_args_list[0].args[0].get_method(),"GET")
+        self.assertEqual(send.call_args_list[0].args[0].get_header("Authorization"),"Bearer test")
         self.assertIn("INR 900.00",summary)
         self.assertEqual(p["latest"]["wins"],1)
         self.assertNotIn("private",str(p))

@@ -16,7 +16,7 @@ New LinkedIn campaign links carry a post-specific Calendly UTM tag. In Mumbai, s
 
 ## Closed sales
 
-Give the LaunchLayer HubSpot private app only crm.objects.deals.read. Store its token in Mumbai as a Standard SecureString at /launchlayer/hubspot/deals-read. AWS verifies the account, rejects write scopes and flags incomplete results above 100 closed-won deals.
+In LaunchLayer HubSpot, open Development ? Keys ? Service Keys. Create a service key with only crm.objects.deals.read. Store its token in Mumbai as a Standard SecureString at /launchlayer/hubspot/deals-read. AWS verifies the account ID before searching deals and flags incomplete results above 100 closed-won deals.
 
 When a deal has a verified source, copy the campaign tag shown in FRIDAY into its HubSpot description. Attribution requires one matching tag and a close date after publication. Only aggregate counts and amounts by currency are retained. Closed deal value does not establish payment.
 

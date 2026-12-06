@@ -175,20 +175,17 @@ def replenish(data, now, key, reserve):
 
 def sales_review(posts, token, now):
     from decimal import Decimal
-    def post(path, body, auth=True):
-        headers = {"Content-Type": "application/json"}
-        if auth:
-            headers["Authorization"] = "Bearer " + token
-        req = urllib.request.Request("https://api.hubapi.com/" + path, json.dumps(body).encode(), headers)
+    def request(path, body=None):
+        headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token}
+        req = urllib.request.Request("https://api.hubapi.com/" + path, json.dumps(body).encode() if body else None, headers)
         with urllib.request.urlopen(req, timeout=3) as response:
             return json.load(response)
-    info = post("oauth/v2/private-apps/get/access-token-info", {"tokenKey": token}, False)
-    if (hashlib.sha256(str(info["hubId"]).encode()).hexdigest() != "fd2dfa0313a6823926322bf3da8ec00bfbaad7972ca47e14de9235b7064f0bc9"
-            or "crm.objects.deals.read" not in info["scopes"] or any("write" in s for s in info["scopes"])):
-        raise ValueError("Unexpected CRM account or permissions")
+    info = request("account-info/v3/details")
+    if hashlib.sha256(str(info["portalId"]).encode()).hexdigest() != "fd2dfa0313a6823926322bf3da8ec00bfbaad7972ca47e14de9235b7064f0bc9":
+        raise ValueError("Unexpected CRM account")
     query = {"filterGroups": [{"filters": [{"propertyName": "hs_is_closed_won", "operator": "EQ", "value": "true"}]}],
              "properties": ["description", "amount", "deal_currency_code", "closedate"], "limit": 100}
-    result = post("crm/v3/objects/deals/search", query)
+    result = request("crm/v3/objects/deals/search", query)
     if result["total"] != len(result["results"]):
         raise ValueError("Partial sales data")
     tracked = {p["campaign"]: p for p in posts if p.get("campaign") and p["state"] == "published"}
