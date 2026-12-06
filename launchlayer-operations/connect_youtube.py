@@ -1,5 +1,6 @@
 """Run locally. Google prompts the channel owner in the default browser."""
 import base64
+import argparse
 import hashlib
 import json
 import secrets
@@ -16,7 +17,24 @@ ACCOUNT_HASH = "f2e100ac81b307d8821f06c4aa046688e17ff005b52d7b691b4f13eb47c61b14
 CHANNEL = "UCOafZATka7QRig0GFKX9n6w"
 
 
-def connect():
+def save_credentials(aws, config, renew):
+    name = "/launchlayer/youtube/oauth"
+    args = ["ssm", "put-parameter", "--name", name, "--type", "SecureString", "--tier", "Standard"]
+    if renew:
+        old = json.loads(subprocess.check_output(aws + ["ssm", "get-parameter", "--name", name,
+                                                       "--with-decryption", "--output", "json"]))["Parameter"]
+        if old["Type"] != "SecureString" or json.loads(old["Value"])["client_id"] != config["client_id"]:
+            raise SystemExit("Existing parameter does not match this OAuth client. Nothing changed.")
+        args.append("--overwrite")
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder)/"secret"
+        path.write_bytes(json.dumps(config).encode())
+        saved = subprocess.run(aws + args + ["--value", "file://"+str(path)], capture_output=True)
+        if saved.returncode:
+            raise SystemExit("Credential save failed. Check AWS permissions and renewal mode.")
+
+
+def connect(renew=False):
     client = json.loads((Path.home()/"Downloads/launchlayer-youtube.json").read_text(encoding="utf8"))["installed"]
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(48)
@@ -65,16 +83,11 @@ def connect():
     identity = json.loads(subprocess.check_output(aws+["sts","get-caller-identity","--output","json"]))
     if ":user/" not in identity["Arn"] or hashlib.sha256(identity["Account"].encode()).hexdigest() != ACCOUNT_HASH:
         raise SystemExit("Unexpected AWS identity.")
-    with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder)/"secret"
-        path.write_bytes(json.dumps(config).encode())
-        saved = subprocess.run(aws+["ssm","put-parameter","--name","/launchlayer/youtube/oauth",
-                                   "--type","SecureString","--tier","Standard","--value","file://"+str(path)],
-                               capture_output=True)
-        if saved.returncode:
-            raise SystemExit("SecureString creation failed. No existing credentials were overwritten.")
+    save_credentials(aws, config, renew)
     print("Verified Launch Layer and stored its OAuth credentials in Mumbai.")
 
 
 if __name__ == "__main__":
-    connect()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--renew", action="store_true", help="Replace the same client's expired authorization")
+    connect(parser.parse_args().renew)

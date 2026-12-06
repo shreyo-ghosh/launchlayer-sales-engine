@@ -16,7 +16,7 @@ New LinkedIn campaign links carry a post-specific Calendly UTM tag. In Mumbai, s
 
 ## YouTube community
 
-Enable YouTube Data API v3 in the LaunchLayer Google project. Download a Desktop OAuth client as ~/Downloads/launchlayer-youtube.json outside Git. Run python launchlayer-operations/connect_youtube.py locally and choose the Launch Layer channel. The helper uses a loopback callback with PKCE, verifies channel ownership and saves a Standard SecureString in Mumbai. The YouTube force-ssl scope allows comment writes. Revoke access through Google Account permissions when disconnecting.
+Enable YouTube Data API v3 in the LaunchLayer Google project. Download a Desktop OAuth client as ~/Downloads/launchlayer-youtube.json outside Git. Run python launchlayer-operations/connect_youtube.py locally and choose the Launch Layer channel. The helper uses a loopback callback with PKCE, verifies channel ownership and saves a Standard SecureString in Mumbai. The YouTube force-ssl scope allows comment writes. External apps in Testing can require consent again after seven days. To renew the same client, run python launchlayer-operations/connect_youtube.py --renew and select Launch Layer again. The default command never overwrites a stored key. Revoke access through Google Account permissions when disconnecting.
 
 Each AWS review inspects up to 50 recent published threads. Only tracked videos with an unanswered top-level comment matching one of four exact questions are eligible. One reply per review at most. A reserved comment stays blocked if a write is uncertain. Check YouTube Studio for unmatched questions and failures. Direct native video uploads are not enabled.
 
