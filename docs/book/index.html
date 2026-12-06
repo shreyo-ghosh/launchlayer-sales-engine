@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>LaunchLayer · Delivery review</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% 5%,#123c50,transparent 62%),#071421;color:#edf9ff;font:18px/1.55 system-ui,sans-serif;min-height:100vh;display:grid;place-items:center}
+main{width:min(680px,91vw);padding:clamp(22px,5vw,54px);border:1px solid #28516a;border-radius:22px;background:#081b2bed;box-shadow:0 26px 90px #020a1370}
+header{display:flex;align-items:center;gap:12px;color:#72f1d4;font:700 15px monospace;letter-spacing:.15em}
+svg{width:38px}h1{font-size:clamp(34px,6vw,55px);letter-spacing:-.045em;line-height:1.08;margin:32px 0 18px}p{color:#c0d5e4}aside{border-left:3px solid #71ebcf;padding-left:18px;margin:28px 0}
+a{color:#88e6ff}a#book{display:inline-block;background:#76f4d6;color:#052024;padding:15px 22px;border-radius:9px;text-decoration:none;font-weight:700}a:focus-visible{outline:3px solid white;outline-offset:4px}footer{margin-top:22px;font-size:14px;color:#b7c9d9}
+</style>
+<main>
+<header><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M3 27 20 18 37 27 20 36Z M3 18 20 9 37 18" stroke="currentColor" stroke-width="3" fill="none"/></svg>LAUNCHLAYER</header>
+<h1 id="headline">Where is your next release getting stuck?</h1>
+<p>Bring one cloud or deployment problem to a 30-minute call with LaunchLayer. We’ll walk through what changed, what you’ve tried and which check to run next.</p>
+<aside id="prompt">Come with a short description of the issue and its impact on your team. Leave out passwords, customer data and private logs.</aside>
+<a id="book" href="https://calendly.com/launchlayer-techh/30min">Choose a time on Calendly →</a>
+<footer>Prefer email? <a href="mailto:launchlayer.techh@gmail.com">launchlayer.techh@gmail.com</a></footer>
+</main>
+<script>
+const tag=location.hash.slice(1);
+if(/^(yt|ig)-(cost|probes|rollback)$/.test(tag)){
+ const [source,topic]=tag.split('-');
+ document.getElementById('headline').textContent={
+ cost:'What changed on your AWS bill?',
+ probes:'Running pods, but requests still fail?',
+ rollback:'Can your team reverse the next release?'}[topic];
+ const book=document.getElementById('book');
+ const url=new URL(book.href);
+ url.search=new URLSearchParams({utm_source:source==='ig'?'instagram':'youtube',utm_medium:'organic_social',utm_campaign:'delivery_review',utm_content:tag});
+ book.href=url.href;
+}
+</script></html>
