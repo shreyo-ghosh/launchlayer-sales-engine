@@ -63,7 +63,7 @@ def observe(token, actor, posts, now, reserve, answer):
     return f"Instagram · {len(tracked)} matched posts · {checked} inbound · {sent} replies · {pending} for review"
 
 
-def reel(data, now, reserve, token, actor, videos, read):
+def reel(data, now, reserve, token, actor, videos, read, media_url=None):
     posts = [p for p in data["posts"] if p["channel"] == "Instagram"]
     if not posts or any(p["state"] != "published" for p in posts):
         return None
@@ -79,7 +79,7 @@ def reel(data, now, reserve, token, actor, videos, read):
         for slug, topic, title, tip, digest in videos:
             if (focus and topic != focus) or any(p.get("clip") == slug for p in posts):
                 continue
-            url = "https://shreyo-ghosh.github.io/launchlayer-sales-engine/videos/"+slug+".mp4"
+            url = media_url(slug) if media_url else "https://shreyo-ghosh.github.io/launchlayer-sales-engine/videos/"+slug+".mp4"
             if hashlib.sha256(read(url)).hexdigest() != digest:
                 return "Instagram media mismatch. Publishing held."
             if not reserve("video#Instagram#"+slug):

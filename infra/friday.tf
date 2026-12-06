@@ -14,6 +14,10 @@ data "archive_file" "friday" {
   type        = "zip"
   output_path = "${path.module}/friday.zip"
   source {
+    content  = file("${path.module}/../src/studio.py")
+    filename = "studio.py"
+  }
+  source {
     content  = file("${path.module}/../src/instagram.py")
     filename = "instagram.py"
   }
@@ -44,12 +48,12 @@ resource "aws_iam_role_policy" "friday" {
   for_each = local.friday
   role     = aws_iam_role.friday[each.key].id
   name     = "manager"
-  policy = jsonencode({ Version = "2012-10-17", Statement = [
+  policy = jsonencode({ Version = "2012-10-17", Statement = concat([
     { Effect = "Allow", Action = "budgets:ViewBudget", Resource = "arn:aws:budgets::${var.account_id}:budget/${aws_budgets_budget.account.name}" },
     { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "arn:aws:logs:ap-south-1:${var.account_id}:log-group:${aws_cloudwatch_log_group.friday[each.key].name}:log-stream:*" },
     { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = local.ledger_arn, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["friday#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
     { Effect = "Allow", Action = "ssm:GetParameter", Resource = ["arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/publora/secure-key", "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/calendly/read-token", "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/hubspot/deals-read", "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/youtube/oauth", "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/instagram/access-token"] }
-  ] })
+  ], var.enable_video_studio ? [{ Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject"], Resource = "arn:aws:s3:::${aws_s3_bucket.artifacts[0].bucket}/friday/*" }] : []) })
 }
 resource "aws_lambda_function" "friday" {
   for_each         = local.friday
@@ -60,10 +64,11 @@ resource "aws_lambda_function" "friday" {
   handler          = "friday_cloud.handler"
   filename         = data.archive_file.friday[each.key].output_path
   source_code_hash = data.archive_file.friday[each.key].output_base64sha256
-  timeout          = 90
-  memory_size      = 128
+  timeout          = var.enable_video_studio ? 150 : 90
+  memory_size      = var.enable_video_studio ? 1024 : 128
+  layers           = var.enable_video_studio ? [aws_lambda_layer_version.studio[0].arn] : []
   environment {
-    variables = { TABLE = aws_dynamodb_table.ledger.name, ACCESS_HASH = var.friday_hash }
+    variables = { TABLE = aws_dynamodb_table.ledger.name, ACCESS_HASH = var.friday_hash, MEDIA_BUCKET = var.enable_video_studio ? aws_s3_bucket.artifacts[0].bucket : "" }
   }
   depends_on = [aws_iam_role_policy.friday]
 }
@@ -129,4 +134,21 @@ resource "aws_cloudwatch_event_target" "review" {
 }
 output "friday_url" {
   value = try("${aws_apigatewayv2_api.friday["manager"].api_endpoint}/friday", null)
+}
+
+variable "enable_video_studio" {
+  type    = bool
+  default = false
+  validation {
+    condition     = !var.enable_video_studio || (var.enable_artifact_bucket && var.friday_hash != "")
+    error_message = "The video studio requires the private bucket and FRIDAY."
+  }
+}
+resource "aws_lambda_layer_version" "studio" {
+  count                    = var.enable_video_studio ? 1 : 0
+  layer_name               = "launchlayer-video-studio"
+  compatible_architectures = ["arm64"]
+  compatible_runtimes      = ["python3.12"]
+  filename                 = "${path.module}/media-layer.zip"
+  source_code_hash         = var.enable_video_studio ? filebase64sha256("${path.module}/media-layer.zip") : null
 }

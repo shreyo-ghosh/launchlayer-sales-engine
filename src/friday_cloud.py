@@ -113,6 +113,40 @@ VIDEOS = [
     ("rollback", "rollback", "Can your team undo a database release?", "In staging, write test data with the new version and try reading it with the old one. Record the last safe rollback point.", "109cdfb537f78437758ffdf3b20f41701ae3d00c3ccdcf494eda870c6a5206a4")]
 
 
+def library(data):
+    return VIDEOS + data.get("renders", [])
+
+
+def media_url(slug):
+    if re.fullmatch(r"(cost|probes|rollback)[1-3]",slug):
+        import boto3
+        from botocore.config import Config
+        client = boto3.client("s3", region_name="ap-south-1", config=Config(signature_version="s3v4"))
+        return client.generate_presigned_url("get_object", Params={"Bucket":os.environ["MEDIA_BUCKET"],
+            "Key":"friday/"+slug+".mp4"}, ExpiresIn=3600)
+    return "https://shreyo-ghosh.github.io/launchlayer-sales-engine/videos/"+slug+".mp4"
+
+
+def produce(data, now):
+    import boto3
+    from studio import render
+    existing = {v[0] for v in library(data)}
+    preferred, _ = editorial_choice(data,now,"YouTube")
+    for topic in sorted(DRILLS,key=lambda t:t!=preferred):
+        for index,(hook,exercise,outcome) in enumerate(DRILLS[topic],1):
+            slug = {"cloud cost":"cost","containers":"probes","rollback":"rollback"}[topic]+str(index)
+            if slug in existing:
+                continue
+            first, second = exercise.split(". ",1)
+            raw = render(topic,[hook,first+".",second,outcome])
+            digest = hashlib.sha256(raw).hexdigest()
+            boto3.client("s3").put_object(Bucket=os.environ["MEDIA_BUCKET"],Key="friday/"+slug+".mp4",
+                                        Body=raw,ContentType="video/mp4",ServerSideEncryption="AES256")
+            data.setdefault("renders",[]).append([slug,topic,hook,outcome,digest])
+            return {"clip":slug,"bytes":len(raw),"sha256":digest}
+    return {"status":"library complete"}
+
+
 def video_slot(data, now, quota):
     for channel in ("Instagram", "YouTube"):
         posts = [p for p in data["posts"] if p["channel"] == channel]
@@ -126,14 +160,14 @@ def video_slot(data, now, quota):
             continue
         focus = data.get("focus", {}).get(channel)
         signal, _ = editorial_choice(data, now, channel)
-        for clip in sorted(VIDEOS, key=lambda entry: entry[1] != signal):
+        for clip in sorted(library(data), key=lambda entry: entry[1] != signal):
             if (not focus or clip[1] == focus) and not any(p.get("clip") == clip[0] for p in posts):
                 return channel, due, clip
 
 
 def submit_video(data, slot, headers, reserve):
     channel, due, (slug, topic, title, tip, digest) = slot
-    url = "https://shreyo-ghosh.github.io/launchlayer-sales-engine/videos/" + slug + ".mp4"
+    url = media_url(slug)
     if hashlib.sha256(read(url)).hexdigest() != digest:
         return "Video checksum failed. Publishing held."
     instagram = channel == "Instagram"
@@ -160,14 +194,14 @@ def submit_video(data, slot, headers, reserve):
 def native_short(data, now, reserve, native):
     yt, token = native
     horizon = (now + timedelta(days=7)).isoformat()
-    slot = video_slot({"research":data.get("research", {}), "posts":[p for p in data["posts"] if p["channel"] == "YouTube"],
+    slot = video_slot({"renders":data.get("renders", []),"research":data.get("research", {}), "posts":[p for p in data["posts"] if p["channel"] == "YouTube"],
                        "focus":data.get("focus", {})}, now,
                       {"scheduleHorizon":{"maxScheduledDate":horizon},
                        "monthlyPosts":{"periodEnd":(now+timedelta(days=8)).isoformat()}})
     if not slot:
         return "YouTube has no eligible weekly slot or unused clip."
     _, due, (slug, topic, title, tip, digest) = slot
-    media = read("https://shreyo-ghosh.github.io/launchlayer-sales-engine/videos/" + slug + ".mp4")
+    media = read(media_url(slug))
     if hashlib.sha256(media).hexdigest() != digest:
         return "YouTube held for video integrity review."
     if not reserve("video#YouTube#" + slug):
@@ -181,17 +215,7 @@ def native_short(data, now, reserve, native):
     return "YouTube direct upload accepted. Awaiting public delivery check."
 
 
-def linkedin_copy(data, now):
-    posts = [p for p in data["posts"] if p["channel"] == "LinkedIn"]
-    choices = [
-        ("cloud cost", "Your client asks why their AWS bill jumped. Before suggesting smaller instances, open Cost Explorer.\n\nCompare the same number of days. Group by service, then region. Check whether usage grew or a discount expired. Those answers lead to different fixes.\n\nWhich line item is hardest to explain to your client?"),
-        ("containers", "Your container is running. The checkout page still times out.\n\nIn staging, trace one slow request from the load balancer to the application. Compare its duration with a database call. Then check whether the readiness probe reflects the failure you just observed.\n\nWhere does your team lose visibility between the browser and the database?"),
-        ("rollback", "A release checklist says ‘roll back if needed’. Who decides what needed means?\n\nBefore the next client launch, agree on a measurable stop signal, name the decision maker and rehearse restoring the previous version in staging. Check database compatibility separately.\n\nWhat would stop your agency from reversing a release today?")]
-    choices.extend([
-        ("cloud cost", "Which resources should disappear when a client demo ends?\n\nGive temporary environments an owner and an expiry date. At handover, review load balancers, databases and retained snapshots together. Confirm retention requirements before removing anything.\n\nWho signs off on the final inventory?"),
-        ("containers", "How would you tell a slow startup from a broken deployment?\n\nCompare container start times with the first successful readiness checks. A startup probe can allow initialization to finish before liveness checks begin. Test the timing in staging.\n\nWhich dependency takes longest to become ready?"),
-        ("rollback", "Can yesterday’s application read today’s database schema?\n\nTest the previous application version against the proposed schema in staging. Separate adding a new field from dropping the old one. Record the last point where reverting the application is safe.\n\nWho owns that compatibility check on your team?")])
-    drills = {
+DRILLS = {
         "cloud cost": [
             ("A new client doubled traffic. Did serving each order get cheaper?",
              "Filter the workload in Cost Explorer. Divide its cost by successful orders for each of two full weeks. Keep shared costs and refunds consistent.",
@@ -223,8 +247,20 @@ def linkedin_copy(data, now):
              "Hand a teammate the staging runbook without coaching them. Start the clock at the first alert and stop only after a test customer can complete the affected task.",
              "Turn the first ambiguous instruction into a concrete verification step.")]
     }
+
+
+def linkedin_copy(data, now):
+    posts = [p for p in data["posts"] if p["channel"] == "LinkedIn"]
+    choices = [
+        ("cloud cost", "Your client asks why their AWS bill jumped. Before suggesting smaller instances, open Cost Explorer.\n\nCompare the same number of days. Group by service, then region. Check whether usage grew or a discount expired. Those answers lead to different fixes.\n\nWhich line item is hardest to explain to your client?"),
+        ("containers", "Your container is running. The checkout page still times out.\n\nIn staging, trace one slow request from the load balancer to the application. Compare its duration with a database call. Then check whether the readiness probe reflects the failure you just observed.\n\nWhere does your team lose visibility between the browser and the database?"),
+        ("rollback", "A release checklist says ‘roll back if needed’. Who decides what needed means?\n\nBefore the next client launch, agree on a measurable stop signal, name the decision maker and rehearse restoring the previous version in staging. Check database compatibility separately.\n\nWhat would stop your agency from reversing a release today?")]
+    choices.extend([
+        ("cloud cost", "Which resources should disappear when a client demo ends?\n\nGive temporary environments an owner and an expiry date. At handover, review load balancers, databases and retained snapshots together. Confirm retention requirements before removing anything.\n\nWho signs off on the final inventory?"),
+        ("containers", "How would you tell a slow startup from a broken deployment?\n\nCompare container start times with the first successful readiness checks. A startup probe can allow initialization to finish before liveness checks begin. Test the timing in staging.\n\nWhich dependency takes longest to become ready?"),
+        ("rollback", "Can yesterday’s application read today’s database schema?\n\nTest the previous application version against the proposed schema in staging. Separate adding a new field from dropping the old one. Record the last point where reverting the application is safe.\n\nWho owns that compatibility check on your team?")])
     for topic, _, url in TOPICS:
-        for hook, exercise, outcome in drills[topic]:
+        for hook, exercise, outcome in DRILLS[topic]:
             choices.append((topic, f"{hook}\n\nTry this with your team. {exercise}\n\n{outcome}\n\nFurther reading: {url}"))
     used = {p.get("title","")[:90] for p in posts}
     focus = data.get("focus", {}).get("LinkedIn")
@@ -245,7 +281,7 @@ def replenish(data, now, key, reserve, native=None, ig=None):
     if monthly <= 0:
         if monthly == 0 and ig and ctx.get("plan", {}).get("key") == "starter":
             module, token, actor = ig
-            outcome = module.reel(data, now, reserve, token, actor, sorted(VIDEOS, key=lambda clip: clip[1] != editorial_choice(data, now, "Instagram")[0]), read)
+            outcome = module.reel(data, now, reserve, token, actor, sorted(library(data), key=lambda clip: clip[1] != editorial_choice(data, now, "Instagram")[0]), read, media_url)
             if outcome:
                 return summary + " ? " + outcome
         if monthly == 0 and native and ctx.get("plan", {}).get("key") == "starter":
@@ -396,7 +432,7 @@ def youtube_review(posts, now):
     return results
 
 
-def reconcile(posts, key):
+def reconcile(posts, key, videos=VIDEOS):
     inventory = json.loads(read("https://api.publora.com/api/v1/list-posts?limit=100",
                                 {"x-publora-key": key}))
     if not inventory["success"] or inventory["pagination"]["hasNextPage"]:
@@ -431,7 +467,7 @@ def reconcile(posts, key):
             if match:
                 extra.update(campaign=match[1], topic=match[2].replace("-", " "))
         else:
-            for slug, topic, title, tip, _ in VIDEOS:
+            for slug, topic, title, tip, _ in videos:
                 if content.startswith(title + "\n\n" + tip):
                     extra.update(clip=slug, topic=topic)
                     tag = ("ig-" if channel == "Instagram" else "yt-") + slug
@@ -457,7 +493,7 @@ def review(data, now, key, reserve=None, native=None, ig=None):
     ready = True
     if reserve and key:
         try:
-            lines.insert(1, reconcile(data["posts"], key))
+            lines.insert(1, reconcile(data["posts"], key, library(data)))
         except Exception:
             ready = False
             lines.insert(1, "Publishing held · provider inventory could not be reconciled")
@@ -529,7 +565,7 @@ def review(data, now, key, reserve=None, native=None, ig=None):
             else:
                 lines.append("Publishing held until fresh copy or a different focus is available.")
             continue
-        remaining = [v for v in VIDEOS if not any(p.get("clip") == v[0] for p in posts)
+        remaining = [v for v in library(data) if not any(p.get("clip") == v[0] for p in posts)
                      and data.get("focus", {}).get(channel, v[1]) == v[1]]
         lines.append(f"{len(remaining)} unused videos available under current focus.")
         topic, tip, url = next((item for item in TOPICS if item[0] == preferred), TOPICS[(now.toordinal()+i) % len(TOPICS)])
@@ -586,7 +622,10 @@ def handler(event, context):
     action = event["action"]
     if action == "status":
         return reply(200, dict(data, team=TEAM))
-    if action == "seed" and not http and not data["posts"]:
+    if action == "render" and not http:
+        result = produce(data, now)
+        data["studio"] = result
+    elif action == "seed" and not http and not data["posts"]:
         data["posts"] = event["posts"]
     elif action == "review" and not http:
         try:
@@ -652,6 +691,13 @@ def handler(event, context):
             data["instagram_status"] = instagram.observe(token, actor, data["posts"], now, reserve, youtube.answer)
         except Exception:
             data["instagram_status"] = "Instagram native review unavailable. Check Meta access."
+        if (os.environ.get("MEDIA_BUCKET") and now.hour == 8 and now.weekday() == 0
+                and data.get("render_day") != now.date().isoformat() and context.get_remaining_time_in_millis() > 85000):
+            try:
+                data["studio"] = produce(data, now)
+                data["render_day"] = now.date().isoformat()
+            except Exception:
+                data["studio"] = {"status":"Render failed. Existing clips retained."}
         review(data, now, key, reserve, native, ig)
     elif action == "queue":
         msg = event.get("message")
@@ -672,4 +718,4 @@ def handler(event, context):
         return reply(400, {})
     table.put_item(Item={"pk": "friday#manager", "rev": rev+1, "data": json.dumps(data, ensure_ascii=False)},
                    ConditionExpression="attribute_not_exists(pk) OR rev = :old", ExpressionAttributeValues={":old": rev})
-    return reply(200, {"revision": rev+1})
+    return reply(200, result if action == "render" else {"revision": rev+1})
