@@ -70,6 +70,53 @@ def editorial_choice(data, now):
     return topic, f"Tentative focus: {topic} · {best:.2f} active bookings per post in 72 hours. Retest with a new example."
 
 
+VIDEOS = [
+    ("cost", "cloud cost", "Why did your AWS bill jump?", "Compare equal periods in Cost Explorer. Filter by service, region and usage type before changing infrastructure.", "d4dc19d4b66b9a4986c23fe368eb6a8d4b82d47281f4734d8f946fdd54590cb4"),
+    ("probes", "containers", "Kubernetes probes in 20 seconds", "A running pod might still be warming up. Check startup, readiness and liveness before changing thresholds.", "a2e16557b4439cec309b6d7138b98df2c6783bf3e72694ad593522577bd6986b"),
+    ("rollback", "rollback", "Can your team undo a database release?", "In staging, write test data with the new version and try reading it with the old one. Record the last safe rollback point.", "109cdfb537f78437758ffdf3b20f41701ae3d00c3ccdcf494eda870c6a5206a4")]
+
+
+def video_slot(data, now, quota):
+    for channel in ("Instagram", "YouTube"):
+        posts = [p for p in data["posts"] if p["channel"] == channel]
+        if not posts or any(p["state"] != "published" for p in posts):
+            continue
+        last = max(datetime.fromisoformat(p["at"]) for p in posts)
+        due = (last.astimezone(IST)+timedelta(days=7)).replace(hour=19, minute=0, second=0, microsecond=0)
+        if due <= now+timedelta(hours=1):
+            due = (now+timedelta(days=1)).replace(hour=19, minute=0, second=0, microsecond=0)
+        if due > datetime.fromisoformat(quota["scheduleHorizon"]["maxScheduledDate"]) or due >= datetime.fromisoformat(quota["monthlyPosts"]["periodEnd"]):
+            continue
+        focus = data.get("focus", {}).get(channel)
+        for clip in VIDEOS:
+            if (not focus or clip[1] == focus) and not any(p.get("clip") == clip[0] for p in posts):
+                return channel, due, clip
+
+
+def submit_video(data, slot, headers, reserve):
+    channel, due, (slug, topic, title, tip, digest) = slot
+    url = "https://shreyo-ghosh.github.io/launchlayer-sales-engine/videos/" + slug + ".mp4"
+    if hashlib.sha256(read(url)).hexdigest() != digest:
+        return "Video checksum failed. Publishing held."
+    instagram = channel == "Instagram"
+    settings = ({"instagram": {"videoType": "REELS", "shareToFeed": True}} if instagram else
+                {"youtube": {"privacy": "public", "title": title, "madeForKids": False}})
+    cta = "Save this for your next client handover. Which check do you use?" if instagram else "What would you check next? #Shorts"
+    payload = dict(content=title + "\n\n" + tip + "\n\n" + cta, platforms=[PAGES[channel]],
+                   scheduledTime=due.isoformat(), mediaUrls=[url], platformSettings=settings)
+    if not reserve("video#" + channel + "#" + slug):
+        return channel + " · reconcile the previous video submission before retrying"
+    req = urllib.request.Request("https://api.publora.com/api/v1/create-post", json.dumps(payload).encode(),
+                                 {**headers, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=8) as response:
+        result = json.load(response)
+    if not re.fullmatch("[a-f0-9]{24}", result["postGroupId"]) or not result.get("scheduledTime"):
+        raise ValueError()
+    data["posts"].append(dict(group=result["postGroupId"], channel=channel, state="scheduled",
+                              at=result["scheduledTime"], title=title, topic=topic, clip=slug))
+    return "Submitted " + channel + " · " + title + " · awaiting delivery verification"
+
+
 def replenish(data, now, key, reserve):
     if not key:
         return "Publishing paused. No provider connection."
@@ -82,6 +129,9 @@ def replenish(data, now, key, reserve):
         return summary + " · AWS draft backlog only. Native credentials required. Reset " + q["monthlyPosts"]["resetAt"]
     if slots <= 0 or not ctx["features"]["publishing"] or ctx["plan"]["key"] != "starter":
         return summary
+    slot = video_slot(data, now, q)
+    if slot:
+        return submit_video(data, slot, headers, reserve)
     posts = [p for p in data["posts"] if p["channel"] == "LinkedIn"]
     if not posts or any(p["state"] != "published" for p in posts):
         return summary
@@ -124,7 +174,8 @@ def replenish(data, now, key, reserve):
 
 
 def bookings(posts, token, now):
-    headers = {"Authorization": "Bearer " + token}
+    headers = {"Authorization": "Bearer " + token, "Accept": "application/json",
+               "User-Agent": "LaunchLayer-FRIDAY/1.0 (launchlayer.techh@gmail.com)"}
     def fetch(path):
         return json.loads(read("https://api.calendly.com/" + path, headers))
     user = fetch("users/me")["resource"]
@@ -292,7 +343,8 @@ def handler(event, context):
             key = None
         def reserve(previous):
             try:
-                table.put_item(Item={"pk": "friday#linkedin#" + previous, "at": now.isoformat()},
+                prefix = "friday#" if previous.startswith("video#") else "friday#linkedin#"
+                table.put_item(Item={"pk": prefix + previous, "at": now.isoformat()},
                                ConditionExpression="attribute_not_exists(pk)")
                 return True
             except Exception:

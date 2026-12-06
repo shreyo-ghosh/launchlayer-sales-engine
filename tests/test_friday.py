@@ -90,3 +90,29 @@ class Review(unittest.TestCase):
         self.assertIsNone(f.editorial_choice(d,now+f.timedelta(days=1))[0])
         d["focus"]={"LinkedIn":"cloud cost"}
         self.assertEqual(f.editorial_choice(d,now)[0],"cloud cost")
+
+    @patch.object(f.urllib.request, "urlopen")
+    @patch.object(f,"read")
+    def test_video_slots(self, read, send):
+        import io
+        from pathlib import Path
+        now=datetime(2026,12,10,tzinfo=f.IST)
+        q=dict(scheduleHorizon=dict(maxScheduledDate="2026-12-17T00:00:00Z"),monthlyPosts=dict(periodEnd="2027-01-01T00:00:00Z"))
+        for channel in ("Instagram","YouTube"):
+            p=dict(channel=channel,state="scheduled",at="2026-12-09T19:00:00+05:30")
+            d=dict(posts=[p])
+            self.assertIsNone(f.video_slot(d,now,q))
+            p["state"]="published"
+            slot=f.video_slot(d,now,q)
+            read.return_value=b"mismatch"
+            self.assertIn("checksum",f.submit_video(d,slot,{},None))
+            read.return_value=(Path(__file__).resolve().parents[1]/"docs/videos/cost.mp4").read_bytes()
+            send.return_value=io.BytesIO(f.json.dumps(dict(postGroupId="f"*24,scheduledTime=slot[1].isoformat())).encode())
+            f.submit_video(d,slot,{},lambda _:True)
+            payload=f.json.loads(send.call_args.args[0].data)
+            self.assertEqual(payload["platforms"],[f.PAGES[channel]])
+            self.assertIn(channel.lower(),payload["platformSettings"])
+            self.assertIsNone(f.video_slot(d,now,q))
+            d["posts"][-1]["state"]="published"
+            q["scheduleHorizon"]["maxScheduledDate"]="2026-12-24T00:00:00Z"
+            self.assertEqual(f.video_slot(d,now+f.timedelta(days=7),q)[2][0],"probes")
