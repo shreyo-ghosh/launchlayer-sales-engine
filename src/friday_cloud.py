@@ -641,10 +641,16 @@ def handler(event, context):
     rev = int(item.get("rev", 0))
     data = json.loads(item.get("data", '{"posts":[],"orders":[],"journal":"","status":"Waiting for review"}'))
     action = event["action"]
+    if action == "gemini_week" and not http:
+        import gemini_week
+        return reply(*gemini_week.prepare(table, now, boto3))
     if action == "ask" and http:
         import friday_voice
         return reply(*friday_voice.ask(event, data, TEAM, table, now, context, boto3))
     if action == "status":
+        batch = table.get_item(Key={"pk":"friday#drafts#2026-12-07"}, ConsistentRead=True).get("Item", {})
+        if batch.get("drafts"):
+            data["geminiWeek"] = json.loads(batch["drafts"])
         return reply(200, dict(data, team=TEAM))
     if action == "preview" and http:
         clip = next((v for v in library(data) if v[0] == event.get("clip")), None)

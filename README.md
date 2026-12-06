@@ -1,5 +1,11 @@
 # LaunchLayer · FRIDAY and the sales engine
 
+## Gemini drafts for December 10–13, 2026
+
+Sign in and open **Gemini drafts** below the daily review. The two LinkedIn drafts and two short video scripts are private. They are stored separately from the publishing queue. The dashboard displays the edited versions. Only the signed AWS Lambda invocation can request this batch. The HTTP interface cannot trigger generation. A completed batch is reused. Scheduled checks never call Gemini.
+
+The campaign uses Gemini 3.1 Flash-Lite with a fixed, public marketing brief and no customer or sales data. The manager reads a single encrypted parameter in Mumbai. Permission expires at the end of December 13 IST. Up to three attempts are allowed for the batch. Use a Google project on the free tier with billing disabled.
+
 ## Talk to FRIDAY
 
 For hands-free conversation, open the dashboard in a private space, sign in and click **Enable hands-free** once per session. Allow microphone access and any English speech pack installation. Say **Hey Friday** and wait for the listening cue, or say **Hey Friday, brief me on sales** in one sentence. Wait for each reply to finish before speaking again. The browser pauses listening during responses. Short context is carried across turns. Nearby people can issue instructions, including confirmations.

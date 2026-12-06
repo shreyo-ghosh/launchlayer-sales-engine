@@ -15,6 +15,10 @@ data "archive_file" "friday" {
   type        = "zip"
   output_path = "${path.module}/friday.zip"
   source {
+    content  = file("${path.module}/../src/gemini_week.py")
+    filename = "gemini_week.py"
+  }
+  source {
     content  = file("${path.module}/../src/friday_voice.py")
     filename = "friday_voice.py"
   }
@@ -54,6 +58,9 @@ resource "aws_iam_role_policy" "friday" {
   role     = aws_iam_role.friday[each.key].id
   name     = "manager"
   policy = jsonencode({ Version = "2012-10-17", Statement = concat([
+    { Effect    = "Allow", Action = "ssm:GetParameter", Resource = "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/gemini/api-key",
+      Condition = { DateLessThan = { "aws:CurrentTime" = "2026-12-13T18:30:00Z" } }
+    },
     { Effect = "Allow", Action = "bedrock:InvokeModel", Resource = local.friday_micro },
     { Effect    = "Allow", Action = "bedrock:InvokeModel",
       Resource  = [for region in ["ap-south-1", "ap-southeast-1", "ap-southeast-2", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3"] : "arn:aws:bedrock:${region}::foundation-model/amazon.nova-micro-v1:0"],

@@ -47,6 +47,8 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <h3>Sales review</h3><p id="sales"></p><p id="calendar"></p><p id="tag" class="muted"></p>
 <h3>AWS budget · ₹500 monthly target</h3><p id="budget"></p><small>Budget alerts do not cap spending.</small>
 <details><summary>Daily review · all channels</summary><pre id="review"></pre></details></section>
+<section id="geminiWeek" hidden><div class="bar"><h2>Gemini drafts</h2><small>10–13 Dec 2026</small></div>
+<p class="muted">Private review · These drafts have not been scheduled.</p><div id="geminiDrafts"></div></section>
 <section><h2>Video studio</h2><select id="clips" aria-label="Rendered tutorial"></select>
 <button id="preview" type="button">Preview video</button>
 <p class="muted" id="videoStatus" role="status">Private preview links expire after five minutes.</p>
@@ -134,6 +136,18 @@ function render(){
  for(const p of posts().filter(p=>p.state==='published'))el('post').add(new Option(date(p.at)+' · '+(p.title||p.group),p.group));
  if([...el('post').options].some(o=>o.value===chosen))el('post').value=chosen;
  renderMetrics();el('review').textContent=state.journal;
+ const drafts=state.geminiWeek||[],container=el('geminiDrafts');
+ el('geminiWeek').hidden=!drafts.length;
+ if(container.dataset.version!==JSON.stringify(drafts)){
+  container.replaceChildren();
+  for(const d of drafts){
+   const details=node('details','');
+   details.append(node('summary',d.day.slice(-2)+' Dec · '+d.channel+' · '+d.title),node('pre',d.copy));
+   if(d.cards.length)details.append(node('small','Video script'),node('pre',d.cards.map((card,i)=>(i+1)+'. '+card).join('\n\n')));
+   container.append(details)
+  }
+  container.dataset.version=JSON.stringify(drafts)
+ }
  el('count').textContent='Instructions · '+state.orders.filter(o=>o.status==='queued').length+' queued';el('orders').replaceChildren();
  for(const o of state.orders){let d=node('div','','entry');d.append(node('b',o.agent+' / '+o.channel),node('small',' · '+o.status),node('p',o.message),node('div',date(o.created),'muted'));if(o.outcome)d.append(node('p',o.outcome));if(o.status==='queued'){let cancel=node('button','Cancel');cancel.onclick=()=>write('cancel',{id:o.id});d.append(cancel)}el('orders').append(d)}
  el('sync').textContent='AWS ledger refreshed '+date(Date.now())+' · External data updates during manager checks.'
