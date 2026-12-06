@@ -78,3 +78,15 @@ class Review(unittest.TestCase):
         with self.assertRaises(ValueError):
             f.bookings([p],"test",now)
         self.assertEqual(p["latest"]["bookings"],1)
+
+    def test_booking_decisions(self):
+        now=datetime(2026,12,12,tzinfo=f.IST)
+        def post(topic,n):
+            return dict(channel="LinkedIn",state="published",topic=topic,booking_window=dict(count=n,checked=now.isoformat()))
+        for a,b in [(0,0),(1,1)]:
+            self.assertIsNone(f.editorial_choice(dict(posts=[post("rollback",a),post("containers",b)]),now)[0])
+        d=dict(posts=[post("rollback",0),post("containers",1)])
+        self.assertEqual(f.editorial_choice(d,now)[0],"containers")
+        self.assertIsNone(f.editorial_choice(d,now+f.timedelta(days=1))[0])
+        d["focus"]={"LinkedIn":"cloud cost"}
+        self.assertEqual(f.editorial_choice(d,now)[0],"cloud cost")

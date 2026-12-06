@@ -50,6 +50,26 @@ def delivery(post, key):
     raise ValueError()
 
 
+def editorial_choice(data, now):
+    focus = data.get("focus", {}).get("LinkedIn")
+    if focus:
+        return focus, "Operator focus: " + focus
+    results = {}
+    for p in data["posts"]:
+        s = p.get("booking_window") or {}
+        if (p["channel"] == "LinkedIn" and p["state"] == "published"
+                and p.get("topic") and s.get("checked") == now.isoformat()):
+            results.setdefault(p["topic"], []).append(s["count"])
+    if len(results) < 2:
+        return None, "Explore another topic. Need two complete 72-hour booking windows on different topics."
+    rates = {t: sum(v)/len(v) for t, v in results.items()}
+    best = max(rates.values())
+    if not best or list(rates.values()).count(best) != 1:
+        return None, "No clear booking lead. Continue testing different topics."
+    topic = max(rates, key=rates.get)
+    return topic, f"Tentative focus: {topic} · {best:.2f} active bookings per post in 72 hours. Retest with a new example."
+
+
 def replenish(data, now, key, reserve):
     if not key:
         return "Publishing paused. No provider connection."
@@ -75,10 +95,17 @@ def replenish(data, now, key, reserve):
         ("cloud cost", "Your client asks why their AWS bill jumped. Before suggesting smaller instances, open Cost Explorer.\n\nCompare the same number of days. Group by service, then region. Check whether usage grew or a discount expired. Those answers lead to different fixes.\n\nWhich line item is hardest to explain to your client?"),
         ("containers", "Your container is running. The checkout page still times out.\n\nIn staging, trace one slow request from the load balancer to the application. Compare its duration with a database call. Then check whether the readiness probe reflects the failure you just observed.\n\nWhere does your team lose visibility between the browser and the database?"),
         ("rollback", "A release checklist says ‘roll back if needed’. Who decides what needed means?\n\nBefore the next client launch, agree on a measurable stop signal, name the decision maker and rehearse restoring the previous version in staging. Check database compatibility separately.\n\nWhat would stop your agency from reversing a release today?")]
+    choices.extend([
+        ("cloud cost", "Which resources should disappear when a client demo ends?\n\nGive temporary environments an owner and an expiry date. At handover, review load balancers, databases and retained snapshots together. Confirm retention requirements before removing anything.\n\nWho signs off on the final inventory?"),
+        ("containers", "How would you tell a slow startup from a broken deployment?\n\nCompare container start times with the first successful readiness checks. A startup probe can allow initialization to finish before liveness checks begin. Test the timing in staging.\n\nWhich dependency takes longest to become ready?"),
+        ("rollback", "Can yesterday’s application read today’s database schema?\n\nTest the previous application version against the proposed schema in staging. Separate adding a new field from dropping the old one. Record the last point where reverting the application is safe.\n\nWho owns that compatibility check on your team?")])
     available = [(t, body) for t, body in choices if body[:90] not in [p["title"][:90] for p in posts]]
     if not available:
         return summary + " · fresh copy needed"
-    topic, body = next((x for x in available if x[0] == data.get("focus", {}).get("LinkedIn")), available[0])
+    preferred, _ = editorial_choice(data, now)
+    if data.get("focus", {}).get("LinkedIn") and not any(t == preferred for t, _ in available):
+        return summary + " · requested topic needs new copy"
+    topic, body = next((x for x in available if x[0] == preferred), available[0])
     campaign = "li-" + due.strftime("%Y%m%d") + "-" + topic.replace(" ", "-")
     body += "\n\nBring one deployment problem to a 30-minute call with LaunchLayer. Book here: "
     body += "https://calendly.com/launchlayer-techh/30min?utm_source=linkedin&utm_medium=organic_social&utm_campaign=delivery_review&utm_content=" + campaign
@@ -106,6 +133,7 @@ def bookings(posts, token, now):
     tracked = {p["campaign"]: p for p in posts if p.get("campaign") and p["state"] == "published"
                and p["channel"] == "LinkedIn" and now - datetime.fromisoformat(p["at"]) <= timedelta(days=30)}
     counts = dict.fromkeys(tracked, 0)
+    early = dict.fromkeys(tracked, 0)
     start = (now - timedelta(days=30)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     events = fetch("scheduled_events?" + urlencode(dict(user=user["uri"], min_start_time=start, status="active", count=100)))
     if events["pagination"].get("next_page") or len(events["collection"]) > 4:
@@ -125,7 +153,11 @@ def bookings(posts, token, now):
                     and tags.get("utm_medium") == "organic_social"
                     and datetime.fromisoformat(guest["created_at"]) >= datetime.fromisoformat(tracked[code]["at"])):
                 counts[code] += 1
+                if datetime.fromisoformat(guest["created_at"]) < datetime.fromisoformat(tracked[code]["at"]) + timedelta(hours=72):
+                    early[code] += 1
     for code, post in tracked.items():
+        if now >= datetime.fromisoformat(post["at"]) + timedelta(hours=72):
+            post["booking_window"] = dict(count=early[code], checked=now.isoformat())
         post["latest"] = dict(post.get("latest") or {}, bookings=counts[code], bookings_at=now.isoformat())
         post["latest"].setdefault("captured", now.isoformat())
     return f"Calendly · {len(events['collection'])} active meetings starting since {start[:10]} · {sum(counts.values())} tagged bookings across {len(tracked)} eligible posts"
@@ -205,6 +237,9 @@ def review(data, now, key, reserve=None):
         measured = [p for p in posts if (p.get("latest") or {}).get("qualified") is not None and p.get("topic")]
         winner = max(measured, key=lambda p: p["latest"]["qualified"], default={})
         preferred = data.get("focus", {}).get(channel) or (winner.get("topic") if winner.get("latest", {}).get("qualified") else None)
+        if channel == "LinkedIn":
+            preferred, decision = editorial_choice(data, now)
+            lines.append(decision)
         topic, tip, url = next((item for item in TOPICS if item[0] == preferred), TOPICS[(now.toordinal()+i) % len(TOPICS)])
         hook = ["Agency delivery leads, what would you check before the next client handover?",
                 "Save this production check for your next deployment.",
