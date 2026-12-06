@@ -40,6 +40,11 @@ def delivery(post, key):
     if (result.get("success") and result.get("postGroupId") == post["group"]
             and result.get("platforms") == [PAGES[post["channel"]]]
             and result.get("status") in ("published", "scheduled", "failed")):
+        records = result.get("posts", [])
+        if result["status"] == "published" and len(records) == 1 and records[0].get("postedId"):
+            post["posted_id"] = records[0]["postedId"]
+            if records[0].get("publishedAt"):
+                post["at"] = datetime.fromisoformat(records[0]["publishedAt"]).isoformat()
         return result["status"]
     raise ValueError()
 
@@ -88,6 +93,36 @@ def replenish(data, now, key, reserve):
     return "Submitted LinkedIn " + topic + " · verify delivery on next pass"
 
 
+def youtube_review(posts, now):
+    channel = PAGES["YouTube"].removeprefix("youtube-")
+    root = ET.fromstring(read("https://www.youtube.com/feeds/videos.xml?channel_id=" + channel))
+    counts = {}
+    for item in root.findall("{*}entry"):
+        stats = item.find(".//{*}statistics")
+        if item.findtext("{*}channelId") == channel and stats is not None and stats.get("views","").isdigit():
+            counts[item.findtext("{*}videoId")] = int(stats.get("views"))
+    results = []
+    for p in posts:
+        if p["channel"] != "YouTube" or p["state"] != "published" or p.get("posted_id") not in counts:
+            continue
+        views = counts[p["posted_id"]]
+        samples = p.setdefault("view_history", {})
+        samples[now.date().isoformat()] = views
+        previous = samples.get((now.date()-timedelta(days=1)).isoformat())
+        p["view_history"] = dict(sorted(samples.items())[-8:])
+        p["latest"] = dict(p.get("latest") or {}, views=views, captured=now.isoformat())
+        change = "baseline" if previous is None else f"{views-previous:+d} since yesterday's last sample"
+        age = (now - datetime.fromisoformat(p["at"])).total_seconds()/3600
+        for h in (24, 48, 72):
+            if h <= age < h+12:
+                checkpoints = p.setdefault("checkpoints", {})
+                if not isinstance(checkpoints.get(str(h)), dict):
+                    checkpoints[str(h)] = {"views": views, "captured": now.isoformat()}
+        p["next_test"] = "Keep the topic fixed. Open the next Short with the failure symptom and compare views at 72 hours."
+        results.append(f'{p["title"]} · {views} public views ({change})')
+    return results
+
+
 def review(data, now, key, reserve=None):
     today = now.date().isoformat()
     lines = [now.strftime("%d %b %Y · %H:%M IST"), "Research · AWS DevOps Blog"]
@@ -104,6 +139,11 @@ def review(data, now, key, reserve=None):
             except Exception:
                 lines.append(p["channel"] + " · delivery verification unavailable")
         p["delivery_check_due"] = p["state"] == "scheduled" and datetime.fromisoformat(p["at"]) <= now
+    try:
+        observations = youtube_review(data["posts"], now)
+        lines.extend(["YouTube public feed", *(observations or ["No matching published video."])])
+    except Exception:
+        lines.append("YouTube feed unavailable. Previous observations retained.")
     if not key:
         lines.append("Publora key unavailable. Queue is last known only.")
     for order in data["orders"]:

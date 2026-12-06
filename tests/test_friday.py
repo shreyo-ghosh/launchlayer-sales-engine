@@ -46,3 +46,17 @@ class Review(unittest.TestCase):
         f.replenish(data,now,"test",lambda _:True)
         send.assert_called_once()
         self.assertEqual(f.json.loads(send.call_args.args[0].data)["platforms"],["linkedin-143744064"])
+
+    @patch.object(f, "read")
+    def test_video_history(self, read):
+        p=dict(channel="YouTube", state="published", posted_id="v", title="Test", latest=None, at="2026-12-06T00:00:00Z")
+        now=datetime(2026,12,7,7,tzinfo=f.IST)
+        xml="<feed><entry><channelId>UCOafZATka7QRig0GFKX9n6w</channelId><videoId>v</videoId><statistics views='130'/></entry></feed>"
+        read.return_value=xml
+        f.youtube_review([p],now)
+        self.assertEqual(p["checkpoints"]["24"]["views"],130)
+        read.return_value=xml.replace("130","146")
+        self.assertIn("+16", f.youtube_review([p],now+f.timedelta(days=1))[0])
+        read.return_value=xml.replace("UCOaf","other")
+        self.assertFalse(f.youtube_review([p],now))
+        self.assertEqual(p["latest"]["views"],146)
