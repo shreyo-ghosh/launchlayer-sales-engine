@@ -2,6 +2,10 @@
 
 ## Talk to FRIDAY
 
+For hands-free conversation, open the dashboard in a private space, sign in and click **Enable hands-free** once per session. Allow microphone access and any English speech pack installation. Say **Hey Friday** and wait for the listening cue, or say **Hey Friday, brief me on sales** in one sentence. Wait for each reply to finish before speaking again. The browser pauses listening during responses. Short context is carried across turns. Nearby people can issue instructions, including confirmations.
+
+Say **go to sleep** to return to wake mode or **stop listening** to turn off the microphone. After 30 seconds of silence FRIDAY waits for the wake phrase again. Hiding the tab, locking FRIDAY or leaving the page stops hands-free mode. This is a foreground browser feature. On-device recognition is the default. If unavailable, **Microphone privacy** offers a separate browser recognition option that may transmit even standby audio to the browser provider. Wake detection and local controls do not call Nova. Each conversational request counts toward the existing allowance.
+
 Open [FRIDAY](https://shreyo-ghosh.github.io/launchlayer-sales-engine/), sign in, select **Open FRIDAY assistant**, then **Talk to FRIDAY**. Allow microphone access on your private device. Tap once per turn or type and select **Ask FRIDAY**. The browser may send audio to its speech recognition service. Spoken replies use installed English voices, preferring Irish English when available. Choose a voice under **Voice and manual commands**. Use a browser with speech recognition, or type if unavailable.
 
 - Ask "Vision, brief me on bookings and sales" or "Spider-Man, draft a LinkedIn post for startup CTOs." Drafts are private suggestions.

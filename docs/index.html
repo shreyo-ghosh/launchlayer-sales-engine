@@ -28,7 +28,13 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <input id="access" type="file" accept=".key"><p id="error" role="alert"></p></section>
 <div class="row" style="margin-bottom:12px"><span id="session" role="status"></span><button hidden id="forget">Forget this device</button></div>
 <div id="workspace" hidden>
-<div class="bar"><button class="primary" id="talkNow">◉ Talk to FRIDAY</button><small>Nova Micro · AWS APAC</small></div>
+<section style="margin-bottom:18px;padding:16px">
+<div class="row"><button class="primary" id="hands" aria-pressed="false">Enable hands-free</button><span class="mono" id="listening" role="status">Microphone off</span><button id="talkNow">Open FRIDAY assistant</button></div>
+<p class="muted">Say “Hey Friday” to begin, “go to sleep” to wait for the wake phrase, or “stop listening” to switch off. Keep this tab visible. Nearby voices can give commands.</p>
+<details><summary>Microphone privacy</summary>
+<p>By default, hands-free mode uses on-device English recognition and may download a speech pack. After waking, transcripts go to Amazon Nova in APAC. After 30 seconds of silence, say “Hey Friday” again.</p>
+<label><input type="checkbox" id="online"> Allow browser recognition instead (may send all microphone audio online, even while waiting)</label></details>
+</section>
 <nav id="channels" aria-label="Channel" class="bar">
 <button data-network="LinkedIn">LinkedIn</button>
 <button data-network="Instagram">Instagram</button>
@@ -48,7 +54,7 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 </div><div class="stack">
 <section><h2>Mission control</h2><form id="form"><label for="scope">Instruction channel</label><select id="scope"><option>LinkedIn</option><option>Instagram</option><option>YouTube</option><option>All channels</option></select><label for="owner">Assign to</label><select id="owner"></select><p id="role"></p>
 <div class="row"><button type="button" id="mic">◉ Talk to FRIDAY</button><label><input type="checkbox" id="speak"> Spoken replies</label></div>
-<p class="muted" id="privacy">Tap once per request. Your browser may process audio online. Transcripts go to Amazon Nova in APAC. Keep secrets out.</p>
+<p class="muted" id="privacy">For a single request, tap the microphone. Your browser may process audio online. For conversation, enable hands-free above. Keep secrets out.</p>
 <textarea required maxlength="1000" id="message" aria-label="Instruction" placeholder="Friday, ask Vision for a sales briefing."></textarea>
 <div class="row"><button class="primary" id="send">Ask FRIDAY →</button><button type="button" id="stopVoice">Stop audio</button></div>
 <details><summary>Voice and manual commands</summary><select id="voice" aria-label="Device voice"></select>
@@ -236,14 +242,20 @@ function voices(){
 }
 if(synth){voices();synth.onvoiceschanged=voices}else el('speak').disabled=true;
 function say(text){
- if(!el('speak').checked||!synth)return;
+ if(!el('speak').checked||!synth||document.hidden)return;
  const v=synth.getVoices().find(v=>v.localService&&v.voiceURI===el('voice').value);
  if(!v)return;
  synth.cancel();const line=new SpeechSynthesisUtterance(text);
- line.voice=v;line.lang=v.lang;line.rate=1.03;synth.speak(line)
+ line.voice=v;line.lang=v.lang;line.rate=1.03;
+ if(handsOn){
+  const id=runId;
+  pauseMic();talking=true;displayMode('Speaking · microphone paused');
+  line.onend=line.onerror=()=>{if(id!==runId)return;talking=false;resumeMic()};
+ }
+ synth.speak(line)
 }
 function stopAudio(){
- synth?.cancel();if(recognizer){recognizer.onresult=null;recognizer.onerror=null;recognizer.abort();recognizer=null;el('feedback').textContent=''}
+ disableHands();synth?.cancel()
 }
 el('stopVoice').onclick=stopAudio;
 el('speak').onchange=()=>{el('speak').dataset.chosen='yes';if(!el('speak').checked)synth?.cancel()};
@@ -252,10 +264,10 @@ function clearProposal(){proposal=null;el('proposal').hidden=true}
 el('decline').onclick=()=>{clearProposal();el('feedback').textContent='Discarded.';say('Discarded.')};
 el('approve').onclick=async()=>{
  if(!proposal||busy)return;
- const order=proposal;clearProposal();await write('queue',order);say(el('feedback').textContent)
+ const order=proposal,id=runId;clearProposal();await write('queue',order);if(id===runId)say(el('feedback').textContent);resumeMic()
 };
 async function ask(spoken){
- const message=el('message').value.trim(),session=access;
+ const message=el('message').value.trim(),session=access,id=runId;
  if(!message||busy||!session)return;
  const cmd=message.toLowerCase().replace(/[.!?]+$/,'').replace(/^friday[, ]+/,'');
  if(proposal&&cmd==='confirm focus'){el('approve').click();return}
@@ -269,21 +281,21 @@ async function ask(spoken){
  try{
   const result=await request('ask',{...fields,message,previous});
   if(session!==access)return;
-  previous=(message+' / '+result.answer).slice(-500);
+  previous=(previous+'\n'+message.slice(0,120)+' / '+result.answer.slice(0,190)).slice(-500);
   el('dialogue').textContent='You · '+message+'\n\nFRIDAY · '+result.answer;
   el('message').value='';el('feedback').textContent='No changes made.';
   el('allowance').textContent='Nova requests left · '+result.remaining.daily+' today / '+result.remaining.monthly+' this month';
   let prompt='';
   if(result.proposal){
    proposal=result.proposal;
-   prompt=proposal.agent+' · '+proposal.channel+' · '+proposal.message+'. Say “confirm focus” or “discard” using the microphone.';
+   prompt=proposal.agent+' · '+proposal.channel+' · '+proposal.message+'. Say “confirm focus” or “discard”.';
    el('decision').textContent=prompt;el('proposal').hidden=false
   }
-  say(result.answer+' '+prompt)
+  if(id===runId)say(result.answer+' '+prompt)
  }catch(e){
   if(e.status===401){removeDevice(session);lock('Please sign in again.');return}
-  el('feedback').textContent=e.status?e.message:'Connection failed. Please retry.';say(el('feedback').textContent)
- }finally{busy=false;el('send').disabled=false}
+  el('feedback').textContent=e.status?e.message:'Connection failed. Please retry.';if(id===runId)say(el('feedback').textContent)
+ }finally{busy=false;el('send').disabled=false;resumeMic()}
 }
 el('talkNow').textContent='Open FRIDAY assistant';
 el('talkNow').onclick=()=>{el('form').scrollIntoView({block:'center'});(Recognition?el('mic'):el('message')).focus({preventScroll:true})};
@@ -302,7 +314,83 @@ el('mic').onclick=()=>{
  r.onresult=e=>{if(recognizer!==r)return;el('message').value=e.results[0][0].transcript;ask(true)};
  try{r.start();el('mic').textContent='Listening · tap to finish';el('feedback').textContent='Listening…'}catch{r.onerror()}
 };
-el('form').onsubmit=e=>{e.preventDefault();ask(false)};
+let handsOn=false,awake=false,talking=false,runId=0,restartTimer,sleepTimer,online=false;
+function displayMode(text){el('listening').textContent=text}
+function pauseMic(){
+ clearTimeout(restartTimer);clearTimeout(sleepTimer);sleepTimer=null;
+ const r=recognizer;recognizer=null;
+ if(r){r.onresult=r.onerror=r.onend=null;try{r.abort()}catch{}}
+ el('mic').textContent='◉ Talk to FRIDAY'
+}
+function disableHands(reason='Microphone off'){
+ runId++;handsOn=awake=talking=false;pauseMic();
+ el('hands').textContent='Enable hands-free';el('hands').setAttribute('aria-pressed','false');
+ el('online').disabled=false;el('mic').disabled=!Recognition;
+ displayMode(reason)
+}
+function standby(){
+ awake=false;clearTimeout(sleepTimer);sleepTimer=null;clearProposal();previous='';
+ displayMode('Waiting for “Hey Friday”')
+}
+function resumeMic(){
+ if(!handsOn||talking||busy||!access||document.hidden)return;
+ clearTimeout(restartTimer);
+ if(awake&&!sleepTimer)sleepTimer=setTimeout(()=>{sleepTimer=null;standby()},30000);
+ restartTimer=setTimeout(listenHands,350)
+}
+function listenHands(){
+ if(!handsOn||talking||busy||recognizer||!access||document.hidden)return;
+ const r=new Recognition();recognizer=r;
+ r.lang='en-US';r.continuous=false;r.interimResults=false;
+ if(!online)r.processLocally=true;
+ displayMode(awake?'Listening for your next question':'Waiting for “Hey Friday”');
+ r.onend=()=>{if(recognizer===r){recognizer=null;resumeMic()}};
+ r.onerror=e=>{
+  if(recognizer!==r||e.error==='no-speech')return;
+  disableHands('Microphone off · '+e.error+'. Check permissions and speech settings.')
+ };
+ r.onresult=e=>{
+  if(recognizer!==r||!handsOn||document.hidden||busy)return;
+  let words=e.results[0][0].transcript.trim();
+  const wake=/^hey[\s,]+friday\b[\s,.!?-]*/i;
+  if(!awake&&!wake.test(words)&&!/^stop listening[.!?]*$/i.test(words))return;
+  words=words.replace(wake,'').trim();
+  pauseMic();
+  if(/^stop listening[.!?]*$/i.test(words)){stopAudio();return}
+  if(/^(go to sleep|goodbye|stand by)[.!?]*$/i.test(words)){standby();resumeMic();return}
+  awake=true;
+  if(!words){displayMode('Ready · ask your question');say('Listening.');resumeMic();return}
+  displayMode('Thinking · microphone paused');
+  el('message').value=words;ask(true).finally(resumeMic)
+ };
+ try{r.start()}catch{disableHands('Microphone off · speech recognition could not start.')}
+}
+el('hands').onclick=async()=>{
+ if(handsOn){stopAudio();return}
+ if(!access||busy||!Recognition)return;
+ stopAudio();const id=runId;handsOn=true;online=el('online').checked;
+ el('hands').textContent='Stop listening';el('hands').setAttribute('aria-pressed','true');
+ el('online').disabled=true;el('mic').disabled=true;
+ if(!el('speak').disabled&&!el('speak').dataset.chosen)el('speak').checked=true;
+ try{
+  if(!online){
+   displayMode('Checking on-device English recognition…');
+   if(!('processLocally' in new Recognition())||!Recognition.available)throw Error();
+   const options={langs:['en-US'],processLocally:true};
+   const status=await Recognition.available(options);
+   if(id!==runId)return;
+   if(status!=='available'){
+    if(status==='unavailable'||!Recognition.install)throw Error();
+    displayMode('Installing English speech pack…');
+    if(!await Recognition.install(options))throw Error()
+   }
+  }
+  if(id===runId)listenHands()
+ }catch{if(id===runId)disableHands('Local speech unavailable. Check Microphone privacy for the online option.')}
+};
+if(!Recognition){el('hands').disabled=true;displayMode('Speech recognition unavailable in this browser')}
+document.addEventListener?.('visibilitychange',()=>{if(document.hidden)stopAudio()});
+el('form').onsubmit=e=>{e.preventDefault();if(handsOn){pauseMic();sleepTimer=null}ask(false).finally(resumeMic)};
 el('owner').onchange=e=>selectAgent(e.target.value);el('post').onchange=renderMetrics;el('refresh').onclick=refresh;
 async function restore(){
  const device=saved();
