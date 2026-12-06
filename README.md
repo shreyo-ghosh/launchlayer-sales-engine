@@ -2,7 +2,7 @@
 
 ## AWS operations and dashboard
 
-[Open FRIDAY](https://shreyo-ghosh.github.io/launchlayer-sales-engine/). Choose the private `friday-access.key` file on your computer. Keep this bearer key outside the repository. Closing the tab clears it from the page. The public Pages site contains only the interface. The API checks a SHA-256 digest before accessing private data.
+[Open FRIDAY](https://shreyo-ghosh.github.io/launchlayer-sales-engine/). On a private browser profile, optionally check **Remember this device for 30 days** before choosing `friday-access.key`. Otherwise each new tab requires the file. Keep the file outside the repository. The browser stores a temporary bearer token in local storage. Anyone using that profile or running scripts on the same GitHub Pages origin can access the dashboard, including its controls. **Forget this device** revokes the session in AWS and removes it locally. Clearing browser data alone only removes the local copy. Sessions expire after 30 days, cannot renew themselves and become invalid when the main key rotates. AWS stores a keyed digest and expiry in the existing ledger.
 
 EventBridge runs the Mumbai Lambda at 08:30, 13:30 and 19:30 IST. It checks tracked Publora deliveries, checks AWS DevOps, Containers and Cloud Financial Management feeds, prepares channel drafts from a reference library and retains seven days of reviews. Open Daily review for results. Choose a channel and enter `focus rollback`, `focus containers` or `focus cloud cost` for the next review. Use `focus auto` to restore evidence-based choices for the selected channels. The journal shows remaining scripts and clips after each scheduling attempt. Other requests are flagged as unsupported. No model inference is used.
 

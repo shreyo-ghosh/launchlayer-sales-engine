@@ -22,7 +22,11 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 </style></head>
 <body><main>
 <header><div class="row"><h1>F.R.I.D.A.Y.</h1><small>LaunchLayer / Social</small></div><div class="row"><span class="mono" id="status">Locked</span><time id="clock"></time><button id="refresh">↻ Refresh</button></div></header>
-<section id="login"><h2>Private workspace</h2><p>Choose your FRIDAY access file to connect to AWS Mumbai. Only the key is sent to the LaunchLayer API. Closing this tab locks the dashboard.</p><input id="access" type="file" accept=".key"><p id="error" role="alert"></p></section>
+<section id="login"><h2>Private workspace</h2><p>Choose friday-access.key to connect to AWS Mumbai.</p>
+<label style="display:block;margin-top:18px;color:#79e8fe"><input type="checkbox" id="remember"> Remember this device for 30 days</label>
+<p style="margin-bottom:18px">Use only on a private browser profile. Anyone using it can open and control FRIDAY. The access file is never saved by the dashboard.</p>
+<input id="access" type="file" accept=".key"><p id="error" role="alert"></p></section>
+<div class="row" style="margin-bottom:12px"><span id="session" role="status"></span><button hidden id="forget">Forget this device</button></div>
 <div id="workspace" hidden><nav id="channels" aria-label="Channel" class="bar">
 <button data-network="LinkedIn">LinkedIn</button>
 <button data-network="Instagram">Instagram</button>
@@ -120,10 +124,41 @@ function render(){
 }
 
 let access='';
+const storageKey='launchlayer.friday.device.v1';
+function saved(){
+ try{return JSON.parse(localStorage.getItem(storageKey))}catch{return null}
+}
+function lock(message){
+ access='';state=null;
+ el('workspace').hidden=true;el('login').hidden=false;el('refresh').disabled=true;
+ el('player').pause();el('player').removeAttribute('src');el('player').load();
+ el('status').textContent='Locked';el('session').textContent='';
+ el('forget').hidden=!saved();el('error').textContent=message;
+}
+function removeDevice(token){
+ if(saved()?.token===token)localStorage.removeItem(storageKey);
+}
+window.addEventListener('storage',e=>{
+ if((e.key===storageKey||e.key===null)&&access.startsWith('fd1_')&&saved()?.token!==access)location.reload()
+});
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+el('forget').onclick=async ()=>{
+ const token=saved()?.token;
+ if(!token){location.reload();return}
+ el('forget').disabled=true;
+ try{
+  await request('forget',{},token);
+  removeDevice(token);location.reload()
+ }catch(err){
+  if(err.status===401){removeDevice(token);location.reload();return}
+  el('session').textContent='Could not confirm sign-out. Reconnect and retry.';
+  el('forget').disabled=false
+ }
+};
 const url='https://o3g4hyqs70.execute-api.ap-south-1.amazonaws.com/friday';
-async function request(action,data={}){
- const response=await fetch(url,{method:'POST',headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},body:JSON.stringify({...data,action}),credentials:'omit',redirect:'error'});
- if(!response.ok)throw Error();
+async function request(action,data={},token=access){
+ const response=await fetch(url,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({...data,action}),credentials:'omit',redirect:'error'});
+ if(!response.ok)throw Object.assign(Error(),{status:response.status});
  return response.json()
 }
 el('preview').onclick=async ()=>{
@@ -142,12 +177,32 @@ el('access').onchange=async e=>{
  const file=e.target.files[0];if(!file)return;
  e.target.value='';
  if(file.name!=='friday-access.key'||file.size!==43){el('error').textContent='Choose friday-access.key';return}
- access=(await file.text()).trim(); await refresh()
+ el('access').disabled=true;
+ try{
+  access=(await file.text()).trim();
+  if(el('remember').checked){
+   try{
+    const device=await request('remember');
+    localStorage.setItem(storageKey,JSON.stringify(device));
+    access=device.token;el('forget').hidden=false
+   }catch{el('session').textContent='Could not remember this browser. Using this tab only.'}
+  }
+  await refresh()
+ }finally{el('access').disabled=false}
 };
 async function refresh(){
  if(!access)return;
- try{state=await request('status');render();el('login').hidden=true;el('workspace').hidden=false;el('refresh').disabled=false}
- catch{el('status').textContent='Disconnected';el('error').textContent='Check your access file and connection.';el('sync').textContent='Unable to refresh. Data may be stale.';if(!state)access=''}
+ const token=access;
+ try{
+  const data=await request('status');if(token!==access)return;
+  state=data;render();el('login').hidden=true;el('workspace').hidden=false;el('refresh').disabled=false;
+  if(token.startsWith('fd1_')&&saved()?.token===token)el('session').textContent='Remembered until '+date(saved().expires*1000)
+ }catch(err){
+  if(token!==access)return;
+  if(err.status===401){removeDevice(token);lock('Sign in again with friday-access.key.');return}
+  el('status').textContent='Disconnected';el('error').textContent='Check your connection and refresh the page.';el('sync').textContent='Unable to refresh. Data may be stale.';
+  if(!state)access=''
+ }
 }
 async function write(path,data){
  if(busy)return;busy=true;el('send').disabled=true;
@@ -158,5 +213,12 @@ async function write(path,data){
 el('refresh').disabled=true;
 el('form').onsubmit=e=>{e.preventDefault();write('queue',{channel:el('scope').value,agent:el('owner').value,message:el('message').value})};
 el('owner').onchange=e=>selectAgent(e.target.value);el('post').onchange=renderMetrics;el('refresh').onclick=refresh;
-function clock(){el('clock').textContent=date(Date.now())}clock();setInterval(clock,15000);refresh();setInterval(()=>{if(!document.hidden)refresh()},120000)
+async function restore(){
+ const device=saved();
+ if(!device)return;
+ if(!/^fd1_[A-Za-z0-9_-]{43}$/.test(device.token)||!(device.expires*1000>Date.now())){removeDevice(device.token);lock('Session expired. Choose your access file again.');return}
+ access=device.token;el('forget').hidden=false;el('access').disabled=true;el('status').textContent='Connecting';
+ try{await refresh()}finally{el('access').disabled=false}
+}
+function clock(){el('clock').textContent=date(Date.now())}clock();setInterval(clock,15000);restore();setInterval(()=>{if(!document.hidden)refresh()},120000)
 </script></body></html>

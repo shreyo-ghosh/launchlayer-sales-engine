@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import urllib.request
 from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
@@ -603,21 +604,39 @@ def budget_summary(budget, now):
             f" · Checked {now:%d %b %H:%M} IST. Billing data can lag.")
 
 
+def device_key(token):
+    digest = hmac.new(os.environ["ACCESS_HASH"].encode(), token.encode(), "sha256").hexdigest()
+    return {"pk": "friday#device#" + digest}
+
+
 def handler(event, context):
     import boto3
     now = datetime.now(IST)
     http = "requestContext" in event
+    table = boto3.resource("dynamodb").Table(os.environ["TABLE"])
     if http:
         token = event.get("headers", {}).get("authorization", "").removeprefix("Bearer ")
-        if not hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), os.environ["ACCESS_HASH"]):
+        master = hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), os.environ["ACCESS_HASH"])
+        if not master and (not re.fullmatch(r"fd1_[A-Za-z0-9_-]{43}", token) or
+                           table.get_item(Key=device_key(token), ConsistentRead=True)
+                           .get("Item", {}).get("expires", 0) <= now.timestamp()):
             return reply(401, {})
         try:
             event = json.loads(event["body"])
+            if isinstance(event, dict) and event.get("action") == "remember":
+                if not master:
+                    return reply(403, {})
+                device = "fd1_" + secrets.token_urlsafe(32)
+                expires = int((now + timedelta(days=30)).timestamp())
+                table.put_item(Item=dict(device_key(device), expires=expires))
+                return reply(200, {"token": device, "expires": expires})
+            if isinstance(event, dict) and event.get("action") == "forget" and not master:
+                table.put_item(Item=dict(device_key(token), expires=0))
+                return reply(200, {})
             if not isinstance(event, dict) or event.get("action") not in ("status", "queue", "cancel", "preview"):
                 return reply(400, {})
         except (ValueError, KeyError, TypeError):
             return reply(400, {})
-    table = boto3.resource("dynamodb").Table(os.environ["TABLE"])
     item = table.get_item(Key={"pk": "friday#manager"}, ConsistentRead=True).get("Item", {})
     rev = int(item.get("rev", 0))
     data = json.loads(item.get("data", '{"posts":[],"orders":[],"journal":"","status":"Waiting for review"}'))
