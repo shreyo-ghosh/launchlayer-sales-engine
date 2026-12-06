@@ -1,5 +1,17 @@
 # LaunchLayer · FRIDAY and the sales engine
 
+## AWS operations and dashboard
+
+[Open FRIDAY](https://shreyo-ghosh.github.io/launchlayer-sales-engine/). Choose the private `friday-access.key` file on your computer. Keep this bearer key outside the repository. Closing the tab clears it from the page. The public Pages site contains only the interface. The API checks a SHA-256 digest before accessing private data.
+
+EventBridge runs the Mumbai Lambda at 08:30, 13:30 and 19:30 IST. It checks tracked Publora deliveries, reads the AWS DevOps feed, prepares channel drafts from a reference library and retains seven days of reviews. Open Daily review for results. Choose a channel and enter `focus rollback`, `focus containers` or `focus cloud cost` for the next review. Other requests are flagged as unsupported. No model inference is used.
+
+The AWS manager currently reads delivery status only. Future publishing, replies, analytics collection and sales attribution require additional integrations. Existing scheduled posts remain with Publora. The desktop manager is paused. Do not enable both managers.
+
+Keep the Publora credential at `/launchlayer/publora/secure-key` as a SecureString. Preserve the ignored local Terraform variables including `friday_hash` for future plans. Omitting the digest disables the optional cloud resources in Terraform. Always inspect the full plan before applying. AWS Budgets alerts do not cap spend.
+
+## Legacy desktop setup and foundation reference
+
 FRIDAY monitors LaunchLayer’s LinkedIn, Instagram and YouTube activity. Choose a channel to see its next post, recent results, and Vision’s proposed experiment. Assign instructions to a specialist for one channel or all three. The manager checks for new instructions at 08:30, 13:30 and 19:30 India time. The browser refreshes local records every 30 seconds.
 
 | Channel | Editorial focus | Evidence to review |

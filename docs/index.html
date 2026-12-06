@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FRIDAY · LaunchLayer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#e2f5ff;background:radial-gradient(ellipse at 38% 30%,#0b2434,transparent 58%),#040b13;font:15px/1.5 'Segoe UI',sans-serif;min-height:100vh}
+main{max-width:1480px;margin:auto;padding:0 4vw 40px}header,.row,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{padding:22px 0;border-bottom:1px solid #24404c;margin-bottom:24px}b{font-weight:600}h1{font-size:21px;letter-spacing:6px;margin:0}h2,small,label,.mono,time{font:12px/1.5 Consolas,monospace;letter-spacing:1.4px;text-transform:uppercase;color:#87aebe}h2{color:#79e8fe;margin:0 0 16px}h3{font-size:21px;font-weight:500;margin:8px 0}p{color:#a4bfcd;margin:8px 0}
+.cyan,a{color:#64edff}a{text-underline-offset:4px}#status{color:#79f8cc}.grid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(335px,1fr);gap:18px}.stack{display:flex;flex-direction:column;gap:18px;min-width:0}
+section{background:#081622e8;border:1px solid #214050;border-radius:12px;padding:22px;box-shadow:0 12px 30px #0002;min-width:0}
+.hero{display:grid;grid-template-columns:47% 53%;align-items:center;background:radial-gradient(circle at 25% 50%,#0a3948,transparent 52%),linear-gradient(115deg,#091a27,#07101d);position:relative;overflow:hidden;padding:10px}
+canvas{display:block;width:100%;max-width:390px;margin:auto}.hero article{padding:18px 18px 18px 5px}.hero h3{font-size:clamp(22px,2.1vw,34px);line-height:1.18;margin:10px 0 16px}.hero p{font-size:14px}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:#1b394a}.metrics div{background:#081622;padding:14px 6px}.metrics strong{display:block;font:30px Consolas,monospace;margin-top:5px}.metrics small{font-size:11px;letter-spacing:.7px}
+button,textarea,select{font:inherit;color:inherit;border:1px solid #305263;background:#08131f;border-radius:7px;padding:10px 13px}button{cursor:pointer}button:hover,button:focus-visible,select:focus,textarea:focus{border-color:#5aebff;outline:1px solid #5aebff}button:disabled{opacity:.45;cursor:wait}
+select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height:110px}button.primary{background:#69eafa;color:#04202b;border:0;font-weight:650}#agents{display:grid;grid-template-columns:1fr 1fr;gap:8px}.agent{display:flex;gap:10px;align-items:center;text-align:left;padding:10px;min-width:0}.agent.active{background:#0f3340;border-color:#48cfe4}.avatar{font:13px Consolas;color:#78eaff;border:1px solid #276474;border-radius:50%;padding:8px;flex:none}.agent span:last-child{display:grid}.agent em{font-style:normal;color:#98b4c5;font-size:12px}
+.entry{border-top:1px solid #213745;padding:13px 0;overflow-wrap:anywhere}.entry small{color:#ffcc87}.entry button{padding:4px 9px;font-size:13px}#orders{max-height:340px;overflow:auto}#feedback{color:#8dffdb;font-size:14px}details{margin-top:14px}summary{cursor:pointer;color:#79e8fe}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.65 'Segoe UI';color:#bcd4e1}#sync{font-size:11px}.muted{font-size:13px;color:#96adbd}.bar{margin-bottom:10px}.bar h2{margin:0}
+@media(max-width:900px){.grid{grid-template-columns:1fr}.hero article{padding-right:10px}}@media(max-width:550px){section{padding:15px}.hero{grid-template-columns:1fr}.hero canvas{max-width:230px}.hero article{padding:8px 14px 14px}.agent{padding:8px}.avatar{display:none}header{gap:6px}.metrics strong{font-size:25px}.metrics small{font-size:10px}}
+#channels{display:grid;grid-template-columns:repeat(3,1fr);margin:0 0 18px}
+#channels button{text-align:left;font-weight:600;padding:14px 16px}
+#channels button[aria-pressed=true]{background:#103449;color:#73f3ff;border-color:#61dce9}
+#channels small{display:block;font-size:10px;margin-top:5px;letter-spacing:.6px}
+@media(max-width:550px){#channels{gap:4px}#channels button{padding:8px;font-size:13px}#channels small{font-size:9px}}
+</style></head>
+<body><main>
+<header><div class="row"><h1>F.R.I.D.A.Y.</h1><small>LaunchLayer / Social</small></div><div class="row"><span class="mono" id="status">Locked</span><time id="clock"></time><button id="refresh">↻ Refresh</button></div></header>
+<section id="login"><h2>Private workspace</h2><p>Choose your FRIDAY access file to connect to AWS Mumbai. Only the key is sent to the LaunchLayer API. Closing this tab locks the dashboard.</p><input id="access" type="file" accept=".key"><p id="error" role="alert"></p></section>
+<div id="workspace" hidden><nav id="channels" aria-label="Channel" class="bar">
+<button data-network="LinkedIn">LinkedIn</button>
+<button data-network="Instagram">Instagram</button>
+<button data-network="YouTube">YouTube</button>
+</nav>
+<div class="grid"><div class="stack">
+<section class="hero"><canvas width="680" height="680" id="core" aria-hidden="true"></canvas><article><small class="cyan" id="phase">Publishing queue</small><h3 id="next">Checking the ledger</h3><p id="slot"></p><p>AWS checks the publishing queue at 08:30, 13:30 and 19:30 IST.</p><a id="feed" href="https://www.linkedin.com/company/143744064/admin/page-posts/published/" target="_blank" rel="noopener">Open company posts ↗</a></article></section>
+<section><div class="bar"><h2>Post performance</h2><a id="analytics" href="https://www.linkedin.com/company/143744064/admin/analytics/updates/" target="_blank" rel="noopener">Analytics ↗</a></div>
+<select id="post" aria-label="Published post"></select><div id="numbers" class="metrics"></div><p id="capture" class="muted"></p><h3>Vision’s next test</h3><p id="lesson"></p><p id="checks" class="muted"></p>
+<details><summary>Daily review ? all channels</summary><pre id="review"></pre></details></section>
+</div><div class="stack">
+<section><h2>Mission control</h2><form id="form"><label for="scope">Instruction channel</label><select id="scope"><option>LinkedIn</option><option>Instagram</option><option>YouTube</option><option>All channels</option></select><label for="owner">Assign to</label><select id="owner"></select><p id="role"></p>
+<textarea required maxlength="1000" id="message" aria-label="Instruction" placeholder="focus cloud cost"></textarea>
+<div class="row"><span class="muted">Use focus cloud cost, focus rollback or focus containers</span><button class="primary" id="send">Queue instruction →</button></div><div id="feedback" role="status"></div></form>
+<details id="inbox" open><summary id="count">Instructions</summary><div id="orders"></div></details></section>
+<section><h2>Choose a specialist</h2><div id="agents"></div></section>
+</div></div><p class="muted" id="sync"></p></div></main>
+<script>
+const el=id=>document.getElementById(id);
+let state, busy=false, channel='LinkedIn';
+const links={
+ LinkedIn:['https://www.linkedin.com/company/143744064/admin/page-posts/published/','https://www.linkedin.com/company/143744064/admin/analytics/updates/'],
+ Instagram:['https://www.instagram.com/launchlayer.tech/','https://www.instagram.com/accounts/insights/'],
+ YouTube:['https://www.youtube.com/channel/UCOafZATka7QRig0GFKX9n6w','https://studio.youtube.com/channel/UCOafZATka7QRig0GFKX9n6w/analytics']
+};
+const posts=()=>state.posts.filter(p=>p.channel===channel);
+for(const button of el('channels').children)button.onclick=()=>{
+ if(!state)return;
+ channel=button.dataset.network;
+ if(!el('message').value.trim())el('scope').value=channel;
+ render()
+};
+const date=t=>new Date(t).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Kolkata'})+' IST';
+function node(tag,value,cls=''){let n=document.createElement(tag);n.textContent=value;n.className=cls;return n}
+function draw(t){
+ const ctx=el('core').getContext('2d');ctx.clearRect(0,0,680,680);ctx.save();ctx.translate(340,340);
+ function arc(radius,a,b,w,color){ctx.beginPath();ctx.arc(0,0,radius,a,b);ctx.lineWidth=w;ctx.strokeStyle=color;ctx.stroke()}
+ for(let i=0;i<120;i++){const a=i*Math.PI/60;arc(i%5?303:307,a,a+.007,i%5?8:20,i%5?'#336173':'#91eafa')}
+ for(let k=0;k<6;k++){let a=t*.00008+k*Math.PI/3;arc(277,a,a+.86,4,'#3d90ab');arc(252,-a,-a+.61,15,'#196585');arc(252,-a,-a+.13,15,'#79f8ff')}
+ ctx.shadowColor='#00dfff';ctx.shadowBlur=18;
+ for(let i=0;i<24;i++){const a=i*Math.PI/12+t*.00005;arc(200,a,a+.20,45,i%3?'#28bedb':'#b8ffff')}
+ arc(161,0,Math.PI*2,4,'#aaffff');arc(135,0,Math.PI*2,2,'#3ca6c3');
+ ctx.textAlign='center';ctx.fillStyle='#c8ffff';ctx.font='bold 66px Consolas';ctx.fillText('08',0,14);ctx.font='23px Consolas';ctx.fillText('ROLES',0,55);ctx.restore();
+ if(!matchMedia('(prefers-reduced-motion: reduce)').matches)requestAnimationFrame(draw)
+}
+draw(0);
+function selectAgent(name){el('owner').value=name;el('role').textContent=state.team.find(r=>r[0]===name)[2];[...el('agents').children].forEach((n,i)=>n.classList.toggle('active',state.team[i][0]===name))}
+function renderMetrics(){
+ const p=posts().find(p=>p.group===el('post').value), m=p?.latest;
+ el('numbers').replaceChildren();
+ const metrics=channel==='LinkedIn'?['impressions','clicks','comments','qualified','bookings','wins']:['views','likes','comments',channel==='Instagram'?'saves':'subscribers','shares','qualified','bookings','wins','watch_seconds'];
+ for(const k of metrics){
+ const cell=node('div','');cell.append(node('small',k==='watch_seconds'?'Watch sec':k),node('strong',m?.[k]??'—'));el('numbers').append(cell)}
+ el('capture').textContent=(m?'Recorded '+date(m.captured):'Awaiting measurement')+' · — means unknown';
+ el('lesson').textContent=p?.next_test||'Waiting for a published post.';
+ el('checks').textContent=Object.entries(p?.checkpoints||{}).map(([h,s])=>h+'h · '+(typeof s==='string'?s:'recorded')).join('    /    ')
+}
+function render(){
+ const current=el('owner').value||state.team[0][0], chosen=el('post').value;
+ el('status').textContent='● Manager '+state.status;
+ for(const button of el('channels').children){
+ const name=button.dataset.network, items=state.posts.filter(p=>p.channel===name);
+ button.setAttribute('aria-pressed',String(channel===name));
+ button.replaceChildren(document.createTextNode(name),node('small',items.filter(p=>p.state==='published').length+' published · '+items.filter(p=>p.state!=='published').length+' queued'));
+ }
+ el('feed').href=links[channel][0];el('analytics').href=links[channel][1];
+ const next=posts().filter(p=>p.state!=='published').sort((a,b)=>a.at.localeCompare(b.at))[0];
+ el('phase').textContent=next?.delivery_check_due?'Delivery check due':next?.state||'Queue clear';
+ el('next').textContent=next?(next.title||'Awaiting provider confirmation'):'No upcoming post';
+ el('slot').textContent=next?date(next.at):'Next slot depends on the daily review.';
+ el('agents').replaceChildren();el('owner').replaceChildren();
+ for(const [name,role] of state.team){const b=node('button','','agent'),desc=node('span','');desc.append(node('b',name),node('em',role));b.append(node('span',name.split(/[ -]/).map(w=>w[0]).join(''),'avatar'),desc);b.onclick=()=>{selectAgent(name);el('message').focus()};el('agents').append(b);el('owner').add(new Option(name+' · '+role,name))}
+ selectAgent(current);el('post').replaceChildren();
+ for(const p of posts().filter(p=>p.state==='published'))el('post').add(new Option(date(p.at)+' · '+(p.title||p.group),p.group));
+ if([...el('post').options].some(o=>o.value===chosen))el('post').value=chosen;
+ renderMetrics();el('review').textContent=state.journal;
+ el('count').textContent='Instructions · '+state.orders.filter(o=>o.status==='queued').length+' queued';el('orders').replaceChildren();
+ for(const o of state.orders){let d=node('div','','entry');d.append(node('b',o.agent+' / '+o.channel),node('small',' · '+o.status),node('p',o.message),node('div',date(o.created),'muted'));if(o.outcome)d.append(node('p',o.outcome));if(o.status==='queued'){let cancel=node('button','Cancel');cancel.onclick=()=>write('cancel',{id:o.id});d.append(cancel)}el('orders').append(d)}
+ el('sync').textContent='AWS ledger refreshed '+date(Date.now())+' · External data updates during manager checks.'
+}
+
+let access='';
+const url='https://o3g4hyqs70.execute-api.ap-south-1.amazonaws.com/friday';
+async function request(action,data={}){
+ const response=await fetch(url,{method:'POST',headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},body:JSON.stringify({...data,action}),credentials:'omit',redirect:'error'});
+ if(!response.ok)throw Error();
+ return response.json()
+}
+el('access').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;
+ e.target.value='';
+ if(file.name!=='friday-access.key'||file.size!==43){el('error').textContent='Choose friday-access.key';return}
+ access=(await file.text()).trim(); await refresh()
+};
+async function refresh(){
+ if(!access)return;
+ try{state=await request('status');render();el('login').hidden=true;el('workspace').hidden=false;el('refresh').disabled=false}
+ catch{el('status').textContent='Disconnected';el('error').textContent='Check your access file and connection.';el('sync').textContent='Unable to refresh. Data may be stale.';if(!state)access=''}
+}
+async function write(path,data){
+ if(busy)return;busy=true;el('send').disabled=true;
+ try{await request(path,data);if(path==='queue')el('message').value='';el('feedback').textContent=path==='queue'?'Queued for AWS review.':'Cancelled.'}
+ catch{el('feedback').textContent='Could not confirm. Refresh before retrying.'}
+ finally{busy=false;el('send').disabled=false;await refresh()}
+}
+el('refresh').disabled=true;
+el('form').onsubmit=e=>{e.preventDefault();write('queue',{channel:el('scope').value,agent:el('owner').value,message:el('message').value})};
+el('owner').onchange=e=>selectAgent(e.target.value);el('post').onchange=renderMetrics;el('refresh').onclick=refresh;
+function clock(){el('clock').textContent=date(Date.now())}clock();setInterval(clock,15000);refresh();setInterval(()=>{if(!document.hidden)refresh()},120000)
+</script></body></html>

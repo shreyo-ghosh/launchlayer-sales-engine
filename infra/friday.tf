@@ -1,0 +1,123 @@
+variable "friday_hash" {
+  type    = string
+  default = ""
+  validation {
+    condition     = var.friday_hash == "" || can(regex("^[a-f0-9]{64}$", var.friday_hash))
+    error_message = "Use the SHA256 digest only."
+  }
+}
+locals {
+  friday = var.friday_hash == "" ? {} : { manager = "launchlayer-friday" }
+}
+data "archive_file" "friday" {
+  for_each    = local.friday
+  type        = "zip"
+  output_path = "${path.module}/friday.zip"
+  source {
+    content  = file("${path.module}/../src/friday_cloud.py")
+    filename = "friday_cloud.py"
+  }
+  source {
+    content  = file("${path.module}/../launchlayer-operations/team.md")
+    filename = "team.md"
+  }
+}
+resource "aws_iam_role" "friday" {
+  for_each           = local.friday
+  name               = each.value
+  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "lambda.amazonaws.com" }, Action = "sts:AssumeRole" }] })
+}
+resource "aws_cloudwatch_log_group" "friday" {
+  for_each          = local.friday
+  name              = "/aws/lambda/${each.value}"
+  retention_in_days = 7
+}
+resource "aws_iam_role_policy" "friday" {
+  for_each = local.friday
+  role     = aws_iam_role.friday[each.key].id
+  name     = "manager"
+  policy = jsonencode({ Version = "2012-10-17", Statement = [
+    { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "arn:aws:logs:ap-south-1:${var.account_id}:log-group:${aws_cloudwatch_log_group.friday[each.key].name}:log-stream:*" },
+    { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = local.ledger_arn, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["friday#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
+    { Effect = "Allow", Action = "ssm:GetParameter", Resource = "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/publora/secure-key" }
+  ] })
+}
+resource "aws_lambda_function" "friday" {
+  for_each         = local.friday
+  function_name    = each.value
+  runtime          = "python3.12"
+  architectures    = ["arm64"]
+  role             = aws_iam_role.friday[each.key].arn
+  handler          = "friday_cloud.handler"
+  filename         = data.archive_file.friday[each.key].output_path
+  source_code_hash = data.archive_file.friday[each.key].output_base64sha256
+  timeout          = 45
+  memory_size      = 128
+  environment {
+    variables = { TABLE = aws_dynamodb_table.ledger.name, ACCESS_HASH = var.friday_hash }
+  }
+  depends_on = [aws_iam_role_policy.friday]
+}
+resource "aws_apigatewayv2_api" "friday" {
+  for_each      = local.friday
+  name          = each.value
+  protocol_type = "HTTP"
+  cors_configuration {
+    allow_origins = ["https://shreyo-ghosh.github.io"]
+    allow_methods = ["POST"]
+    allow_headers = ["authorization", "content-type"]
+    max_age       = 600
+  }
+}
+resource "aws_apigatewayv2_integration" "friday" {
+  for_each               = local.friday
+  api_id                 = aws_apigatewayv2_api.friday[each.key].id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.friday[each.key].invoke_arn
+  payload_format_version = "2.0"
+}
+resource "aws_apigatewayv2_route" "friday" {
+  for_each  = local.friday
+  api_id    = aws_apigatewayv2_api.friday[each.key].id
+  route_key = "POST /friday"
+  target    = "integrations/${aws_apigatewayv2_integration.friday[each.key].id}"
+}
+resource "aws_apigatewayv2_stage" "friday" {
+  for_each    = local.friday
+  api_id      = aws_apigatewayv2_api.friday[each.key].id
+  name        = "$default"
+  auto_deploy = true
+  default_route_settings {
+    throttling_rate_limit  = 1
+    throttling_burst_limit = 4
+  }
+}
+resource "aws_lambda_permission" "dashboard" {
+  for_each      = local.friday
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.friday[each.key].function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.friday[each.key].execution_arn}/*/POST/friday"
+}
+resource "aws_cloudwatch_event_rule" "review" {
+  for_each            = local.friday
+  name                = each.value
+  schedule_expression = "cron(0 3,8,14 * * ? *)"
+}
+resource "aws_lambda_permission" "review" {
+  for_each      = local.friday
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.friday[each.key].function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.review[each.key].arn
+}
+resource "aws_cloudwatch_event_target" "review" {
+  for_each   = local.friday
+  rule       = aws_cloudwatch_event_rule.review[each.key].name
+  arn        = aws_lambda_function.friday[each.key].arn
+  input      = jsonencode({ action = "review" })
+  depends_on = [aws_lambda_permission.review]
+}
+output "friday_url" {
+  value = try("${aws_apigatewayv2_api.friday["manager"].api_endpoint}/friday", null)
+}
