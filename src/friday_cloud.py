@@ -306,6 +306,8 @@ def review(data, now, key, reserve=None):
         lines.append("YouTube feed unavailable. Previous observations retained.")
     if not key:
         lines.append("Publora key unavailable. Queue is last known only.")
+    if data.get("community"):
+        lines.insert(1, data["community"])
     if data.get("calendar"):
         lines.insert(1, data["calendar"])
     if data.get("sales"):
@@ -400,7 +402,7 @@ def handler(event, context):
             key = None
         def reserve(previous):
             try:
-                prefix = "friday#" if previous.startswith("video#") else "friday#linkedin#"
+                prefix = "friday#" if previous.startswith(("video#", "reply#")) else "friday#linkedin#"
                 table.put_item(Item={"pk": prefix + previous, "at": now.isoformat()},
                                ConditionExpression="attribute_not_exists(pk)")
                 return True
@@ -427,6 +429,14 @@ def handler(event, context):
             data["budget"] = budget_summary(budget, now)
         except Exception:
             data["budget"] = "AWS billing figures unavailable. Check AWS Budgets."
+        try:
+            from youtube import community
+            yt = boto3.client("ssm").get_parameter(Name="/launchlayer/youtube/oauth", WithDecryption=True)["Parameter"]
+            if yt["Type"] != "SecureString" or context.get_remaining_time_in_millis() < 31000:
+                raise ValueError()
+            data["community"] = community(data["posts"], json.loads(yt["Value"]), reserve)
+        except Exception:
+            data["community"] = "YouTube comments unavailable. Check authorization and Studio for pending replies."
         review(data, now, key, reserve)
     elif action == "queue":
         msg = event.get("message")

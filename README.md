@@ -14,6 +14,12 @@ Keep the Publora credential at `/launchlayer/publora/secure-key` as a SecureStri
 
 New LinkedIn campaign links carry a post-specific Calendly UTM tag. In Mumbai, store an optional LaunchLayer Calendly personal token with users:read and scheduled_events:read as a Standard SecureString at /launchlayer/calendly/read-token. The manager checks the account URL and counts only matching active bookings created after publication for posts up to 30 days old. It stores aggregate counts without guest details. Missing access, pagination or more than four active events in the query window marks the sync unavailable and preserves prior counts. The scheduler compares mean active bookings created in the first 72 hours per published LinkedIn post, using only fresh complete windows across at least two topics. A unique positive lead gets a tentative follow-up when unused copy is available. Explicit focus takes priority. A booking alone establishes neither qualification nor revenue.
 
+## YouTube community
+
+Enable YouTube Data API v3 in the LaunchLayer Google project. Download a Desktop OAuth client as ~/Downloads/launchlayer-youtube.json outside Git. Run python launchlayer-operations/connect_youtube.py locally and choose the Launch Layer channel. The helper uses a loopback callback with PKCE, verifies channel ownership and saves a Standard SecureString in Mumbai. The YouTube force-ssl scope allows comment writes. Revoke access through Google Account permissions when disconnecting.
+
+Each AWS review inspects up to 50 recent published threads. Only tracked videos with an unanswered top-level comment matching one of four exact questions are eligible. One reply per review at most. A reserved comment stays blocked if a write is uncertain. Check YouTube Studio for unmatched questions and failures. Direct native video uploads are not enabled.
+
 ## Closed sales
 
 In LaunchLayer HubSpot, open Development ? Keys ? Service Keys. Create a service key with only crm.objects.deals.read. Store its token in Mumbai as a Standard SecureString at /launchlayer/hubspot/deals-read. AWS verifies the account ID before searching deals and flags incomplete results above 100 closed-won deals.
