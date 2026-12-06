@@ -50,6 +50,43 @@ def delivery(post, key):
     raise ValueError()
 
 
+def research(now):
+    from email.utils import parsedate_to_datetime
+    signals = {}
+    sources = (("devops","rollback",r"rollback|deployment|release|migration"),
+               ("aws-cloud-financial-management","cloud cost",r"cost|finops|billing|spend"),
+               ("containers","containers",r"kubernetes|eks|container|pod|karpenter"))
+    for blog, topic, pattern in sources:
+        base = "https://aws.amazon.com/blogs/" + blog + "/"
+        try:
+            items = ET.fromstring(read(base + "feed/")).findall("./channel/item")
+        except Exception:
+            continue
+        for item in items:
+            title = " ".join((item.findtext("title") or "").split())[:160]
+            link = item.findtext("link") or ""
+            if not link.startswith(base) or not re.search(pattern, title, re.I):
+                continue
+            try:
+                stamp = parsedate_to_datetime(item.findtext("pubDate") or "")
+                if not timedelta(0) <= now-stamp <= timedelta(days=45):
+                    continue
+            except (TypeError, ValueError, OverflowError):
+                continue
+            day = stamp.astimezone(IST).date().isoformat()
+            if topic not in signals or day > signals[topic]["date"]:
+                signals[topic] = dict(date=day, title=title, url=link)
+    return signals
+
+
+def explore(data, channel):
+    signals = data.get("research", {})
+    if not signals:
+        return None
+    used = [p.get("topic") for p in data["posts"] if p["channel"] == channel and p["state"] != "failed"]
+    return max(signals, key=lambda topic: (-used.count(topic), signals[topic]["date"]))
+
+
 def editorial_choice(data, now):
     focus = data.get("focus", {}).get("LinkedIn")
     if focus:
@@ -61,11 +98,11 @@ def editorial_choice(data, now):
                 and p.get("topic") and s.get("checked") == now.isoformat()):
             results.setdefault(p["topic"], []).append(s["count"])
     if len(results) < 2:
-        return None, "Explore another topic. Need two complete 72-hour booking windows on different topics."
+        return explore(data, "LinkedIn"), "Exploration · insufficient comparable booking windows. Prefer less-covered topics with recent sources."
     rates = {t: sum(v)/len(v) for t, v in results.items()}
     best = max(rates.values())
     if not best or list(rates.values()).count(best) != 1:
-        return None, "No clear booking lead. Continue testing different topics."
+        return explore(data, "LinkedIn"), "No clear booking lead. Continue testing different topics."
     topic = max(rates, key=rates.get)
     return topic, f"Tentative focus: {topic} · {best:.2f} active bookings per post in 72 hours. Retest with a new example."
 
@@ -88,7 +125,8 @@ def video_slot(data, now, quota):
         if due > datetime.fromisoformat(quota["scheduleHorizon"]["maxScheduledDate"]) or due >= datetime.fromisoformat(quota["monthlyPosts"]["periodEnd"]):
             continue
         focus = data.get("focus", {}).get(channel)
-        for clip in VIDEOS:
+        signal = explore(data, channel)
+        for clip in sorted(VIDEOS, key=lambda entry: entry[1] != signal):
             if (not focus or clip[1] == focus) and not any(p.get("clip") == clip[0] for p in posts):
                 return channel, due, clip
 
@@ -120,7 +158,7 @@ def submit_video(data, slot, headers, reserve):
 def native_short(data, now, reserve, native):
     yt, token = native
     horizon = (now + timedelta(days=7)).isoformat()
-    slot = video_slot({"posts":[p for p in data["posts"] if p["channel"] == "YouTube"],
+    slot = video_slot({"research":data.get("research", {}), "posts":[p for p in data["posts"] if p["channel"] == "YouTube"],
                        "focus":data.get("focus", {})}, now,
                       {"scheduleHorizon":{"maxScheduledDate":horizon},
                        "monthlyPosts":{"periodEnd":(now+timedelta(days=8)).isoformat()}})
@@ -361,12 +399,12 @@ def reconcile(posts, key):
 
 def review(data, now, key, reserve=None, native=None, ig=None):
     today = now.date().isoformat()
-    lines = [now.strftime("%d %b %Y · %H:%M IST"), "Research · AWS DevOps Blog"]
-    try:
-        article = ET.fromstring(read("https://aws.amazon.com/blogs/devops/feed/")).find("./channel/item")
-        lines.append(article.findtext("title") + " · " + article.findtext("pubDate") + "\n" + article.findtext("link"))
-    except Exception:
-        lines.append("Feed unavailable. Using reference library.")
+    lines = [now.strftime("%d %b %Y · %H:%M IST"), "Research · AWS engineering and cloud cost blogs"]
+    data["research"] = research(now)
+    for topic, source in data["research"].items():
+        lines.append(f"{topic} · {source['date']} · {source['title']}\n{source['url']}")
+    if not data["research"]:
+        lines.append("No recent matching sources. Using reference library.")
     ready = True
     if reserve and key:
         try:
@@ -428,6 +466,7 @@ def review(data, now, key, reserve=None, native=None, ig=None):
         if channel == "LinkedIn":
             preferred, decision = editorial_choice(data, now)
             lines.append(decision)
+        preferred = preferred or explore(data, channel)
         topic, tip, url = next((item for item in TOPICS if item[0] == preferred), TOPICS[(now.toordinal()+i) % len(TOPICS)])
         hook = ["Agency delivery leads, what would you check before the next client handover?",
                 "Save this production check for your next deployment.",

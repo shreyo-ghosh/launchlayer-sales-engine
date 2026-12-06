@@ -170,3 +170,20 @@ class Review(unittest.TestCase):
         read.return_value=f.json.dumps(inventory)
         with self.assertRaises(ValueError):
             f.reconcile(posts,"test")
+
+    @patch.object(f, "read")
+    def test_research_ranking(self, read):
+        now=f.datetime(2026,12,7,tzinfo=f.IST)
+        def feed(url):
+            if "financial" in url:
+                raise OSError()
+            base=url.removesuffix("feed/")
+            return f"<rss><channel><item><title>Deployment and Kubernetes</title><link>{base}test/</link><pubDate>Fri, 20 Nov 2026 00:00:00 GMT</pubDate></item></channel></rss>"
+        read.side_effect=feed
+        data=dict(posts=[dict(channel="LinkedIn",state="published",topic="rollback")],research=f.research(now))
+        self.assertEqual(set(data["research"]),{"rollback","containers"})
+        self.assertEqual(f.editorial_choice(data,now)[0],"containers")
+        data["focus"]={"LinkedIn":"cloud cost"}
+        self.assertEqual(f.editorial_choice(data,now)[0],"cloud cost")
+        self.assertFalse(f.research(now+f.timedelta(days=60)))
+        self.assertFalse(f.research(now-f.timedelta(days=60)))
