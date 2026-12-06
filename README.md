@@ -1,10 +1,20 @@
 # LaunchLayer · FRIDAY and the sales engine
 
+## Talk to FRIDAY
+
+Open [FRIDAY](https://shreyo-ghosh.github.io/launchlayer-sales-engine/), sign in, select **Open FRIDAY assistant**, then **Talk to FRIDAY**. Allow microphone access on your private device. Tap once per turn or type and select **Ask FRIDAY**. The browser may send audio to its speech recognition service. Spoken replies use installed English voices, preferring Irish English when available. Choose a voice under **Voice and manual commands**. Use a browser with speech recognition, or type if unavailable.
+
+- Ask "Vision, brief me on bookings and sales" or "Spider-Man, draft a LinkedIn post for startup CTOs." Drafts are private suggestions.
+- Ask "Friday, focus Instagram on containers." Review the proposed specialist, channel and topic. Tap the mic again and say "confirm focus" or "discard", or use the buttons. Confirmed changes enter the scheduled review queue. Voice alone does not authenticate a user.
+- The eight specialists are roles within one assistant. Nova can advise, draft and propose editorial focus. It cannot publish, send messages or change AWS settings. Only the existing focus commands can be queued. Manual typed focus commands bypass inference and go straight to the queue.
+- The dashboard sends the request, a short prior exchange and limited manager summaries to Amazon Bedrock via Mumbai with APAC cross-region inference. Keep secrets out. The dashboard keeps the exchange in tab memory. No OpenAI API or ChatGPT credits are used by the runtime.
+- The existing DynamoDB ledger reserves at most 20 attempts per IST day and 300 per IST month, including failures. Each call allows 350 output tokens and no SDK retries. New calls stop if reported actual or forecast account spending reaches USD 2 or billing checks fail. AWS Budgets can lag and the USD 2.50 alert does not cap account-wide charges. Check the month-end invoice including taxes and conversion against INR 500.
+
 ## AWS operations and dashboard
 
 [Open FRIDAY](https://shreyo-ghosh.github.io/launchlayer-sales-engine/). On a private browser profile, optionally check **Remember this device for 30 days** before choosing `friday-access.key`. Otherwise each new tab requires the file. Keep the file outside the repository. The browser stores a temporary bearer token in local storage. Anyone using that profile or running scripts on the same GitHub Pages origin can access the dashboard, including its controls. **Forget this device** revokes the session in AWS and removes it locally. Clearing browser data alone only removes the local copy. Sessions expire after 30 days, cannot renew themselves and become invalid when the main key rotates. AWS stores a keyed digest and expiry in the existing ledger.
 
-EventBridge runs the Mumbai Lambda at 08:30, 13:30 and 19:30 IST. It checks tracked Publora deliveries, checks AWS DevOps, Containers and Cloud Financial Management feeds, prepares channel drafts from a reference library and retains seven days of reviews. Open Daily review for results. Choose a channel and enter `focus rollback`, `focus containers` or `focus cloud cost` for the next review. Use `focus auto` to restore evidence-based choices for the selected channels. The journal shows remaining scripts and clips after each scheduling attempt. Other requests are flagged as unsupported. No model inference is used.
+EventBridge runs the Mumbai Lambda at 08:30, 13:30 and 19:30 IST. It checks tracked Publora deliveries, checks AWS DevOps, Containers and Cloud Financial Management feeds, prepares channel drafts from a reference library and retains seven days of reviews. Open Daily review for results. Choose a channel and enter `focus rollback`, `focus containers` or `focus cloud cost` for the next review. Use `focus auto` to restore evidence-based choices for the selected channels. The journal shows remaining scripts and clips after each scheduling attempt. Other requests are flagged as unsupported. Scheduled reviews and direct typed focus commands use no model inference.
 
 AWS checks Publora capacity each review. After confirmed LinkedIn delivery it can schedule one company post for the next week from 15 original posts, once per script. A DynamoDB reservation prevents automatic retries on uncertain submissions. At each review AWS checks up to 100 provider records, skips drafts, and recovers missing submissions for the three business channels. Ambiguous or incomplete inventories hold publishing for review. If a reservation has no matching provider record, inspect it manually. At zero monthly capacity reviews and draft preparation continue. Native platform credentials are separate. AWS matches public YouTube feed entries to tracked videos by channel and video ID. It records eight days of view snapshots and captures 24, 48 and 72 hour checkpoints within a twelve-hour window. Missing samples remain unknown. When the preceding post is published, AWS can schedule one weekly Reel or Short per channel from three original tutorials in docs/videos. One submission per review is allowed. Each clip is checksum verified and reserved once per channel. The optional AWS studio adds one tutorial per Monday morning review until all nine exercises are rendered. Add new reviewed material after exhaustion. Replies and other analytics still require integrations. Existing scheduled posts remain with Publora. The desktop manager is paused. Do not enable both managers.
 
@@ -86,7 +96,7 @@ python -B -m unittest discover -s launchlayer-operations -v
 
 ## AWS dry-run foundation
 
-The following configuration targets Mumbai (`ap-south-1`). The business contact is `launchlayer.techh@gmail.com`. Both Lambda roles explicitly deny Bedrock.
+The following configuration targets Mumbai (`ap-south-1`). The business contact is `launchlayer.techh@gmail.com`. The original orchestrator and worker deny Bedrock. The separate FRIDAY manager can invoke only the APAC Nova Micro profile and its six scoped destinations.
 
 ## Local verification
 

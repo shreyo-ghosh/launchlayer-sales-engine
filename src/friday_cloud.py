@@ -1,4 +1,4 @@
-"""AWS manager and authenticated FRIDAY inbox. No model or desktop dependency."""
+"""AWS manager and authenticated FRIDAY inbox with interactive Nova assistance."""
 import hashlib
 import hmac
 import json
@@ -633,7 +633,7 @@ def handler(event, context):
             if isinstance(event, dict) and event.get("action") == "forget" and not master:
                 table.put_item(Item=dict(device_key(token), expires=0))
                 return reply(200, {})
-            if not isinstance(event, dict) or event.get("action") not in ("status", "queue", "cancel", "preview"):
+            if not isinstance(event, dict) or event.get("action") not in ("status", "queue", "cancel", "preview", "ask"):
                 return reply(400, {})
         except (ValueError, KeyError, TypeError):
             return reply(400, {})
@@ -641,6 +641,9 @@ def handler(event, context):
     rev = int(item.get("rev", 0))
     data = json.loads(item.get("data", '{"posts":[],"orders":[],"journal":"","status":"Waiting for review"}'))
     action = event["action"]
+    if action == "ask" and http:
+        import friday_voice
+        return reply(*friday_voice.ask(event, data, TEAM, table, now, context, boto3))
     if action == "status":
         return reply(200, dict(data, team=TEAM))
     if action == "preview" and http:

@@ -7,12 +7,17 @@ variable "friday_hash" {
   }
 }
 locals {
-  friday = var.friday_hash == "" ? {} : { manager = "launchlayer-friday" }
+  friday       = var.friday_hash == "" ? {} : { manager = "launchlayer-friday" }
+  friday_micro = "arn:aws:bedrock:ap-south-1:${var.account_id}:inference-profile/apac.amazon.nova-micro-v1:0"
 }
 data "archive_file" "friday" {
   for_each    = local.friday
   type        = "zip"
   output_path = "${path.module}/friday.zip"
+  source {
+    content  = file("${path.module}/../src/friday_voice.py")
+    filename = "friday_voice.py"
+  }
   source {
     content  = file("${path.module}/../src/studio.py")
     filename = "studio.py"
@@ -49,6 +54,11 @@ resource "aws_iam_role_policy" "friday" {
   role     = aws_iam_role.friday[each.key].id
   name     = "manager"
   policy = jsonencode({ Version = "2012-10-17", Statement = concat([
+    { Effect = "Allow", Action = "bedrock:InvokeModel", Resource = local.friday_micro },
+    { Effect    = "Allow", Action = "bedrock:InvokeModel",
+      Resource  = [for region in ["ap-south-1", "ap-southeast-1", "ap-southeast-2", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3"] : "arn:aws:bedrock:${region}::foundation-model/amazon.nova-micro-v1:0"],
+      Condition = { ArnEquals = { "bedrock:InferenceProfileArn" = local.friday_micro } }
+    },
     { Effect = "Allow", Action = "budgets:ViewBudget", Resource = "arn:aws:budgets::${var.account_id}:budget/${aws_budgets_budget.account.name}" },
     { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "arn:aws:logs:ap-south-1:${var.account_id}:log-group:${aws_cloudwatch_log_group.friday[each.key].name}:log-stream:*" },
     { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = local.ledger_arn, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["friday#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },

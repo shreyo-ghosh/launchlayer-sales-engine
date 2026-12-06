@@ -27,7 +27,9 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <p style="margin-bottom:18px">Use only on a private browser profile. Anyone using it can open and control FRIDAY. The access file is never saved by the dashboard.</p>
 <input id="access" type="file" accept=".key"><p id="error" role="alert"></p></section>
 <div class="row" style="margin-bottom:12px"><span id="session" role="status"></span><button hidden id="forget">Forget this device</button></div>
-<div id="workspace" hidden><nav id="channels" aria-label="Channel" class="bar">
+<div id="workspace" hidden>
+<div class="bar"><button class="primary" id="talkNow">◉ Talk to FRIDAY</button><small>Nova Micro · AWS APAC</small></div>
+<nav id="channels" aria-label="Channel" class="bar">
 <button data-network="LinkedIn">LinkedIn</button>
 <button data-network="Instagram">Instagram</button>
 <button data-network="YouTube">YouTube</button>
@@ -45,8 +47,16 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <video id="player" hidden controls playsinline preload="none" style="width:100%;max-height:55vh;background:#020b13;border-radius:12px"></video></section>
 </div><div class="stack">
 <section><h2>Mission control</h2><form id="form"><label for="scope">Instruction channel</label><select id="scope"><option>LinkedIn</option><option>Instagram</option><option>YouTube</option><option>All channels</option></select><label for="owner">Assign to</label><select id="owner"></select><p id="role"></p>
-<textarea required maxlength="1000" id="message" aria-label="Instruction" placeholder="focus cloud cost"></textarea>
-<div class="row"><span class="muted">Use focus cloud cost, focus rollback, focus containers or focus auto</span><button class="primary" id="send">Queue instruction →</button></div><div id="feedback" role="status"></div></form>
+<div class="row"><button type="button" id="mic">◉ Talk to FRIDAY</button><label><input type="checkbox" id="speak"> Spoken replies</label></div>
+<p class="muted" id="privacy">Tap once per request. Your browser may process audio online. Transcripts go to Amazon Nova in APAC. Keep secrets out.</p>
+<textarea required maxlength="1000" id="message" aria-label="Instruction" placeholder="Friday, ask Vision for a sales briefing."></textarea>
+<div class="row"><button class="primary" id="send">Ask FRIDAY →</button><button type="button" id="stopVoice">Stop audio</button></div>
+<details><summary>Voice and manual commands</summary><select id="voice" aria-label="Device voice"></select>
+<p class="muted">Type focus cloud cost, focus rollback, focus containers or focus auto for a direct queue request without Nova.</p></details>
+<p id="feedback" role="status"></p></form>
+<div id="dialogue" aria-live="polite" style="white-space:pre-wrap;overflow-wrap:anywhere"></div>
+<p class="muted" id="allowance"></p>
+<div id="proposal" hidden><p id="decision"></p><button class="primary" id="approve">Confirm focus</button> <button id="decline">Discard</button></div>
 <details id="inbox" open><summary id="count">Instructions</summary><div id="orders"></div></details></section>
 <section><h2>Choose a specialist</h2><div id="agents"></div></section>
 </div></div><p class="muted" id="sync"></p></div></main>
@@ -129,6 +139,7 @@ function saved(){
  try{return JSON.parse(localStorage.getItem(storageKey))}catch{return null}
 }
 function lock(message){
+ stopAudio();previous='';proposal=null;el('dialogue').textContent='';el('proposal').hidden=true;el('message').value='';
  access='';state=null;
  el('workspace').hidden=true;el('login').hidden=false;el('refresh').disabled=true;
  el('player').pause();el('player').removeAttribute('src');el('player').load();
@@ -158,7 +169,7 @@ el('forget').onclick=async ()=>{
 const url='https://o3g4hyqs70.execute-api.ap-south-1.amazonaws.com/friday';
 async function request(action,data={},token=access){
  const response=await fetch(url,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({...data,action}),credentials:'omit',redirect:'error'});
- if(!response.ok)throw Object.assign(Error(),{status:response.status});
+ if(!response.ok)throw Object.assign(Error((await response.json().catch(()=>({}))).error||'Request unavailable.'),{status:response.status});
  return response.json()
 }
 el('preview').onclick=async ()=>{
@@ -211,7 +222,87 @@ async function write(path,data){
  finally{busy=false;el('send').disabled=false;await refresh()}
 }
 el('refresh').disabled=true;
-el('form').onsubmit=e=>{e.preventDefault();write('queue',{channel:el('scope').value,agent:el('owner').value,message:el('message').value})};
+let previous='',proposal=null,recognizer=null;
+const synth=window.speechSynthesis, Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;
+function voices(){
+ const list=(synth?.getVoices()||[]).filter(v=>v.localService&&/^en/i.test(v.lang));
+ const select=el('voice'),current=select.value;
+ select.replaceChildren();
+ for(const v of list){const o=node('option',v.name+' · '+v.lang);o.value=v.voiceURI;select.append(o)}
+ const preferred=list.find(v=>v.voiceURI===current)||list.find(v=>/en-IE/i.test(v.lang))||list.find(v=>/Zira|Sonia|Hazel|Samantha/i.test(v.name))||list[0];
+ if(preferred)select.value=preferred.voiceURI;
+ else select.append(node('option','Install an English device voice for audio'));
+ el('speak').disabled=!preferred;
+}
+if(synth){voices();synth.onvoiceschanged=voices}else el('speak').disabled=true;
+function say(text){
+ if(!el('speak').checked||!synth)return;
+ const v=synth.getVoices().find(v=>v.localService&&v.voiceURI===el('voice').value);
+ if(!v)return;
+ synth.cancel();const line=new SpeechSynthesisUtterance(text);
+ line.voice=v;line.lang=v.lang;line.rate=1.03;synth.speak(line)
+}
+function stopAudio(){
+ synth?.cancel();if(recognizer){recognizer.onresult=null;recognizer.onerror=null;recognizer.abort();recognizer=null;el('feedback').textContent=''}
+}
+el('stopVoice').onclick=stopAudio;
+el('speak').onchange=()=>{el('speak').dataset.chosen='yes';if(!el('speak').checked)synth?.cancel()};
+window.addEventListener('pagehide',stopAudio);
+function clearProposal(){proposal=null;el('proposal').hidden=true}
+el('decline').onclick=()=>{clearProposal();el('feedback').textContent='Discarded.';say('Discarded.')};
+el('approve').onclick=async()=>{
+ if(!proposal||busy)return;
+ const order=proposal;clearProposal();await write('queue',order);say(el('feedback').textContent)
+};
+async function ask(spoken){
+ const message=el('message').value.trim(),session=access;
+ if(!message||busy||!session)return;
+ const cmd=message.toLowerCase().replace(/[.!?]+$/,'').replace(/^friday[, ]+/,'');
+ if(proposal&&cmd==='confirm focus'){el('approve').click();return}
+ if(proposal&&cmd==='discard'){el('message').value='';el('decline').click();return}
+ clearProposal();
+ const fields={channel:el('scope').value,agent:el('owner').value};
+ if(!spoken&&/^focus (cloud cost|rollback|containers|auto)$/i.test(message)){
+  await write('queue',{...fields,message:message.toLowerCase()});say(el('feedback').textContent);return
+ }
+ busy=true;el('send').disabled=true;el('feedback').textContent='Consulting the team…';
+ try{
+  const result=await request('ask',{...fields,message,previous});
+  if(session!==access)return;
+  previous=(message+' / '+result.answer).slice(-500);
+  el('dialogue').textContent='You · '+message+'\n\nFRIDAY · '+result.answer;
+  el('message').value='';el('feedback').textContent='No changes made.';
+  el('allowance').textContent='Nova requests left · '+result.remaining.daily+' today / '+result.remaining.monthly+' this month';
+  let prompt='';
+  if(result.proposal){
+   proposal=result.proposal;
+   prompt=proposal.agent+' · '+proposal.channel+' · '+proposal.message+'. Say “confirm focus” or “discard” using the microphone.';
+   el('decision').textContent=prompt;el('proposal').hidden=false
+  }
+  say(result.answer+' '+prompt)
+ }catch(e){
+  if(e.status===401){removeDevice(session);lock('Please sign in again.');return}
+  el('feedback').textContent=e.status?e.message:'Connection failed. Please retry.';say(el('feedback').textContent)
+ }finally{busy=false;el('send').disabled=false}
+}
+el('talkNow').textContent='Open FRIDAY assistant';
+el('talkNow').onclick=()=>{el('form').scrollIntoView({block:'center'});(Recognition?el('mic'):el('message')).focus({preventScroll:true})};
+if(!Recognition){
+ el('mic').disabled=true;el('privacy').textContent='Voice input unavailable here. Open FRIDAY in Chrome or Edge, or type below. Text goes to Amazon Nova in APAC.'
+}
+el('mic').onclick=()=>{
+ if(recognizer){recognizer.stop();return}
+ if(busy||!access||!Recognition)return;
+ synth?.cancel();
+ if(!el('speak').disabled&&!el('speak').dataset.chosen)el('speak').checked=true;
+ const r=new Recognition();recognizer=r;r.lang='en-IN';r.continuous=false;r.interimResults=false;
+ const end=()=>{if(recognizer===r)recognizer=null;el('mic').textContent='◉ Talk to FRIDAY'};
+ r.onend=end;
+ r.onerror=()=>{end();el('feedback').textContent='Could not hear you. Check microphone permissions or type your request.'};
+ r.onresult=e=>{if(recognizer!==r)return;el('message').value=e.results[0][0].transcript;ask(true)};
+ try{r.start();el('mic').textContent='Listening · tap to finish';el('feedback').textContent='Listening…'}catch{r.onerror()}
+};
+el('form').onsubmit=e=>{e.preventDefault();ask(false)};
 el('owner').onchange=e=>selectAgent(e.target.value);el('post').onchange=renderMetrics;el('refresh').onclick=refresh;
 async function restore(){
  const device=saved();
