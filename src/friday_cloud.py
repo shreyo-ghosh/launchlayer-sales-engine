@@ -283,6 +283,53 @@ def youtube_review(posts, now):
     return results
 
 
+def reconcile(posts, key):
+    inventory = json.loads(read("https://api.publora.com/api/v1/list-posts?limit=100",
+                                {"x-publora-key": key}))
+    if not inventory["success"] or inventory["pagination"]["hasNextPage"]:
+        raise ValueError("Incomplete queue")
+    known = {p["group"]: p for p in posts}
+    channels = {v: k for k, v in PAGES.items()}
+    seen = set()
+    recovered = []
+    for row in inventory["posts"]:
+        group = row["postGroupId"]
+        targets = [p["platformId"] for p in row["platforms"]]
+        if row["status"] == "draft" or not set(targets).intersection(channels):
+            continue
+        if len(targets) != 1 or group in seen or not re.fullmatch("[a-f0-9]{24}", group):
+            raise ValueError("Ambiguous delivery")
+        seen.add(group)
+        channel = channels[targets[0]]
+        if group in known:
+            if known[group]["channel"] != channel:
+                raise ValueError("Target changed")
+            if known[group]["state"] == "published" and row["status"] != "published":
+                raise ValueError("Delivery conflict")
+            if row["status"] == "scheduled":
+                known[group]["at"] = datetime.fromisoformat(row["scheduledTime"]).isoformat()
+            continue
+        if row["status"] not in ("scheduled", "published", "failed"):
+            raise ValueError("Unresolved provider state")
+        content = row.get("content") or ""
+        extra = {}
+        if channel == "LinkedIn":
+            match = re.search(r"utm_content=(li-\d{8}-(cloud-cost|rollback|containers))$", content)
+            if match:
+                extra.update(campaign=match[1], topic=match[2].replace("-", " "))
+        else:
+            for slug, topic, title, tip, _ in VIDEOS:
+                if content.startswith(title + "\n\n" + tip):
+                    extra.update(clip=slug, topic=topic)
+        recovered.append(dict(group=group, channel=channel, state="scheduled",
+                              at=datetime.fromisoformat(row["scheduledTime"] or row["createdAt"]).isoformat(),
+                              title=content[:110], **extra))
+    if any(p["group"] not in seen and p["state"] != "published" for p in posts):
+        raise ValueError("Pending record missing")
+    posts.extend(recovered)
+    return f"Queue verified · {len(seen)} business posts · {len(recovered)} recovered"
+
+
 def review(data, now, key, reserve=None):
     today = now.date().isoformat()
     lines = [now.strftime("%d %b %Y · %H:%M IST"), "Research · AWS DevOps Blog"]
@@ -291,8 +338,15 @@ def review(data, now, key, reserve=None):
         lines.append(article.findtext("title") + " · " + article.findtext("pubDate") + "\n" + article.findtext("link"))
     except Exception:
         lines.append("Feed unavailable. Using reference library.")
+    ready = True
+    if reserve and key:
+        try:
+            lines.insert(1, reconcile(data["posts"], key))
+        except Exception:
+            ready = False
+            lines.insert(1, "Publishing held · provider inventory could not be reconciled")
     for p in data["posts"]:
-        if p["state"] == "scheduled" and key:
+        if p["state"] in ("scheduled", "failed") and key:
             try:
                 p["state"] = delivery(p, key)
                 p["verified"] = now.isoformat()
@@ -340,7 +394,7 @@ def review(data, now, key, reserve=None):
                 "Pause before the reveal. What would you check first?"][i]
         lines.extend(["Next draft · " + topic, hook + " " + tip + " What is blocking your team?", url,
                       "Test the opening question. Compare qualified inquiries at 72 hours." if not preferred else "Selected focus · " + topic])
-    if reserve:
+    if reserve and ready:
         try:
             lines.insert(1, replenish(data, now, key, reserve))
         except Exception:

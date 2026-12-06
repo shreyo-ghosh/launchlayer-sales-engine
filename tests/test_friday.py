@@ -148,3 +148,25 @@ class Review(unittest.TestCase):
         d["CalculatedSpend"]["ActualSpend"]["Unit"]="INR"
         with self.assertRaises(ValueError):
             f.budget_summary(d,now)
+
+    @patch.object(f,"read")
+    def test_recover_provider_receipt(self, read):
+        slug, _, title, tip, _ = f.VIDEOS[0]
+        row=dict(postGroupId="a"*24,platforms=[dict(platformId=f.PAGES["Instagram"])],
+                 status="scheduled",scheduledTime="2026-12-08T13:30:00Z",content=title+"\n\n"+tip)
+        inventory=dict(success=True,pagination=dict(hasNextPage=False),
+                       posts=[row,dict(row,status="draft",postGroupId="b"*24)])
+        read.return_value=f.json.dumps(inventory)
+        posts=[]
+        self.assertIn("1 recovered",f.reconcile(posts,"test"))
+        self.assertEqual(posts[0]["clip"],slug)
+        self.assertIn("0 recovered",f.reconcile(posts,"test"))
+        self.assertEqual(len(posts),1)
+        row["platforms"]=[dict(platformId=f.PAGES["LinkedIn"])]
+        read.return_value=f.json.dumps(inventory)
+        with self.assertRaises(ValueError):
+            f.reconcile(posts,"test")
+        inventory["posts"]=[]
+        read.return_value=f.json.dumps(inventory)
+        with self.assertRaises(ValueError):
+            f.reconcile(posts,"test")
