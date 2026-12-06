@@ -117,13 +117,15 @@ def library(data):
     return VIDEOS + data.get("renders", [])
 
 
-def media_url(slug):
+def media_url(slug, expires=3600):
     if re.fullmatch(r"(cost|probes|rollback)[1-3]",slug):
         import boto3
         from botocore.config import Config
-        client = boto3.client("s3", region_name="ap-south-1", config=Config(signature_version="s3v4"))
+        client = boto3.client("s3", region_name="ap-south-1",
+            endpoint_url="https://s3.ap-south-1.amazonaws.com",
+            config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}))
         return client.generate_presigned_url("get_object", Params={"Bucket":os.environ["MEDIA_BUCKET"],
-            "Key":"friday/"+slug+".mp4"}, ExpiresIn=3600)
+            "Key":"friday/"+slug+".mp4"}, ExpiresIn=expires)
     return "https://shreyo-ghosh.github.io/launchlayer-sales-engine/videos/"+slug+".mp4"
 
 
@@ -611,7 +613,7 @@ def handler(event, context):
             return reply(401, {})
         try:
             event = json.loads(event["body"])
-            if not isinstance(event, dict) or event.get("action") not in ("status", "queue", "cancel"):
+            if not isinstance(event, dict) or event.get("action") not in ("status", "queue", "cancel", "preview"):
                 return reply(400, {})
         except (ValueError, KeyError, TypeError):
             return reply(400, {})
@@ -622,6 +624,11 @@ def handler(event, context):
     action = event["action"]
     if action == "status":
         return reply(200, dict(data, team=TEAM))
+    if action == "preview" and http:
+        clip = next((v for v in library(data) if v[0] == event.get("clip")), None)
+        if not clip:
+            return reply(404, {})
+        return reply(200, {"url": media_url(clip[0], 300), "digest":clip[4]})
     if action == "render" and not http:
         result = produce(data, now)
         data["studio"] = result

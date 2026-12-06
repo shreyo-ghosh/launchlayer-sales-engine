@@ -35,6 +35,10 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <h3>Sales review</h3><p id="sales"></p><p id="calendar"></p><p id="tag" class="muted"></p>
 <h3>AWS budget · ₹500 monthly target</h3><p id="budget"></p><small>Budget alerts do not cap spending.</small>
 <details><summary>Daily review · all channels</summary><pre id="review"></pre></details></section>
+<section><h2>Video studio</h2><select id="clips" aria-label="Rendered tutorial"></select>
+<button id="preview" type="button">Preview video</button>
+<p class="muted" id="videoStatus" role="status">Private preview links expire after five minutes.</p>
+<video id="player" hidden controls playsinline preload="none" style="width:100%;max-height:55vh;background:#020b13;border-radius:12px"></video></section>
 </div><div class="stack">
 <section><h2>Mission control</h2><form id="form"><label for="scope">Instruction channel</label><select id="scope"><option>LinkedIn</option><option>Instagram</option><option>YouTube</option><option>All channels</option></select><label for="owner">Assign to</label><select id="owner"></select><p id="role"></p>
 <textarea required maxlength="1000" id="message" aria-label="Instruction" placeholder="focus cloud cost"></textarea>
@@ -87,6 +91,11 @@ function renderMetrics(){
  el('checks').textContent=Object.entries(p?.checkpoints||{}).map(([h,s])=>h+'h · '+(typeof s==='string'?s:'recorded')).join('    /    ')
 }
 function render(){
+ const selected=el('clips').value;
+ const clips=state.renders||[];
+ el('clips').replaceChildren(...clips.map(([id,topic,title])=>new Option(title,id)));
+ if(clips.some(c=>c[0]===selected))el('clips').value=selected;
+ el('preview').disabled=!clips.length;
  const current=el('owner').value||state.team[0][0], chosen=el('post').value;
  el('status').textContent='● Manager '+state.status;
  for(const button of el('channels').children){
@@ -117,6 +126,18 @@ async function request(action,data={}){
  if(!response.ok)throw Error();
  return response.json()
 }
+el('preview').onclick=async ()=>{
+ const player=el('player'), status=el('videoStatus');
+ player.pause();player.hidden=true;
+ status.textContent='Requesting a private preview…';
+ try{
+  const {url}=await request('preview',{clip:el('clips').value});
+  player.onerror=()=>{status.textContent='Could not load the video. Request a fresh preview.'};
+  player.src=url;player.hidden=false;player.load();
+  status.textContent='Press play to review. Request a new link after five minutes.';
+ }catch{status.textContent='Preview unavailable. Refresh and try again.'}
+};
+el('clips').onchange=()=>{el('player').pause();el('player').hidden=true};
 el('access').onchange=async e=>{
  const file=e.target.files[0];if(!file)return;
  e.target.value='';
