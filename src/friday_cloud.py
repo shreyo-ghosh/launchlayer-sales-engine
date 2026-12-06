@@ -87,22 +87,22 @@ def explore(data, channel):
     return max(signals, key=lambda topic: (-used.count(topic), signals[topic]["date"]))
 
 
-def editorial_choice(data, now):
-    focus = data.get("focus", {}).get("LinkedIn")
+def editorial_choice(data, now, channel="LinkedIn"):
+    focus = data.get("focus", {}).get(channel)
     if focus:
         return focus, "Operator focus: " + focus
     results = {}
     for p in data["posts"]:
         s = p.get("booking_window") or {}
-        if (p["channel"] == "LinkedIn" and p["state"] == "published"
+        if (p["channel"] == channel and p["state"] == "published"
                 and p.get("topic") and s.get("checked") == now.isoformat()):
             results.setdefault(p["topic"], []).append(s["count"])
     if len(results) < 2:
-        return explore(data, "LinkedIn"), "Exploration · insufficient comparable booking windows. Prefer less-covered topics with recent sources."
+        return explore(data, channel), "Exploration · insufficient comparable booking windows. Prefer less-covered topics with recent sources."
     rates = {t: sum(v)/len(v) for t, v in results.items()}
     best = max(rates.values())
     if not best or list(rates.values()).count(best) != 1:
-        return explore(data, "LinkedIn"), "No clear booking lead. Continue testing different topics."
+        return explore(data, channel), "No clear booking lead. Continue testing different topics."
     topic = max(rates, key=rates.get)
     return topic, f"Tentative focus: {topic} · {best:.2f} active bookings per post in 72 hours. Retest with a new example."
 
@@ -125,7 +125,7 @@ def video_slot(data, now, quota):
         if due > datetime.fromisoformat(quota["scheduleHorizon"]["maxScheduledDate"]) or due >= datetime.fromisoformat(quota["monthlyPosts"]["periodEnd"]):
             continue
         focus = data.get("focus", {}).get(channel)
-        signal = explore(data, channel)
+        signal, _ = editorial_choice(data, now, channel)
         for clip in sorted(VIDEOS, key=lambda entry: entry[1] != signal):
             if (not focus or clip[1] == focus) and not any(p.get("clip") == clip[0] for p in posts):
                 return channel, due, clip
@@ -140,6 +140,8 @@ def submit_video(data, slot, headers, reserve):
     settings = ({"instagram": {"videoType": "REELS", "shareToFeed": True}} if instagram else
                 {"youtube": {"privacy": "public", "title": title, "madeForKids": False}})
     cta = "Save this for your next client handover. Which check do you use?" if instagram else "What would you check next? #Shorts"
+    campaign = ("ig-" if instagram else "yt-") + slug
+    cta += "\n\nBook a delivery review: https://shreyo-ghosh.github.io/launchlayer-sales-engine/book/#" + campaign
     payload = dict(content=title + "\n\n" + tip + "\n\n" + cta, platforms=[PAGES[channel]],
                    scheduledTime=due.isoformat(), mediaUrls=[url], platformSettings=settings)
     if not reserve("video#" + channel + "#" + slug):
@@ -151,7 +153,7 @@ def submit_video(data, slot, headers, reserve):
     if not re.fullmatch("[a-f0-9]{24}", result["postGroupId"]) or not result.get("scheduledTime"):
         raise ValueError()
     data["posts"].append(dict(group=result["postGroupId"], channel=channel, state="scheduled",
-                              at=result["scheduledTime"], title=title, topic=topic, clip=slug))
+                              at=result["scheduledTime"], title=title, topic=topic, clip=slug, campaign=campaign))
     return "Submitted " + channel + " · " + title + " · awaiting delivery verification"
 
 
@@ -170,9 +172,11 @@ def native_short(data, now, reserve, native):
         return "YouTube held for video integrity review."
     if not reserve("video#YouTube#" + slug):
         return "Verify previous upload in YouTube Studio before retrying."
-    video = yt.upload(token, title, tip + "\n\nWhat would you check next? #Shorts", due, media)
+    campaign = "yt-" + slug
+    link = "https://shreyo-ghosh.github.io/launchlayer-sales-engine/book/#" + campaign
+    video = yt.upload(token, title, tip + "\n\nWhat would you check next? #Shorts\nBook a delivery review: " + link, due, media)
     data["posts"].append(dict(channel="YouTube", group="youtube:"+video, posted_id=video,
-                              provider="youtube", title=title, topic=topic, clip=slug,
+                              provider="youtube", campaign=campaign, title=title, topic=topic, clip=slug,
                               at=due.isoformat(), state="scheduled"))
     return "YouTube direct upload accepted. Awaiting public delivery check."
 
@@ -188,7 +192,7 @@ def replenish(data, now, key, reserve, native=None, ig=None):
     if monthly <= 0:
         if monthly == 0 and ig and ctx.get("plan", {}).get("key") == "starter":
             module, token, actor = ig
-            outcome = module.reel(data, now, reserve, token, actor, VIDEOS, read)
+            outcome = module.reel(data, now, reserve, token, actor, sorted(VIDEOS, key=lambda clip: clip[1] != editorial_choice(data, now, "Instagram")[0]), read)
             if outcome:
                 return summary + " ? " + outcome
         if monthly == 0 and native and ctx.get("plan", {}).get("key") == "starter":
@@ -288,7 +292,7 @@ def bookings(posts, token, now):
     if user["scheduling_url"].rstrip("/") != "https://calendly.com/launchlayer-techh":
         raise ValueError("Unexpected calendar")
     tracked = {p["campaign"]: p for p in posts if p.get("campaign") and p["state"] == "published"
-               and p["channel"] == "LinkedIn" and now - datetime.fromisoformat(p["at"]) <= timedelta(days=30)}
+               and p["channel"] in PAGES and timedelta(0) <= now - datetime.fromisoformat(p["at"]) <= timedelta(days=30)}
     counts = dict.fromkeys(tracked, 0)
     early = dict.fromkeys(tracked, 0)
     start = (now - timedelta(days=30)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -305,7 +309,7 @@ def bookings(posts, token, now):
         for guest in guests["collection"]:
             tags = guest.get("tracking") or {}
             code = tags.get("utm_content")
-            if (code in tracked and tags.get("utm_source") == "linkedin"
+            if (code in tracked and tags.get("utm_source") == tracked[code]["channel"].lower()
                     and tags.get("utm_campaign") == "delivery_review"
                     and tags.get("utm_medium") == "organic_social"
                     and datetime.fromisoformat(guest["created_at"]) >= datetime.fromisoformat(tracked[code]["at"])):
@@ -388,6 +392,9 @@ def reconcile(posts, key):
             for slug, topic, title, tip, _ in VIDEOS:
                 if content.startswith(title + "\n\n" + tip):
                     extra.update(clip=slug, topic=topic)
+                    tag = ("ig-" if channel == "Instagram" else "yt-") + slug
+                    if "/launchlayer-sales-engine/book/#" + tag in content:
+                        extra["campaign"] = tag
         recovered.append(dict(group=group, channel=channel, state="scheduled",
                               at=datetime.fromisoformat(row["scheduledTime"] or row["createdAt"]).isoformat(),
                               title=content[:110], **extra))
@@ -460,13 +467,8 @@ def review(data, now, key, reserve=None, native=None, ig=None):
         lines.append("\n" + channel)
         for p in posts:
             lines.append(("Verification due" if p["delivery_check_due"] else p["state"]) + " · " + p["title"])
-        measured = [p for p in posts if (p.get("latest") or {}).get("qualified") is not None and p.get("topic")]
-        winner = max(measured, key=lambda p: p["latest"]["qualified"], default={})
-        preferred = data.get("focus", {}).get(channel) or (winner.get("topic") if winner.get("latest", {}).get("qualified") else None)
-        if channel == "LinkedIn":
-            preferred, decision = editorial_choice(data, now)
-            lines.append(decision)
-        preferred = preferred or explore(data, channel)
+        preferred, decision = editorial_choice(data, now, channel)
+        lines.append(decision)
         topic, tip, url = next((item for item in TOPICS if item[0] == preferred), TOPICS[(now.toordinal()+i) % len(TOPICS)])
         hook = ["Agency delivery leads, what would you check before the next client handover?",
                 "Save this production check for your next deployment.",

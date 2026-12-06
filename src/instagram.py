@@ -85,7 +85,7 @@ def reel(data, now, reserve, token, actor, videos, read):
             if not reserve("video#Instagram#"+slug):
                 return "Check Instagram for an unresolved submission."
             result = api(token,actor+"/media",payload={"media_type":"REELS","video_url":url,
-                         "caption":title+"\n\n"+tip+"\n\nWhich check would you add?","share_to_feed":"true"})
+                         "caption":title+"\n\n"+tip+"\n\nWhich check would you add?\nBook a delivery review: https://shreyo-ghosh.github.io/launchlayer-sales-engine/book/#ig-"+slug,"share_to_feed":"true"})
             data["reel_container"] = dict(id=result["id"],slug=slug,title=title,topic=topic,actor=actor)
             return "Instagram Reel prepared. Awaiting evening processing check."
         return None
@@ -97,7 +97,7 @@ def reel(data, now, reserve, token, actor, videos, read):
     if not reserve("video#publish#Instagram#"+pending["slug"]):
         return "Check previous Reel publication in Instagram."
     media = api(token,actor+"/media_publish",payload={"creation_id":pending["id"]})["id"]
-    data["posts"].append(dict(group="instagram:"+media,provider="instagram",posted_id=media,channel="Instagram",
+    data["posts"].append(dict(group="instagram:"+media,campaign="ig-"+pending["slug"],provider="instagram",posted_id=media,channel="Instagram",
                               at=now.isoformat(),title=pending["title"],topic=pending["topic"],clip=pending["slug"],state="scheduled"))
     del data["reel_container"]
     return "Instagram accepted the Reel. Awaiting account verification."

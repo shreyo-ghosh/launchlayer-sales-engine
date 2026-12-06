@@ -187,3 +187,18 @@ class Review(unittest.TestCase):
         self.assertEqual(f.editorial_choice(data,now)[0],"cloud cost")
         self.assertFalse(f.research(now+f.timedelta(days=60)))
         self.assertFalse(f.research(now-f.timedelta(days=60)))
+
+    @patch.object(f,"read")
+    def test_video_booking_sources(self, read):
+        now=datetime(2026,12,12,tzinfo=f.IST)
+        posts=[dict(channel=channel,campaign=code,state="published",at="2026-12-07T10:00:00+05:30",topic="cloud cost")
+               for channel,code in [("YouTube","yt-cost"),("Instagram","ig-cost")]]
+        user=dict(resource=dict(uri="example",scheduling_url="https://calendly.com/launchlayer-techh"))
+        events=dict(pagination={},collection=[dict(uri="https://api.calendly.com/scheduled_events/123")])
+        guests=dict(pagination={},collection=[dict(created_at="2026-12-08T00:00:00Z",tracking=dict(
+            utm_content=tag,utm_source=source,utm_campaign="delivery_review",utm_medium="organic_social"))
+            for source,tag in [("youtube","yt-cost"),("instagram","ig-cost"),("instagram","yt-cost")]])
+        read.side_effect=[f.json.dumps(x) for x in [user,events,guests]]
+        f.bookings(posts,"test",now)
+        self.assertEqual([p["booking_window"]["count"] for p in posts],[1,1])
+        self.assertIsNone(f.editorial_choice(dict(posts=posts),now,"YouTube")[0])
