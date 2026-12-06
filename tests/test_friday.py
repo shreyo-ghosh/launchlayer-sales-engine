@@ -60,3 +60,21 @@ class Review(unittest.TestCase):
         read.return_value=xml.replace("UCOaf","other")
         self.assertFalse(f.youtube_review([p],now))
         self.assertEqual(p["latest"]["views"],146)
+
+    @patch.object(f,"read")
+    def test_attribution(self, read):
+        now=datetime(2026,12,9,tzinfo=f.IST)
+        p=dict(channel="LinkedIn",campaign="li-test",state="published",at="2026-12-07T10:00:00+05:30")
+        user=dict(resource=dict(uri="example",scheduling_url="https://calendly.com/launchlayer-techh"))
+        events=dict(pagination={},collection=[dict(uri="https://api.calendly.com/scheduled_events/123")])
+        tags=dict(utm_content="li-test",utm_source="linkedin",utm_medium="organic_social",utm_campaign="delivery_review")
+        guests=dict(pagination={},collection=[dict(tracking=tags,created_at=now.isoformat(),email="private"),
+            dict(tracking=None),dict(tracking=tags,created_at="2026-12-01T00:00:00Z")])
+        read.side_effect=[f.json.dumps(x) for x in [user,events,guests]]
+        self.assertIn("1 tagged", f.bookings([p],"test",now))
+        self.assertNotIn("private",str(p))
+        events["pagination"]["next_page"]="another"
+        read.side_effect=[f.json.dumps(x) for x in [user,events]]
+        with self.assertRaises(ValueError):
+            f.bookings([p],"test",now)
+        self.assertEqual(p["latest"]["bookings"],1)

@@ -10,6 +10,10 @@ AWS checks Publora capacity each review. After confirmed LinkedIn delivery it ca
 
 Keep the Publora credential at `/launchlayer/publora/secure-key` as a SecureString. Preserve the ignored local Terraform variables including `friday_hash` for future plans. Omitting the digest disables the optional cloud resources in Terraform. Always inspect the full plan before applying. AWS Budgets alerts do not cap spend.
 
+## Booking attribution
+
+New LinkedIn campaign links carry a post-specific Calendly UTM tag. In Mumbai, store an optional LaunchLayer Calendly personal token with users:read and scheduled_events:read as a Standard SecureString at /launchlayer/calendly/read-token. The manager checks the account URL and counts only matching active bookings created after publication for posts up to 30 days old. It stores aggregate counts without guest details. Missing access, pagination or more than four active events in the query window marks the sync unavailable and preserves prior counts. A booking alone establishes neither qualification nor revenue.
+
 ## Legacy desktop setup and foundation reference
 
 FRIDAY monitors LaunchLayer’s LinkedIn, Instagram and YouTube activity. Choose a channel to see its next post, recent results, and Vision’s proposed experiment. Assign instructions to a specialist for one channel or all three. The manager checks for new instructions at 08:30, 13:30 and 19:30 India time. The browser refreshes local records every 30 seconds.

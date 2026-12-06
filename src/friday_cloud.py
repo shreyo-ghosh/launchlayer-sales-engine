@@ -5,6 +5,7 @@ import json
 import os
 import re
 import urllib.request
+from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -78,7 +79,9 @@ def replenish(data, now, key, reserve):
     if not available:
         return summary + " · fresh copy needed"
     topic, body = next((x for x in available if x[0] == data.get("focus", {}).get("LinkedIn")), available[0])
-    body += "\n\nFor a delivery review, email launchlayer.techh@gmail.com with " + topic.upper() + " in the subject."
+    campaign = "li-" + due.strftime("%Y%m%d") + "-" + topic.replace(" ", "-")
+    body += "\n\nBring one deployment problem to a 30-minute call with LaunchLayer. Book here: "
+    body += "https://calendly.com/launchlayer-techh/30min?utm_source=linkedin&utm_medium=organic_social&utm_campaign=delivery_review&utm_content=" + campaign
     if not reserve(last.isoformat()):
         return summary + " · previous submission pending reconciliation"
     payload = dict(content=body, platforms=[PAGES["LinkedIn"]], scheduledTime=due.isoformat())
@@ -89,8 +92,43 @@ def replenish(data, now, key, reserve):
     if not re.fullmatch("[a-f0-9]{24}", result["postGroupId"]) or not result.get("scheduledTime"):
         raise ValueError()
     data["posts"].append(dict(group=result["postGroupId"], channel="LinkedIn", state="scheduled",
-                              at=result["scheduledTime"], title=body[:110], topic=topic))
+                              at=result["scheduledTime"], title=body[:110], topic=topic, campaign=campaign))
     return "Submitted LinkedIn " + topic + " · verify delivery on next pass"
+
+
+def bookings(posts, token, now):
+    headers = {"Authorization": "Bearer " + token}
+    def fetch(path):
+        return json.loads(read("https://api.calendly.com/" + path, headers))
+    user = fetch("users/me")["resource"]
+    if user["scheduling_url"].rstrip("/") != "https://calendly.com/launchlayer-techh":
+        raise ValueError("Unexpected calendar")
+    tracked = {p["campaign"]: p for p in posts if p.get("campaign") and p["state"] == "published"
+               and p["channel"] == "LinkedIn" and now - datetime.fromisoformat(p["at"]) <= timedelta(days=30)}
+    counts = dict.fromkeys(tracked, 0)
+    start = (now - timedelta(days=30)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    events = fetch("scheduled_events?" + urlencode(dict(user=user["uri"], min_start_time=start, status="active", count=100)))
+    if events["pagination"].get("next_page") or len(events["collection"]) > 4:
+        raise ValueError("Incomplete calendar window")
+    for event in events["collection"] if tracked else []:
+        uid = event["uri"].split("/")[-1]
+        if not re.fullmatch("[a-zA-Z0-9-]+", uid):
+            raise ValueError()
+        guests = fetch("scheduled_events/" + uid + "/invitees?status=active&count=100")
+        if guests["pagination"].get("next_page"):
+            raise ValueError()
+        for guest in guests["collection"]:
+            tags = guest.get("tracking") or {}
+            code = tags.get("utm_content")
+            if (code in tracked and tags.get("utm_source") == "linkedin"
+                    and tags.get("utm_campaign") == "delivery_review"
+                    and tags.get("utm_medium") == "organic_social"
+                    and datetime.fromisoformat(guest["created_at"]) >= datetime.fromisoformat(tracked[code]["at"])):
+                counts[code] += 1
+    for code, post in tracked.items():
+        post["latest"] = dict(post.get("latest") or {}, bookings=counts[code], bookings_at=now.isoformat())
+        post["latest"].setdefault("captured", now.isoformat())
+    return f"Calendly · {len(events['collection'])} active meetings starting since {start[:10]} · {sum(counts.values())} tagged bookings across {len(tracked)} eligible posts"
 
 
 def youtube_review(posts, now):
@@ -146,6 +184,8 @@ def review(data, now, key, reserve=None):
         lines.append("YouTube feed unavailable. Previous observations retained.")
     if not key:
         lines.append("Publora key unavailable. Queue is last known only.")
+    if data.get("calendar"):
+        lines.insert(1, data["calendar"])
     for order in data["orders"]:
         if order["status"] != "queued":
             continue
@@ -222,6 +262,13 @@ def handler(event, context):
                 return True
             except Exception:
                 return False
+        try:
+            param = boto3.client("ssm").get_parameter(Name="/launchlayer/calendly/read-token", WithDecryption=True)["Parameter"]
+            if param["Type"] != "SecureString":
+                raise ValueError()
+            data["calendar"] = bookings(data["posts"], param["Value"], now)
+        except Exception:
+            data["calendar"] = "Calendly sync unavailable. Earlier booking counts may be stale."
         review(data, now, key, reserve)
     elif action == "queue":
         msg = event.get("message")
