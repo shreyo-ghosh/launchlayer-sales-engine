@@ -139,7 +139,7 @@ def native_short(data, now, reserve, native):
     return "YouTube direct upload accepted. Awaiting public delivery check."
 
 
-def replenish(data, now, key, reserve, native=None):
+def replenish(data, now, key, reserve, native=None, ig=None):
     if not key:
         return "Publishing paused. No provider connection."
     headers = {"x-publora-key": key}
@@ -148,12 +148,17 @@ def replenish(data, now, key, reserve, native=None):
     monthly, slots = q["monthlyPosts"]["remaining"], q["scheduledPosts"]["remaining"]
     summary = f"Publora · {monthly} monthly posts left · {slots} schedule slots free"
     if monthly <= 0:
+        if monthly == 0 and ig and ctx.get("plan", {}).get("key") == "starter":
+            module, token, actor = ig
+            outcome = module.reel(data, now, reserve, token, actor, VIDEOS, read)
+            if outcome:
+                return summary + " ? " + outcome
         if monthly == 0 and native and ctx.get("plan", {}).get("key") == "starter":
             return summary + " · " + native_short(data, now, reserve, native)
         return summary + " · AWS draft backlog only. Native credentials required. Reset " + q["monthlyPosts"]["resetAt"]
     if slots <= 0 or not ctx["features"]["publishing"] or ctx["plan"]["key"] != "starter":
         return summary
-    slot = video_slot(data, now, q)
+    slot = video_slot({**data, "posts":[p for p in data["posts"] if p["channel"] != "Instagram" or not data.get("reel_container")]}, now, q)
     if slot:
         return submit_video(data, slot, headers, reserve)
     posts = [p for p in data["posts"] if p["channel"] == "LinkedIn"]
@@ -348,13 +353,13 @@ def reconcile(posts, key):
         recovered.append(dict(group=group, channel=channel, state="scheduled",
                               at=datetime.fromisoformat(row["scheduledTime"] or row["createdAt"]).isoformat(),
                               title=content[:110], **extra))
-    if any(p.get("provider") != "youtube" and p["group"] not in seen and p["state"] != "published" for p in posts):
+    if any(p.get("provider") not in ("youtube", "instagram") and p["group"] not in seen and p["state"] != "published" for p in posts):
         raise ValueError("Pending record missing")
     posts.extend(recovered)
     return f"Queue verified · {len(seen)} business posts · {len(recovered)} recovered"
 
 
-def review(data, now, key, reserve=None, native=None):
+def review(data, now, key, reserve=None, native=None, ig=None):
     today = now.date().isoformat()
     lines = [now.strftime("%d %b %Y · %H:%M IST"), "Research · AWS DevOps Blog"]
     try:
@@ -370,7 +375,9 @@ def review(data, now, key, reserve=None, native=None):
             ready = False
             lines.insert(1, "Publishing held · provider inventory could not be reconciled")
     for p in data["posts"]:
-        if p.get("provider") == "youtube" and p["state"] != "published":
+        if p.get("provider") == "instagram":
+            pass
+        elif p.get("provider") == "youtube" and p["state"] != "published":
             try:
                 yt, token = native
                 p["state"], _ = yt.video_status(token, p["posted_id"])
@@ -391,6 +398,8 @@ def review(data, now, key, reserve=None, native=None):
         lines.append("YouTube feed unavailable. Previous observations retained.")
     if not key:
         lines.append("Publora key unavailable. Queue is last known only.")
+    if data.get("instagram_status"):
+        lines.insert(1, data["instagram_status"])
     if data.get("community"):
         lines.insert(1, data["community"])
     if data.get("calendar"):
@@ -427,7 +436,7 @@ def review(data, now, key, reserve=None, native=None):
                       "Test the opening question. Compare qualified inquiries at 72 hours." if not preferred else "Selected focus · " + topic])
     if reserve and ready:
         try:
-            lines.insert(1, replenish(data, now, key, reserve, native))
+            lines.insert(1, replenish(data, now, key, reserve, native, ig))
         except Exception:
             lines.insert(1, "Check provider queue before retrying. Capacity or submission unconfirmed.")
     lines.append("\nUnmeasured engagement and revenue are unknown. Draft suggestions are separate from the publishing queue.")
@@ -532,7 +541,19 @@ def handler(event, context):
                     data["community"] += " · Latest video " + ", ".join(f"{v} {k}" for k,v in metrics.items())
         except Exception:
             data["community"] = "YouTube comments unavailable. Check authorization and Studio for pending replies."
-        review(data, now, key, reserve, native)
+        ig = None
+        try:
+            import instagram, youtube
+            param = boto3.client("ssm").get_parameter(Name="/launchlayer/instagram/access-token", WithDecryption=True)["Parameter"]
+            if param["Type"] != "SecureString" or context.get_remaining_time_in_millis() < 45000:
+                raise ValueError()
+            token = param["Value"]
+            actor = instagram.verify(token)
+            ig = (instagram, token, actor)
+            data["instagram_status"] = instagram.observe(token, actor, data["posts"], now, reserve, youtube.answer)
+        except Exception:
+            data["instagram_status"] = "Instagram native review unavailable. Check Meta access."
+        review(data, now, key, reserve, native, ig)
     elif action == "queue":
         msg = event.get("message")
         if (not isinstance(msg, str) or not 0 < len(msg.strip()) <= 1000 or event.get("agent") not in [r[0] for r in TEAM]

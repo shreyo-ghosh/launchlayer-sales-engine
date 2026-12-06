@@ -14,6 +14,10 @@ data "archive_file" "friday" {
   type        = "zip"
   output_path = "${path.module}/friday.zip"
   source {
+    content  = file("${path.module}/../src/instagram.py")
+    filename = "instagram.py"
+  }
+  source {
     content  = file("${path.module}/../src/youtube.py")
     filename = "youtube.py"
   }
@@ -44,7 +48,7 @@ resource "aws_iam_role_policy" "friday" {
     { Effect = "Allow", Action = "budgets:ViewBudget", Resource = "arn:aws:budgets::${var.account_id}:budget/${aws_budgets_budget.account.name}" },
     { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "arn:aws:logs:ap-south-1:${var.account_id}:log-group:${aws_cloudwatch_log_group.friday[each.key].name}:log-stream:*" },
     { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = local.ledger_arn, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["friday#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
-    { Effect = "Allow", Action = "ssm:GetParameter", Resource = ["arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/publora/secure-key", "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/calendly/read-token", "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/hubspot/deals-read", "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/youtube/oauth"] }
+    { Effect = "Allow", Action = "ssm:GetParameter", Resource = ["arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/publora/secure-key", "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/calendly/read-token", "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/hubspot/deals-read", "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/youtube/oauth", "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/instagram/access-token"] }
   ] })
 }
 resource "aws_lambda_function" "friday" {
@@ -56,7 +60,7 @@ resource "aws_lambda_function" "friday" {
   handler          = "friday_cloud.handler"
   filename         = data.archive_file.friday[each.key].output_path
   source_code_hash = data.archive_file.friday[each.key].output_base64sha256
-  timeout          = 45
+  timeout          = 90
   memory_size      = 128
   environment {
     variables = { TABLE = aws_dynamodb_table.ledger.name, ACCESS_HASH = var.friday_hash }
