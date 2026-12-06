@@ -26,13 +26,49 @@ def answer(text):
     }.get(text)
 
 
-def community(posts, config, reserve):
+def authorize(config):
     payload = urlencode({k: config[k] for k in ("client_id","client_secret","refresh_token")} |
                         {"grant_type":"refresh_token"}).encode()
     with urlopen("https://oauth2.googleapis.com/token", payload, timeout=4) as r:
         token = json.load(r)["access_token"]
     if [x["id"] for x in api("channels?part=id&mine=true", token)["items"]] != [CHANNEL]:
         raise ValueError("Unexpected channel")
+    return token
+
+
+def video_status(token, video):
+    result = api("videos?" + urlencode(dict(part="snippet,status,statistics", id=video)), token)
+    item, = result["items"]
+    if item["id"] != video or item["snippet"]["channelId"] != CHANNEL:
+        raise ValueError("Unexpected video")
+    status = item["status"]
+    if status.get("uploadStatus") in ("failed", "rejected", "deleted"):
+        return "failed", {}
+    if status["privacyStatus"] == "public" and status.get("uploadStatus") == "processed":
+        stats = item.get("statistics", {})
+        return "published", {name:int(stats[k]) for k,name in
+                             [("viewCount","views"),("likeCount","likes"),("commentCount","comments")] if k in stats}
+    return "scheduled" if status.get("publishAt") else "held", {}
+
+
+def upload(token, title, description, due, media):
+    meta = {"snippet":{"title":title, "description":description, "categoryId":"28"},
+            "status":{"privacyStatus":"private", "publishAt":due.isoformat(), "selfDeclaredMadeForKids":False}}
+    boundary = "friday-" + hashlib.sha256(media).hexdigest()[:32]
+    part = b"--" + boundary.encode()
+    body = (part + b"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + json.dumps(meta).encode()
+            + b"\r\n" + part + b"\r\nContent-Type: video/mp4\r\n\r\n" + media + b"\r\n" + part + b"--\r\n")
+    req = Request("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=multipart&part=snippet,status",
+                  body, {"Authorization":"Bearer " + token, "Content-Type":"multipart/related; boundary=" + boundary})
+    with urlopen(req, timeout=10) as response:
+        result = json.load(response)
+    if result["snippet"]["channelId"] != CHANNEL or not re.fullmatch(r"[\w-]{11}", result["id"]):
+        raise ValueError("Unconfirmed upload")
+    return result["id"]
+
+
+def community(posts, config, reserve, token=None):
+    token = token or authorize(config)
     tracked = {p.get("posted_id") for p in posts if p["channel"] == "YouTube" and p["state"] == "published"}
     query = urlencode(dict(part="snippet", allThreadsRelatedToChannelId=CHANNEL, maxResults=50,
                            textFormat="plainText", order="time", moderationStatus="published"))

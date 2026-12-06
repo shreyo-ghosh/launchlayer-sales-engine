@@ -117,7 +117,29 @@ def submit_video(data, slot, headers, reserve):
     return "Submitted " + channel + " · " + title + " · awaiting delivery verification"
 
 
-def replenish(data, now, key, reserve):
+def native_short(data, now, reserve, native):
+    yt, token = native
+    horizon = (now + timedelta(days=7)).isoformat()
+    slot = video_slot({"posts":[p for p in data["posts"] if p["channel"] == "YouTube"],
+                       "focus":data.get("focus", {})}, now,
+                      {"scheduleHorizon":{"maxScheduledDate":horizon},
+                       "monthlyPosts":{"periodEnd":(now+timedelta(days=8)).isoformat()}})
+    if not slot:
+        return "YouTube has no eligible weekly slot or unused clip."
+    _, due, (slug, topic, title, tip, digest) = slot
+    media = read("https://shreyo-ghosh.github.io/launchlayer-sales-engine/videos/" + slug + ".mp4")
+    if hashlib.sha256(media).hexdigest() != digest:
+        return "YouTube held for video integrity review."
+    if not reserve("video#YouTube#" + slug):
+        return "Verify previous upload in YouTube Studio before retrying."
+    video = yt.upload(token, title, tip + "\n\nWhat would you check next? #Shorts", due, media)
+    data["posts"].append(dict(channel="YouTube", group="youtube:"+video, posted_id=video,
+                              provider="youtube", title=title, topic=topic, clip=slug,
+                              at=due.isoformat(), state="scheduled"))
+    return "YouTube direct upload accepted. Awaiting public delivery check."
+
+
+def replenish(data, now, key, reserve, native=None):
     if not key:
         return "Publishing paused. No provider connection."
     headers = {"x-publora-key": key}
@@ -126,6 +148,8 @@ def replenish(data, now, key, reserve):
     monthly, slots = q["monthlyPosts"]["remaining"], q["scheduledPosts"]["remaining"]
     summary = f"Publora · {monthly} monthly posts left · {slots} schedule slots free"
     if monthly <= 0:
+        if monthly == 0 and native and ctx.get("plan", {}).get("key") == "starter":
+            return summary + " · " + native_short(data, now, reserve, native)
         return summary + " · AWS draft backlog only. Native credentials required. Reset " + q["monthlyPosts"]["resetAt"]
     if slots <= 0 or not ctx["features"]["publishing"] or ctx["plan"]["key"] != "starter":
         return summary
@@ -324,13 +348,13 @@ def reconcile(posts, key):
         recovered.append(dict(group=group, channel=channel, state="scheduled",
                               at=datetime.fromisoformat(row["scheduledTime"] or row["createdAt"]).isoformat(),
                               title=content[:110], **extra))
-    if any(p["group"] not in seen and p["state"] != "published" for p in posts):
+    if any(p.get("provider") != "youtube" and p["group"] not in seen and p["state"] != "published" for p in posts):
         raise ValueError("Pending record missing")
     posts.extend(recovered)
     return f"Queue verified · {len(seen)} business posts · {len(recovered)} recovered"
 
 
-def review(data, now, key, reserve=None):
+def review(data, now, key, reserve=None, native=None):
     today = now.date().isoformat()
     lines = [now.strftime("%d %b %Y · %H:%M IST"), "Research · AWS DevOps Blog"]
     try:
@@ -346,7 +370,14 @@ def review(data, now, key, reserve=None):
             ready = False
             lines.insert(1, "Publishing held · provider inventory could not be reconciled")
     for p in data["posts"]:
-        if p["state"] in ("scheduled", "failed") and key:
+        if p.get("provider") == "youtube" and p["state"] != "published":
+            try:
+                yt, token = native
+                p["state"], _ = yt.video_status(token, p["posted_id"])
+                p["verified"] = now.isoformat()
+            except Exception:
+                lines.append("Verify direct delivery in YouTube Studio.")
+        elif p["state"] in ("scheduled", "failed") and key:
             try:
                 p["state"] = delivery(p, key)
                 p["verified"] = now.isoformat()
@@ -396,7 +427,7 @@ def review(data, now, key, reserve=None):
                       "Test the opening question. Compare qualified inquiries at 72 hours." if not preferred else "Selected focus · " + topic])
     if reserve and ready:
         try:
-            lines.insert(1, replenish(data, now, key, reserve))
+            lines.insert(1, replenish(data, now, key, reserve, native))
         except Exception:
             lines.insert(1, "Check provider queue before retrying. Capacity or submission unconfirmed.")
     lines.append("\nUnmeasured engagement and revenue are unknown. Draft suggestions are separate from the publishing queue.")
@@ -483,15 +514,25 @@ def handler(event, context):
             data["budget"] = budget_summary(budget, now)
         except Exception:
             data["budget"] = "AWS billing figures unavailable. Check AWS Budgets."
+        native = None
         try:
-            from youtube import community
+            import youtube
             yt = boto3.client("ssm").get_parameter(Name="/launchlayer/youtube/oauth", WithDecryption=True)["Parameter"]
             if yt["Type"] != "SecureString" or context.get_remaining_time_in_millis() < 31000:
                 raise ValueError()
-            data["community"] = community(data["posts"], json.loads(yt["Value"]), reserve)
+            config = json.loads(yt["Value"])
+            native = (youtube, youtube.authorize(config))
+            data["community"] = youtube.community(data["posts"], config, reserve, native[1])
+            current = [p for p in data["posts"] if p["channel"] == "YouTube" and p["state"] == "published" and p.get("posted_id")]
+            if current:
+                p = max(current, key=lambda x:x["at"])
+                state, metrics = youtube.video_status(native[1], p["posted_id"])
+                if state == "published" and metrics:
+                    p["latest"] = {**(p.get("latest") or {}), **metrics, "captured":now.isoformat()}
+                    data["community"] += " · Latest video " + ", ".join(f"{v} {k}" for k,v in metrics.items())
         except Exception:
             data["community"] = "YouTube comments unavailable. Check authorization and Studio for pending replies."
-        review(data, now, key, reserve)
+        review(data, now, key, reserve, native)
     elif action == "queue":
         msg = event.get("message")
         if (not isinstance(msg, str) or not 0 < len(msg.strip()) <= 1000 or event.get("agent") not in [r[0] for r in TEAM]
