@@ -44,7 +44,51 @@ def delivery(post, key):
     raise ValueError()
 
 
-def review(data, now, key):
+def replenish(data, now, key, reserve):
+    if not key:
+        return "Publishing paused. No provider connection."
+    headers = {"x-publora-key": key}
+    ctx = json.loads(read("https://api.publora.com/api/v1/account-context", headers))["context"]
+    q = ctx["quotas"]
+    monthly, slots = q["monthlyPosts"]["remaining"], q["scheduledPosts"]["remaining"]
+    summary = f"Publora · {monthly} monthly posts left · {slots} schedule slots free"
+    if monthly <= 0:
+        return summary + " · AWS draft backlog only. Native credentials required. Reset " + q["monthlyPosts"]["resetAt"]
+    if slots <= 0 or not ctx["features"]["publishing"] or ctx["plan"]["key"] != "starter":
+        return summary
+    posts = [p for p in data["posts"] if p["channel"] == "LinkedIn"]
+    if not posts or any(p["state"] != "published" for p in posts):
+        return summary
+    last = max(datetime.fromisoformat(p["at"]) for p in posts)
+    due = (last + timedelta(days=7)).astimezone(IST).replace(hour=10, minute=0, second=0, microsecond=0)
+    if due <= now + timedelta(hours=1):
+        due = (now + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+    if due > datetime.fromisoformat(q["scheduleHorizon"]["maxScheduledDate"]) or due >= datetime.fromisoformat(q["monthlyPosts"]["periodEnd"]):
+        return summary + " · waiting for schedule window"
+    choices = [
+        ("cloud cost", "Your client asks why their AWS bill jumped. Before suggesting smaller instances, open Cost Explorer.\n\nCompare the same number of days. Group by service, then region. Check whether usage grew or a discount expired. Those answers lead to different fixes.\n\nWhich line item is hardest to explain to your client?"),
+        ("containers", "Your container is running. The checkout page still times out.\n\nIn staging, trace one slow request from the load balancer to the application. Compare its duration with a database call. Then check whether the readiness probe reflects the failure you just observed.\n\nWhere does your team lose visibility between the browser and the database?"),
+        ("rollback", "A release checklist says ‘roll back if needed’. Who decides what needed means?\n\nBefore the next client launch, agree on a measurable stop signal, name the decision maker and rehearse restoring the previous version in staging. Check database compatibility separately.\n\nWhat would stop your agency from reversing a release today?")]
+    available = [(t, body) for t, body in choices if body[:90] not in [p["title"][:90] for p in posts]]
+    if not available:
+        return summary + " · fresh copy needed"
+    topic, body = next((x for x in available if x[0] == data.get("focus", {}).get("LinkedIn")), available[0])
+    body += "\n\nFor a delivery review, email launchlayer.techh@gmail.com with " + topic.upper() + " in the subject."
+    if not reserve(last.isoformat()):
+        return summary + " · previous submission pending reconciliation"
+    payload = dict(content=body, platforms=[PAGES["LinkedIn"]], scheduledTime=due.isoformat())
+    req = urllib.request.Request("https://api.publora.com/api/v1/create-post", json.dumps(payload).encode(),
+                                 {**headers, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=5) as response:
+        result = json.load(response)
+    if not re.fullmatch("[a-f0-9]{24}", result["postGroupId"]) or not result.get("scheduledTime"):
+        raise ValueError()
+    data["posts"].append(dict(group=result["postGroupId"], channel="LinkedIn", state="scheduled",
+                              at=result["scheduledTime"], title=body[:110], topic=topic))
+    return "Submitted LinkedIn " + topic + " · verify delivery on next pass"
+
+
+def review(data, now, key, reserve=None):
     today = now.date().isoformat()
     lines = [now.strftime("%d %b %Y · %H:%M IST"), "Research · AWS DevOps Blog"]
     try:
@@ -87,7 +131,12 @@ def review(data, now, key):
                 "Pause before the reveal. What would you check first?"][i]
         lines.extend(["Next draft · " + topic, hook + " " + tip + " What is blocking your team?", url,
                       "Test the opening question. Compare qualified inquiries at 72 hours." if not preferred else "Selected focus · " + topic])
-    lines.append("\nUnmeasured engagement and revenue are unknown. Drafts have not been submitted.")
+    if reserve:
+        try:
+            lines.insert(1, replenish(data, now, key, reserve))
+        except Exception:
+            lines.insert(1, "Check provider queue before retrying. Capacity or submission unconfirmed.")
+    lines.append("\nUnmeasured engagement and revenue are unknown. Draft suggestions are separate from the publishing queue.")
     data.update(journal="\n".join(lines), status="AWS · reviewed " + now.strftime("%d %b %H:%M IST"))
     data.setdefault("history", {})[today] = data["journal"]
     data["history"] = dict(sorted(data["history"].items())[-7:])
@@ -126,7 +175,14 @@ def handler(event, context):
             key = boto3.client("ssm").get_parameter(Name="/launchlayer/publora/secure-key", WithDecryption=True)["Parameter"]["Value"]
         except Exception:
             key = None
-        review(data, now, key)
+        def reserve(previous):
+            try:
+                table.put_item(Item={"pk": "friday#linkedin#" + previous, "at": now.isoformat()},
+                               ConditionExpression="attribute_not_exists(pk)")
+                return True
+            except Exception:
+                return False
+        review(data, now, key, reserve)
     elif action == "queue":
         msg = event.get("message")
         if (not isinstance(msg, str) or not 0 < len(msg.strip()) <= 1000 or event.get("agent") not in [r[0] for r in TEAM]
