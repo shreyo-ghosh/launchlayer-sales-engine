@@ -25,7 +25,7 @@ TOPICS = [
     ("cloud cost", "Start with the service driving the increase. Compare usage by region and tag before resizing anything.",
      "https://docs.aws.amazon.com/cost-management/latest/userguide/ce-filtering.html"),
     ("containers", "A running container can still fail requests. Separate readiness from liveness and test both under load.",
-     "https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/")]
+     "https://kubernetes.io/docs/concepts/workloads/pods/probes/")]
 
 
 def read(url, headers=None):
@@ -181,6 +181,59 @@ def native_short(data, now, reserve, native):
     return "YouTube direct upload accepted. Awaiting public delivery check."
 
 
+def linkedin_copy(data, now):
+    posts = [p for p in data["posts"] if p["channel"] == "LinkedIn"]
+    choices = [
+        ("cloud cost", "Your client asks why their AWS bill jumped. Before suggesting smaller instances, open Cost Explorer.\n\nCompare the same number of days. Group by service, then region. Check whether usage grew or a discount expired. Those answers lead to different fixes.\n\nWhich line item is hardest to explain to your client?"),
+        ("containers", "Your container is running. The checkout page still times out.\n\nIn staging, trace one slow request from the load balancer to the application. Compare its duration with a database call. Then check whether the readiness probe reflects the failure you just observed.\n\nWhere does your team lose visibility between the browser and the database?"),
+        ("rollback", "A release checklist says ‘roll back if needed’. Who decides what needed means?\n\nBefore the next client launch, agree on a measurable stop signal, name the decision maker and rehearse restoring the previous version in staging. Check database compatibility separately.\n\nWhat would stop your agency from reversing a release today?")]
+    choices.extend([
+        ("cloud cost", "Which resources should disappear when a client demo ends?\n\nGive temporary environments an owner and an expiry date. At handover, review load balancers, databases and retained snapshots together. Confirm retention requirements before removing anything.\n\nWho signs off on the final inventory?"),
+        ("containers", "How would you tell a slow startup from a broken deployment?\n\nCompare container start times with the first successful readiness checks. A startup probe can allow initialization to finish before liveness checks begin. Test the timing in staging.\n\nWhich dependency takes longest to become ready?"),
+        ("rollback", "Can yesterday’s application read today’s database schema?\n\nTest the previous application version against the proposed schema in staging. Separate adding a new field from dropping the old one. Record the last point where reverting the application is safe.\n\nWho owns that compatibility check on your team?")])
+    drills = {
+        "cloud cost": [
+            ("A new client doubled traffic. Did serving each order get cheaper?",
+             "Filter the workload in Cost Explorer. Divide its cost by successful orders for each of two full weeks. Keep shared costs and refunds consistent.",
+             "Report both total spend and cost per successful order."),
+            ("A customer left last month. Why is their environment still on the invoice?",
+             "Filter by the customer allocation tag if it was active. Check the untagged remainder separately. Ask the service owner which resources must stay for retention.",
+             "Give each remaining charge an owner and a review date."),
+            ("Your agency quoted a flat hosting fee. What happens when the client launches in another region?",
+             "Group the last full month by region and filter by service. Separate regional infrastructure from shared charges before estimating the second deployment.",
+             "Show the client which costs scale with traffic and which recur even when idle.")],
+        "containers": [
+            ("A database outage just restarted every API pod. What did the health check actually measure?",
+             "In staging, interrupt the database connection. Watch readiness, restart counts and request errors. Check whether restarting the process can actually fix that dependency.",
+             "Document which failures should stop traffic and which require a restart."),
+            ("A rollout looks healthy until the first paying customer signs in.",
+             "Compare the readiness check with a synthetic login using a test account. Trace the steps that the probe skips. Keep credentials and customer data out of the probe.",
+             "Record which failures the release smoke test must catch."),
+            ("Why does a cold start fail only on the smallest worker nodes?",
+             "Measure the time from container start to the first successful startup probe on each node size. Compare it with the configured failure threshold and probe interval.",
+             "Test the slowest observed startup before choosing a new threshold.")],
+        "rollback": [
+            ("Your deployment stopped halfway. Can the two versions talk to each other?",
+             "Run both versions in staging. Send a test request across the version boundary in each direction. Check response fields and error handling.",
+             "Save the failing request as a regression test before expanding the rollout."),
+            ("The release is reversible. Is the configuration change reversible too?",
+             "Pair the previous build with the proposed configuration in staging. Check renamed settings and missing defaults. Keep secret values out of the test report.",
+             "Record the compatible configuration version beside each build."),
+            ("The release owner is offline. Can the next engineer restore service?",
+             "Hand a teammate the staging runbook without coaching them. Start the clock at the first alert and stop only after a test customer can complete the affected task.",
+             "Turn the first ambiguous instruction into a concrete verification step.")]
+    }
+    for topic, _, url in TOPICS:
+        for hook, exercise, outcome in drills[topic]:
+            choices.append((topic, f"{hook}\n\nTry this with your team. {exercise}\n\n{outcome}\n\nFurther reading: {url}"))
+    used = {p.get("title","")[:90] for p in posts}
+    focus = data.get("focus", {}).get("LinkedIn")
+    available = [(t, body) for t, body in choices if body[:90] not in used and (not focus or t == focus)]
+    preferred, _ = editorial_choice(data, now)
+    selected = next((x for x in available if x[0] == preferred), available[0] if available else None)
+    return selected, len(available)
+
+
 def replenish(data, now, key, reserve, native=None, ig=None):
     if not key:
         return "Publishing paused. No provider connection."
@@ -212,21 +265,10 @@ def replenish(data, now, key, reserve, native=None, ig=None):
         due = (now + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
     if due > datetime.fromisoformat(q["scheduleHorizon"]["maxScheduledDate"]) or due >= datetime.fromisoformat(q["monthlyPosts"]["periodEnd"]):
         return summary + " · waiting for schedule window"
-    choices = [
-        ("cloud cost", "Your client asks why their AWS bill jumped. Before suggesting smaller instances, open Cost Explorer.\n\nCompare the same number of days. Group by service, then region. Check whether usage grew or a discount expired. Those answers lead to different fixes.\n\nWhich line item is hardest to explain to your client?"),
-        ("containers", "Your container is running. The checkout page still times out.\n\nIn staging, trace one slow request from the load balancer to the application. Compare its duration with a database call. Then check whether the readiness probe reflects the failure you just observed.\n\nWhere does your team lose visibility between the browser and the database?"),
-        ("rollback", "A release checklist says ‘roll back if needed’. Who decides what needed means?\n\nBefore the next client launch, agree on a measurable stop signal, name the decision maker and rehearse restoring the previous version in staging. Check database compatibility separately.\n\nWhat would stop your agency from reversing a release today?")]
-    choices.extend([
-        ("cloud cost", "Which resources should disappear when a client demo ends?\n\nGive temporary environments an owner and an expiry date. At handover, review load balancers, databases and retained snapshots together. Confirm retention requirements before removing anything.\n\nWho signs off on the final inventory?"),
-        ("containers", "How would you tell a slow startup from a broken deployment?\n\nCompare container start times with the first successful readiness checks. A startup probe can allow initialization to finish before liveness checks begin. Test the timing in staging.\n\nWhich dependency takes longest to become ready?"),
-        ("rollback", "Can yesterday’s application read today’s database schema?\n\nTest the previous application version against the proposed schema in staging. Separate adding a new field from dropping the old one. Record the last point where reverting the application is safe.\n\nWho owns that compatibility check on your team?")])
-    available = [(t, body) for t, body in choices if body[:90] not in [p["title"][:90] for p in posts]]
-    if not available:
-        return summary + " · fresh copy needed"
-    preferred, _ = editorial_choice(data, now)
-    if data.get("focus", {}).get("LinkedIn") and not any(t == preferred for t, _ in available):
-        return summary + " · requested topic needs new copy"
-    topic, body = next((x for x in available if x[0] == preferred), available[0])
+    selected, remaining = linkedin_copy(data, now)
+    if not selected:
+        return summary + " ? no unused copy for the current focus"
+    topic, body = selected
     campaign = "li-" + due.strftime("%Y%m%d") + "-" + topic.replace(" ", "-")
     body += "\n\nBring one deployment problem to a 30-minute call with LaunchLayer. Book here: "
     body += "https://calendly.com/launchlayer-techh/30min?utm_source=linkedin&utm_medium=organic_social&utm_campaign=delivery_review&utm_content=" + campaign
@@ -455,31 +497,47 @@ def review(data, now, key, reserve=None, native=None, ig=None):
         if order["status"] != "queued":
             continue
         topic = next((t for t, _, _ in TOPICS if t in order["message"].lower()), None)
-        if topic and order["message"].lower().strip() == "focus " + topic:
+        if order["message"].strip().lower() == "focus auto":
+            for channel in PAGES:
+                if order["channel"] in (channel, "All channels"):
+                    data.setdefault("focus", {}).pop(channel, None)
+            order.update(status="done", outcome="Automatic topic selection restored")
+        elif topic and order["message"].lower().strip() == "focus " + topic:
             for channel in PAGES:
                 if order["channel"] in (channel, "All channels"):
                     data.setdefault("focus", {})[channel] = topic
             order.update(status="done", outcome="Editorial focus set to " + topic)
         else:
-            order.update(status="blocked", outcome="Supported commands: focus rollback, focus containers, focus cloud cost.")
+            order.update(status="blocked", outcome="Supported commands: focus auto, focus rollback, focus containers, focus cloud cost.")
+    if reserve and ready:
+        try:
+            lines.insert(1, replenish(data, now, key, reserve, native, ig))
+        except Exception:
+            lines.insert(1, "Check provider queue before retrying. Capacity or submission unconfirmed.")
     for i, channel in enumerate(PAGES):
         posts = [p for p in data["posts"] if p["channel"] == channel]
         lines.append("\n" + channel)
         for p in posts:
-            lines.append(("Verification due" if p["delivery_check_due"] else p["state"]) + " · " + p["title"])
+            lines.append(("Verification due" if p.get("delivery_check_due") else p["state"]) + " · " + p["title"])
         preferred, decision = editorial_choice(data, now, channel)
         lines.append(decision)
+        if channel == "LinkedIn":
+            selection, count = linkedin_copy(data, now)
+            lines.append(f"{count} unused LinkedIn scripts available under current focus.")
+            if selection:
+                lines.extend(["Next candidate ? " + selection[0], selection[1], "The tagged booking link is added at scheduling."])
+            else:
+                lines.append("Publishing held until fresh copy or a different focus is available.")
+            continue
+        remaining = [v for v in VIDEOS if not any(p.get("clip") == v[0] for p in posts)
+                     and data.get("focus", {}).get(channel, v[1]) == v[1]]
+        lines.append(f"{len(remaining)} unused videos available under current focus.")
         topic, tip, url = next((item for item in TOPICS if item[0] == preferred), TOPICS[(now.toordinal()+i) % len(TOPICS)])
         hook = ["Agency delivery leads, what would you check before the next client handover?",
                 "Save this production check for your next deployment.",
                 "Pause before the reveal. What would you check first?"][i]
         lines.extend(["Next draft · " + topic, hook + " " + tip + " What is blocking your team?", url,
                       "Test the opening question. Compare qualified inquiries at 72 hours." if not preferred else "Selected focus · " + topic])
-    if reserve and ready:
-        try:
-            lines.insert(1, replenish(data, now, key, reserve, native, ig))
-        except Exception:
-            lines.insert(1, "Check provider queue before retrying. Capacity or submission unconfirmed.")
     lines.append("\nUnmeasured engagement and revenue are unknown. Draft suggestions are separate from the publishing queue.")
     data.update(journal="\n".join(lines), status="AWS · reviewed " + now.strftime("%d %b %H:%M IST"))
     data.setdefault("history", {})[today] = data["journal"]

@@ -202,3 +202,17 @@ class Review(unittest.TestCase):
         f.bookings(posts,"test",now)
         self.assertEqual([p["booking_window"]["count"] for p in posts],[1,1])
         self.assertIsNone(f.editorial_choice(dict(posts=posts),now,"YouTube")[0])
+
+    def test_complete_library_and_reset(self):
+        now=datetime(2026,12,7,tzinfo=f.IST)
+        d=dict(posts=[],orders=[],focus={"LinkedIn":"rollback"})
+        self.assertEqual(f.linkedin_copy(d,now)[1],5)
+        d["orders"]=[dict(channel="LinkedIn",message="focus auto",status="queued")]
+        with patch.object(f,"read",side_effect=OSError()):
+            f.review(d,now,None)
+        self.assertNotIn("LinkedIn",d["focus"])
+        for n in range(15,0,-1):
+            (topic, body),count=f.linkedin_copy(d,now)
+            self.assertEqual(count,n)
+            d["posts"].append(dict(channel="LinkedIn",state="published",topic=topic,title=body[:110]))
+        self.assertEqual(f.linkedin_copy(d,now),(None,0))
