@@ -32,7 +32,8 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <section class="hero"><canvas width="680" height="680" id="core" aria-hidden="true"></canvas><article><small class="cyan" id="phase">Publishing queue</small><h3 id="next">Checking the ledger</h3><p id="slot"></p><p>AWS checks the publishing queue at 08:30, 13:30 and 19:30 IST.</p><a id="feed" href="https://www.linkedin.com/company/143744064/admin/page-posts/published/" target="_blank" rel="noopener">Open company posts ↗</a></article></section>
 <section><div class="bar"><h2>Post performance</h2><a id="analytics" href="https://www.linkedin.com/company/143744064/admin/analytics/updates/" target="_blank" rel="noopener">Analytics ↗</a></div>
 <select id="post" aria-label="Published post"></select><div id="numbers" class="metrics"></div><p id="capture" class="muted"></p><h3>Vision’s next test</h3><p id="lesson"></p><p id="checks" class="muted"></p>
-<details><summary>Daily review ? all channels</summary><pre id="review"></pre></details></section>
+<h3>Sales review</h3><p id="sales"></p><p id="calendar"></p><p id="tag" class="muted"></p>
+<details><summary>Daily review · all channels</summary><pre id="review"></pre></details></section>
 </div><div class="stack">
 <section><h2>Mission control</h2><form id="form"><label for="scope">Instruction channel</label><select id="scope"><option>LinkedIn</option><option>Instagram</option><option>YouTube</option><option>All channels</option></select><label for="owner">Assign to</label><select id="owner"></select><p id="role"></p>
 <textarea required maxlength="1000" id="message" aria-label="Instruction" placeholder="focus cloud cost"></textarea>
@@ -72,6 +73,9 @@ draw(0);
 function selectAgent(name){el('owner').value=name;el('role').textContent=state.team.find(r=>r[0]===name)[2];[...el('agents').children].forEach((n,i)=>n.classList.toggle('active',state.team[i][0]===name))}
 function renderMetrics(){
  const p=posts().find(p=>p.group===el('post').value), m=p?.latest;
+ el('sales').textContent=state.sales||'Awaiting sales sync';
+ el('calendar').textContent=state.calendar||'Awaiting booking sync';
+ el('tag').textContent=p?.campaign?'For a verified deal from this post, add [FRIDAY:'+p.campaign+'] to the HubSpot deal description.':'No attribution tag for this post.';
  el('numbers').replaceChildren();
  const metrics=channel==='LinkedIn'?['impressions','clicks','comments','qualified','bookings','wins']:['views','likes','comments',channel==='Instagram'?'saves':'subscribers','shares','qualified','bookings','wins','watch_seconds'];
  for(const k of metrics){

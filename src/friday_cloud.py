@@ -173,6 +173,48 @@ def replenish(data, now, key, reserve):
     return "Submitted LinkedIn " + topic + " · verify delivery on next pass"
 
 
+def sales_review(posts, token, now):
+    from decimal import Decimal
+    def post(path, body, auth=True):
+        headers = {"Content-Type": "application/json"}
+        if auth:
+            headers["Authorization"] = "Bearer " + token
+        req = urllib.request.Request("https://api.hubapi.com/" + path, json.dumps(body).encode(), headers)
+        with urllib.request.urlopen(req, timeout=3) as response:
+            return json.load(response)
+    info = post("oauth/v2/private-apps/get/access-token-info", {"tokenKey": token}, False)
+    if (hashlib.sha256(str(info["hubId"]).encode()).hexdigest() != "fd2dfa0313a6823926322bf3da8ec00bfbaad7972ca47e14de9235b7064f0bc9"
+            or "crm.objects.deals.read" not in info["scopes"] or any("write" in s for s in info["scopes"])):
+        raise ValueError("Unexpected CRM account or permissions")
+    query = {"filterGroups": [{"filters": [{"propertyName": "hs_is_closed_won", "operator": "EQ", "value": "true"}]}],
+             "properties": ["description", "amount", "deal_currency_code", "closedate"], "limit": 100}
+    result = post("crm/v3/objects/deals/search", query)
+    if result["total"] != len(result["results"]):
+        raise ValueError("Partial sales data")
+    tracked = {p["campaign"]: p for p in posts if p.get("campaign") and p["state"] == "published"}
+    wins = dict.fromkeys(tracked, 0)
+    totals = {}
+    for row in result["results"]:
+        fields = row["properties"]
+        tags = set(re.findall(r"\[FRIDAY:([a-z0-9-]+)\]", fields.get("description") or ""))
+        if len(tags) != 1 or not fields.get("closedate"):
+            continue
+        tag = tags.pop()
+        if tag not in tracked or not datetime.fromisoformat(tracked[tag]["at"]) <= datetime.fromisoformat(fields["closedate"]) <= now:
+            continue
+        wins[tag] += 1
+        currency = fields.get("deal_currency_code") or ""
+        if re.fullmatch("[A-Z]{3}", currency) and fields.get("amount"):
+            amount = Decimal(fields["amount"])
+            if amount.is_finite() and amount >= 0:
+                totals[currency] = totals.get(currency, Decimal(0)) + amount
+    for tag, p in tracked.items():
+        p["latest"] = dict(p.get("latest") or {}, wins=wins[tag], wins_at=now.isoformat())
+        p["latest"].setdefault("captured", now.isoformat())
+    values = ", ".join(f"{c} {n:,.2f}" for c, n in sorted(totals.items())) or "no attributed amounts with currency"
+    return f"HubSpot · {result['total']} closed won · {sum(wins.values())} attributed · {values}"
+
+
 def bookings(posts, token, now):
     headers = {"Authorization": "Bearer " + token, "Accept": "application/json",
                "User-Agent": "LaunchLayer-FRIDAY/1.0 (launchlayer.techh@gmail.com)"}
@@ -269,6 +311,8 @@ def review(data, now, key, reserve=None):
         lines.append("Publora key unavailable. Queue is last known only.")
     if data.get("calendar"):
         lines.insert(1, data["calendar"])
+    if data.get("sales"):
+        lines.insert(1, data["sales"])
     for order in data["orders"]:
         if order["status"] != "queued":
             continue
@@ -356,6 +400,13 @@ def handler(event, context):
             data["calendar"] = bookings(data["posts"], param["Value"], now)
         except Exception:
             data["calendar"] = "Calendly sync unavailable. Earlier booking counts may be stale."
+        try:
+            crm = boto3.client("ssm").get_parameter(Name="/launchlayer/hubspot/deals-read", WithDecryption=True)["Parameter"]
+            if crm["Type"] != "SecureString":
+                raise ValueError()
+            data["sales"] = sales_review(data["posts"], crm["Value"], now)
+        except Exception:
+            data["sales"] = "HubSpot unavailable · previous win counts may be stale"
         review(data, now, key, reserve)
     elif action == "queue":
         msg = event.get("message")

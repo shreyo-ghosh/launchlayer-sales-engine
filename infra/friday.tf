@@ -39,7 +39,7 @@ resource "aws_iam_role_policy" "friday" {
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "arn:aws:logs:ap-south-1:${var.account_id}:log-group:${aws_cloudwatch_log_group.friday[each.key].name}:log-stream:*" },
     { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = local.ledger_arn, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["friday#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
-    { Effect = "Allow", Action = "ssm:GetParameter", Resource = ["arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/publora/secure-key", "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/calendly/read-token"] }
+    { Effect = "Allow", Action = "ssm:GetParameter", Resource = ["arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/publora/secure-key", "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/calendly/read-token", "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/hubspot/deals-read"] }
   ] })
 }
 resource "aws_lambda_function" "friday" {
