@@ -354,6 +354,22 @@ def reply(status, value):
             "body": json.dumps(value, ensure_ascii=False)}
 
 
+def budget_summary(budget, now):
+    from decimal import Decimal
+    spend = budget["CalculatedSpend"]
+    def money(item):
+        if item["Unit"] != "USD":
+            raise ValueError("Unexpected billing currency")
+        return Decimal(item["Amount"])
+    actual = money(spend["ActualSpend"])
+    limit = money(budget["BudgetLimit"])
+    forecast = money(spend["ForecastedSpend"]) if spend.get("ForecastedSpend") else None
+    outlook = f"${forecast:.2f}" if forecast is not None else "unavailable"
+    flag = " · Review spend" if max(actual, forecast or actual) >= limit * Decimal("0.8") else ""
+    return (f"{now:%b %Y} · Account spend ${actual:.2f} · Forecast {outlook} · Alert ${limit:.2f}{flag}"
+            f" · Checked {now:%d %b %H:%M} IST. Billing data can lag.")
+
+
 def handler(event, context):
     import boto3
     now = datetime.now(IST)
@@ -404,6 +420,13 @@ def handler(event, context):
             data["sales"] = sales_review(data["posts"], crm["Value"], now)
         except Exception:
             data["sales"] = "HubSpot unavailable · previous win counts may be stale"
+        try:
+            client = boto3.client("budgets", region_name="us-east-1")
+            budget = client.describe_budget(AccountId=context.invoked_function_arn.split(":")[4],
+                                            BudgetName="launchlayer-sales-dev-monthly")["Budget"]
+            data["budget"] = budget_summary(budget, now)
+        except Exception:
+            data["budget"] = "AWS billing figures unavailable. Check AWS Budgets."
         review(data, now, key, reserve)
     elif action == "queue":
         msg = event.get("message")

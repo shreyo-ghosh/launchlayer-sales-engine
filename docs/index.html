@@ -33,6 +33,7 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <section><div class="bar"><h2>Post performance</h2><a id="analytics" href="https://www.linkedin.com/company/143744064/admin/analytics/updates/" target="_blank" rel="noopener">Analytics ↗</a></div>
 <select id="post" aria-label="Published post"></select><div id="numbers" class="metrics"></div><p id="capture" class="muted"></p><h3>Vision’s next test</h3><p id="lesson"></p><p id="checks" class="muted"></p>
 <h3>Sales review</h3><p id="sales"></p><p id="calendar"></p><p id="tag" class="muted"></p>
+<h3>AWS budget · ₹500 monthly target</h3><p id="budget"></p><small>Budget alerts do not cap spending.</small>
 <details><summary>Daily review · all channels</summary><pre id="review"></pre></details></section>
 </div><div class="stack">
 <section><h2>Mission control</h2><form id="form"><label for="scope">Instruction channel</label><select id="scope"><option>LinkedIn</option><option>Instagram</option><option>YouTube</option><option>All channels</option></select><label for="owner">Assign to</label><select id="owner"></select><p id="role"></p>
@@ -74,6 +75,7 @@ function selectAgent(name){el('owner').value=name;el('role').textContent=state.t
 function renderMetrics(){
  const p=posts().find(p=>p.group===el('post').value), m=p?.latest;
  el('sales').textContent=state.sales||'Awaiting sales sync';
+ el('budget').textContent=state.budget||'Awaiting AWS billing review';
  el('calendar').textContent=state.calendar||'Awaiting booking sync';
  el('tag').textContent=p?.campaign?'For a verified deal from this post, add [FRIDAY:'+p.campaign+'] to the HubSpot deal description.':'No attribution tag for this post.';
  el('numbers').replaceChildren();

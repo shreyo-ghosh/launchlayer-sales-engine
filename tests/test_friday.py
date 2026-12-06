@@ -138,3 +138,13 @@ class Review(unittest.TestCase):
         self.assertIn("INR 900.00",summary)
         self.assertEqual(p["latest"]["wins"],1)
         self.assertNotIn("private",str(p))
+
+    def test_budget_threshold(self):
+        now=datetime(2026,12,7,tzinfo=f.IST)
+        d=dict(BudgetLimit=dict(Amount="2.50",Unit="USD"),CalculatedSpend=dict(ActualSpend=dict(Amount="0",Unit="USD")))
+        self.assertIn("Forecast unavailable", f.budget_summary(d,now))
+        d["CalculatedSpend"]["ForecastedSpend"]=dict(Amount="2.00",Unit="USD")
+        self.assertIn("Review spend", f.budget_summary(d,now))
+        d["CalculatedSpend"]["ActualSpend"]["Unit"]="INR"
+        with self.assertRaises(ValueError):
+            f.budget_summary(d,now)
