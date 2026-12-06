@@ -1,0 +1,59 @@
+name: Validate and preview Terraform
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  local:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.13.3'
+      - run: python -m unittest discover -s tests -v
+      - run: python -B -m unittest discover -s launchlayer-operations -v
+      - run: terraform fmt -check -recursive
+      - run: |
+          terraform -chdir=infra init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=infra validate
+          terraform -chdir=infra test
+      - run: |
+          terraform -chdir=bootstrap init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=bootstrap validate
+
+  aws-plan:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.AWS_PLAN_ROLE_ARN != ''
+    needs: local
+    runs-on: ubuntu-latest
+    environment: terraform-plan
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_VAR_account_id: ${{ vars.AWS_ACCOUNT_ID }}
+      TF_VAR_monthly_alert_usd: ${{ vars.MONTHLY_ALERT_USD }}
+      TF_VAR_bedrock_destinations: ${{ vars.BEDROCK_DESTINATIONS_JSON || '{}' }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: '1.13.3'
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ap-south-1
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+      - run: terraform -chdir=infra init -input=false -lockfile=readonly
+      - run: terraform -chdir=infra plan -input=false -no-color

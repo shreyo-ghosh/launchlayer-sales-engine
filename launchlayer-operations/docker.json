@@ -1,0 +1,6 @@
+[
+  ["Your API is slow.\nWhere to start?", "$ docker ps", "Find the running container.\nHere, its name is api."],
+  ["Check resource\npressure.", "$ docker stats --no-stream api", "Read CPU and memory usage.\nOne snapshot can miss a spike."],
+  ["Look for recent\nerrors.", "$ docker logs --since 5m api", "Check the last five minutes\nof captured output for timeouts."],
+  ["Compare the\ntimestamps.", "slow request  +  timeout?", "Match the error to a slow request.\nWhich signal would you check next?"]
+]
