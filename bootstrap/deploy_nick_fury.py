@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import urllib.request
+import urllib.error
 import boto3
 
 ACCOUNT="197517025619"
@@ -32,6 +34,8 @@ def main():
     config=api.get_api(ApiId=API)
     if config["ProtocolType"]!="HTTP" or config["Name"]!="launchlayer-friday-next":
         raise SystemExit("STOP: existing FRIDAY API identity mismatch")
+    if not api.get_stage(ApiId=API,StageName="$default").get("AutoDeploy"):
+        raise SystemExit("STOP: FRIDAY stage is not configured for automatic deployment")
     routes=api.get_routes(ApiId=API)["Items"]
     route=next((r for r in routes if r["RouteKey"]=="POST /chat"),{})
     if route.get("AuthorizationType")!="JWT":
@@ -87,6 +91,21 @@ def main():
     result=json.loads(response["Payload"].read())
     if result.get("status")!="MANAGED":
         raise SystemExit("STOP: live manager acceptance failed: "+str(result.get("status")))
+    row=session.resource("dynamodb").Table("launchlayer-friday-next").get_item(
+        Key={"pk":"nickfury#plan#"+result["day"]},ConsistentRead=True).get("Item",{})
+    plan=json.loads(row.get("data","{}"))
+    if len(plan.get("tasks",[]))!=8 or len({t["assignment_id"] for t in plan["tasks"]})!=8:
+        raise SystemExit("STOP: live assignment ledger verification failed")
+    print("PASS: eight unique persisted assignments")
+    endpoint=config["ApiEndpoint"]+"/nick-fury"
+    request=urllib.request.Request(endpoint,data=b'{"action":"nick_fury_status"}',headers={"Content-Type":"application/json"},method="POST")
+    try:
+        with urllib.request.urlopen(request,timeout=10):
+            raise SystemExit("STOP: unauthenticated request was not rejected")
+    except urllib.error.HTTPError as e:
+        if e.code!=401:
+            raise SystemExit("STOP: expected HTTP 401; got "+str(e.code)) from None
+    print("PASS: unauthenticated status request rejected")
     print("LIVE MANAGER RESULT:",json.dumps(result))
     print("NO EMAILS SENT; NO POSTS PUBLISHED; NO MODEL CALLS")
 
