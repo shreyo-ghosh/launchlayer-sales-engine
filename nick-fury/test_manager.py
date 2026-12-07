@@ -51,6 +51,12 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(self.task("content")["status"],"BLOCKED")
         self.assertGreater(self.plan["summary"]["overdue"],0)
         self.assertEqual(self.plan["summary"]["complete"],0)
+    def test_engagement_and_reporting_not_blocked_by_content(self):
+        self.step("07:15")
+        self.step("17:00")
+        self.assertEqual(self.task("publication")["status"],"BLOCKED")
+        self.assertEqual(self.task("engagement")["status"],"ASSIGNED")
+        self.assertEqual(self.task("attribution")["status"],"ASSIGNED")
     def test_reject_stale_or_forged_research(self):
         self.step("07:15")
         e={"source_urls":["https://example.org/source"],"observed_at":at("07:00").isoformat(),"topic":"AWS"}
