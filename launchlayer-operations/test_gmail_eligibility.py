@@ -85,14 +85,17 @@ class ProviderTests(unittest.TestCase):
             query.side_effect=[info,record]
             self.assertFalse(crm.eligible(EMAIL,"123","12"))
     def test_atomic_reservation_contract(self):
-        p={"recipient":EMAIL}
+        p={"recipient":EMAIL,"domain":"example.com","consent_sha256":"b"*64,"contact_id":"123","subscription_id":"12"}
         row={"pk":KEY,"status":"APPROVED","fingerprint":g.fingerprint(p),"data":json.dumps(p),"rev":1}
         table=Mock();table.name="test-ledger"
         table.get_item.return_value={"Item":row}
         store=e.ApprovalStore(table,lambda:NOW)
         store.apply(KEY,"RESERVE")
         tx=table.meta.client.transact_write_items.call_args.kwargs["TransactItems"]
-        self.assertEqual(len(tx),2)
+        self.assertEqual(len(tx),5)
+        self.assertIsInstance(tx[0]["Put"]["Item"]["pk"],str)
+        self.assertEqual(tx[2]["ConditionCheck"]["ConditionExpression"],"attribute_not_exists(pk)")
+        self.assertIn("evidence_sha256=:e",tx[4]["ConditionCheck"]["ConditionExpression"])
         self.assertEqual(tx[0]["Put"]["ConditionExpression"],"attribute_not_exists(pk)")
         self.assertIn("rev=:rev",tx[1]["Update"]["ConditionExpression"])
         self.assertIn("fingerprint=:hash",tx[1]["Update"]["ConditionExpression"])

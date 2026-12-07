@@ -9,8 +9,6 @@ import re
 import uuid
 from datetime import datetime, timedelta
 from urllib.parse import quote, urlencode
-from botocore.exceptions import ClientError
-from boto3.dynamodb.types import TypeSerializer
 import gmail_outbound as outbound
 
 READ_PARAMETER="/launchlayer/gmail/oauth"
@@ -160,9 +158,7 @@ class ApprovalStore:
     def __init__(self,table,clock=now):
         self.table,self.clock=table,clock
         self.client=table.meta.client
-        self.serialize=TypeSerializer()
-    def enc(self,value):
-        return {k:self.serialize.serialize(v) for k,v in value.items()}
+        # The resource client serializes native values automatically.
     def get(self,key):
         if not isinstance(key,str) or not key.startswith(APPROVAL) or not HEX.fullmatch(key[len(APPROVAL):]):
             raise ValueError("invalid v2 approval key")
@@ -177,13 +173,19 @@ class ApprovalStore:
                 raise PermissionError("approval not reservable")
             email=address(row["payload"]["recipient"])
             claim=uuid.uuid4().hex
+            p=row["payload"]
             self.client.transact_write_items(TransactItems=[
-                {"Put":{"TableName":self.table.name,"Item":self.enc({"pk":RECIPIENT+hash_text(email),"approval_key":key,"claim_id":claim,"reserved_at":self.clock().isoformat()}),"ConditionExpression":"attribute_not_exists(pk)"}},
-                {"Update":{"TableName":self.table.name,"Key":self.enc({"pk":key}),
+                {"Put":{"TableName":self.table.name,"Item":{"pk":RECIPIENT+hash_text(email),"approval_key":key,"claim_id":claim,"reserved_at":self.clock().isoformat()},"ConditionExpression":"attribute_not_exists(pk)"}},
+                {"Update":{"TableName":self.table.name,"Key":{"pk":key},
                   "UpdateExpression":"SET #s=:sending, claim_id=:claim, reserved_at=:at",
                   "ConditionExpression":"#s=:approved AND fingerprint=:hash AND #d=:data AND rev=:rev",
                   "ExpressionAttributeNames":{"#s":"status","#d":"data"},
-                  "ExpressionAttributeValues":self.enc({":sending":"SENDING",":claim":claim,":at":self.clock().isoformat(),":approved":"APPROVED",":hash":row["fingerprint"],":data":row["data"],":rev":row["rev"]})}}])
+                  "ExpressionAttributeValues":{":sending":"SENDING",":claim":claim,":at":self.clock().isoformat(),":approved":"APPROVED",":hash":row["fingerprint"],":data":row["data"],":rev":row["rev"]}}},
+                *[{"ConditionCheck":{"TableName":self.table.name,"Key":{"pk":SUPPRESS+hash_text(target)},"ConditionExpression":"attribute_not_exists(pk)"}} for target in (email,p["domain"])],
+                {"ConditionCheck":{"TableName":self.table.name,"Key":{"pk":CONSENT+hash_text(email)},
+                 "ConditionExpression":"#s=:active AND evidence_sha256=:e AND email=:email AND contact_id=:contact AND subscription_id=:subscription AND verified_by=:owner",
+                 "ExpressionAttributeNames":{"#s":"state"},
+                 "ExpressionAttributeValues":{":active":"EXPLICIT_EMAIL_PERMISSION",":e":p["consent_sha256"],":email":email,":contact":p["contact_id"],":subscription":p["subscription_id"],":owner":outbound.MAILBOX}}}])
             return self.get(key)
         if action not in ("SENT","UNCERTAIN") or not isinstance(kw.get("claim_id"),str):
             raise ValueError("invalid transition")
