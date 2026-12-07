@@ -247,12 +247,12 @@ async function refreshNickFury(){
    }
    if(t.stage==='strategy'&&t.result?.brief){
     const brief=t.result.brief,details=node('details','');details.open=true;
-    details.append(node('summary','Doctor Strange · campaign strategy'),node('p',brief.selected_signal.title,'muted'));
-    for(const [label,value] of [['Audience',brief.audience],['Offer',brief.offer],['Objective',brief.campaign_objective],['Problem hypothesis',brief.problem_hypothesis],['Creative direction',brief.creative_direction],['Call to action',brief.cta],['Experiment',brief.experiment.hypothesis],['Measurement',brief.measurement.primary]]){
+    details.append(node('summary','Doctor Strange · campaign strategy'),node('p',brief.selected_signal.title,'muted'),node('p',brief.strategy_mode==='NOVA_HYBRID'?'Nova Micro · AI-assisted strategy':'Legacy rules-only strategy','muted'));
+    for(const [label,value] of [['Rationale',brief.rationale||'Unavailable for rules-only brief'],['Audience',brief.audience],['Offer',brief.offer],['Objective',brief.campaign_objective],['Problem hypothesis',brief.problem_hypothesis],['Creative direction',brief.creative_direction],['Call to action',brief.cta],['Experiment',brief.experiment.hypothesis],['Measurement',brief.measurement.primary]]){
      details.append(node('strong',label),node('p',value,'muted'))
     }
     for(const [channel,direction] of Object.entries(brief.channels)){details.append(node('h3',channel+' · '+direction.format),node('p',direction.direction))}
-    details.append(node('p','Observation windows: '+brief.measurement.windows_hours.join(', ')+' hours. No baseline assumed.','muted'));
+    details.append(node('p','Observation windows: '+brief.measurement.windows_hours.join(', ')+' hours. No baseline assumed.','muted'),node('p','Accepted historical observations available: '+(brief.measurement.available_observations??'Unavailable')+' · used: '+(brief.measurement.used_observations?.length??'Unavailable'),'muted'));
     for(const limit of brief.limitations)details.append(node('p',limit,'muted'));
     row.append(details)
    }
