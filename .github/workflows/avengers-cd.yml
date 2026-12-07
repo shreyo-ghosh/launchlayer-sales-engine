@@ -1,0 +1,97 @@
+name: Avengers CI/CD
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        options: [verify, deploy, rollback]
+        default: verify
+      function_name:
+        type: choice
+        options: ['', launchlayer-friday-next, launchlayer-nick-fury, launchlayer-black-widow, launchlayer-doctor-strange, launchlayer-spiderman, launchlayer-iron-man, launchlayer-hawkeye, launchlayer-captain-america, launchlayer-vision]
+        default: ''
+      backup_sha256:
+        type: string
+        default: ''
+      backup_version:
+        type: string
+        default: ''
+      expected_live_sha256:
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: avengers-production-code
+  cancel-in-progress: false
+jobs:
+  ci:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: '1.13.3'
+      - run: python -m pip install boto3
+      - run: python -m unittest discover -s nick-fury -v
+      - run: python -m unittest discover -s friday-next -v
+      - run: python -m unittest discover -s launchlayer-operations -v
+      - run: python -m unittest discover -s tests -v
+      - run: python -m unittest discover -s bootstrap -p 'test_avengers_cd.py' -v
+      - run: python -m py_compile bootstrap/avengers_cd.py bootstrap/bootstrap_avengers_cd.py
+      - run: |
+          set -e
+          for module in nick-fury friday-next; do
+            terraform -chdir="$module" fmt -check
+            terraform -chdir="$module" init -backend=false -input=false
+            terraform -chdir="$module" validate
+          done
+  release:
+    needs: ci
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install boto3
+      - name: Assume restricted Avengers code-release role
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5c3a
+        with:
+          role-to-assume: arn:aws:iam::197517025619:role/launchlayer-avengers-github-cd
+          aws-region: ap-south-1
+          allowed-account-ids: '197517025619'
+          role-duration-seconds: 900
+      - name: Verify and release changed code only
+        env:
+          OPERATION: ${{ github.event_name == 'push' && 'deploy' || inputs.operation }}
+          FUNCTION: ${{ inputs.function_name }}
+          BACKUP_SHA: ${{ inputs.backup_sha256 }}
+          BACKUP_VERSION: ${{ inputs.backup_version }}
+          EXPECTED_SHA: ${{ inputs.expected_live_sha256 }}
+        run: |
+          set -euo pipefail
+          args=(--operation "$OPERATION")
+          if [[ "$OPERATION" == rollback ]]; then
+            args+=(--function "$FUNCTION" --backup-sha256 "$BACKUP_SHA" --backup-version "$BACKUP_VERSION" --expected-live-sha256 "$EXPECTED_SHA")
+          elif [[ -n "$FUNCTION$BACKUP_SHA$BACKUP_VERSION$EXPECTED_SHA" ]]; then
+            echo "STOP: rollback inputs are rollback-only"; exit 1
+          fi
+          python bootstrap/avengers_cd.py "${args[@]}"
