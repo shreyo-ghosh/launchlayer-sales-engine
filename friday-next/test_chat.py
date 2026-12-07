@@ -23,6 +23,20 @@ class PrincipalTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             chat.principal({})
 
+class SignupTests(unittest.TestCase):
+    def test_only_external_verified_google_account(self):
+        event = {"triggerSource":"PreSignUp_ExternalProvider","userName":"Google_123",
+                 "request":{"userAttributes":{"email":chat.MAILBOX,"email_verified":"true"}}}
+        self.assertIs(chat.signup(event,None),event)
+        for key,value in (("email","other@example.com"),("email_verified","false")):
+            bad = json.loads(json.dumps(event))
+            bad["request"]["userAttributes"][key]=value
+            with self.assertRaises(PermissionError):
+                chat.signup(bad,None)
+        for trigger in ("PreSignUp_SignUp","PreSignUp_AdminCreateUser"):
+            with self.assertRaises(PermissionError):
+                chat.signup({**event,"triggerSource":trigger},None)
+
 class FakeTable:
     def __init__(self,row=None):
         self.row=row or {}
