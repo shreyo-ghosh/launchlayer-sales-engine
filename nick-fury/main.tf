@@ -63,7 +63,7 @@ resource "aws_iam_role_policy" "manager" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      { Effect = "Allow", Action = "dynamodb:GetItem", Resource = local.workflow, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["nickfury#plan#*", "nickfury#result#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
+      { Effect = "Allow", Action = "dynamodb:GetItem", Resource = local.workflow, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["nickfury#plan#*", "nickfury#result#*", "nickfury#delivery#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
       { Effect = "Allow", Action = "dynamodb:PutItem", Resource = local.workflow, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["nickfury#plan#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
       { Effect = "Allow", Action = "dynamodb:GetItem", Resource = local.ledger, Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["friday#manager"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.manager.arn}:*" }
@@ -95,9 +95,10 @@ resource "aws_lambda_function" "manager" {
       DOCTOR_STRANGE_FUNCTION = aws_lambda_function.doctor_strange.function_name
       SPIDERMAN_FUNCTION      = aws_lambda_function.spiderman.function_name
       IRON_MAN_FUNCTION       = aws_lambda_function.iron_man.function_name
+      HAWKEYE_FUNCTION        = aws_lambda_function.hawkeye.function_name
     }
   }
-  depends_on = [aws_iam_role_policy.manager, aws_iam_role_policy.dispatch_research, aws_lambda_function_event_invoke_config.black_widow, aws_iam_role_policy.dispatch_strategy, aws_lambda_function_event_invoke_config.doctor_strange, aws_iam_role_policy.dispatch_content, aws_lambda_function_event_invoke_config.spiderman, aws_iam_role_policy.dispatch_quality, aws_lambda_function_event_invoke_config.iron_man]
+  depends_on = [aws_iam_role_policy.manager, aws_iam_role_policy.dispatch_research, aws_lambda_function_event_invoke_config.black_widow, aws_iam_role_policy.dispatch_strategy, aws_lambda_function_event_invoke_config.doctor_strange, aws_iam_role_policy.dispatch_content, aws_lambda_function_event_invoke_config.spiderman, aws_iam_role_policy.dispatch_quality, aws_lambda_function_event_invoke_config.iron_man, aws_iam_role_policy.dispatch_delivery, aws_lambda_function_event_invoke_config.hawkeye]
 }
 resource "aws_lambda_function_event_invoke_config" "manager" {
   function_name                = aws_lambda_function.manager.function_name
