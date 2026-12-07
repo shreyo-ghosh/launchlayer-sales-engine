@@ -98,6 +98,10 @@ def evidence_valid(task,result,done,now):
                 return False
         except (TypeError,ValueError):
             return False
+    if stage=="research" and "report_sha256" in e:
+        report=result.get("report")
+        if not isinstance(report,dict) or digest(report)!=e["report_sha256"] or not report.get("discussions"):
+            return False
     if stage=="content":
         if e["provider"]!="Gemini" or not valid_hash(e["draft_fingerprint"]) or not isinstance(e["channels"],list) or set(e["channels"])!={"LinkedIn","Instagram","YouTube"}:
             return False
@@ -144,8 +148,14 @@ def advance(plan,now,reader):
                     task.update(status="COMPLETE",result=result,overdue=False)
                     done[stage]=result
                     continue
-                task["status"]="EVIDENCE_REJECTED"
-                task["blocker"]="Missing, malformed or mismatched completion evidence"
+                if isinstance(result,dict) and result.get("assignment_id")==task["assignment_id"] and result.get("producer")==task["owner"] and result.get("stage")==stage and result.get("status") in ("RUNNING","BLOCKED","FAILED"):
+                    task["status"]=result["status"]
+                    task["blocker"]=str(result.get("reason","Awaiting specialist completion"))[:250]
+                    if stage=="research" and isinstance(result.get("report"),dict):
+                        task["research_report"]=result["report"]
+                else:
+                    task["status"]="EVIDENCE_REJECTED"
+                    task["blocker"]="Missing, malformed or mismatched completion evidence"
         task["overdue"]=clock>=task["deadline"]
         if task["overdue"]:
             escalations.append({"stage":stage,"owner":task["owner"],"reason":task.get("blocker","Assigned; no accepted completion evidence")})
@@ -211,6 +221,15 @@ def handler(event,context):
     if event!={"action":"nick_fury_tick"}:
         return {"status":"REJECTED"}
     db=boto3.resource("dynamodb")
-    result=tick(db.Table(os.environ["WORKFLOW_TABLE"]),db.Table(os.environ["LEGACY_TABLE"]),now)
+    table=db.Table(os.environ["WORKFLOW_TABLE"])
+    result=tick(table,db.Table(os.environ["LEGACY_TABLE"]),now)
+    if result.get("status")=="MANAGED" and result.get("next_assignment")=="research" and os.environ.get("BLACK_WIDOW_FUNCTION"):
+        if read_result(table,result["day"],"research") is None:
+            try:
+                response=boto3.client("lambda").invoke(FunctionName=os.environ["BLACK_WIDOW_FUNCTION"],InvocationType="Event",
+                    Payload=json.dumps({"action":"black_widow_research","day":result["day"]}).encode())
+                result["research_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
+            except Exception:
+                result["research_dispatch"]="FAILED"
     print(json.dumps(result))
     return result
