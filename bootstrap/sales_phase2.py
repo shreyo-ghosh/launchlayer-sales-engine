@@ -15,6 +15,8 @@ ACCOUNT="197517025619"
 REGION="ap-south-1"
 TTL=45*86400
 MAILBOX="admin@launchlayer.in"
+CLASSIFIER="strict-procurement-v2"
+DRAFT_PREFIX="phase2#sales#v2#"
 OFFERS={"AWS":"AWS infrastructure assessment","FinOps":"Cloud cost and FinOps assessment",
         "Kubernetes":"Kubernetes reliability assessment","Terraform":"Infrastructure-as-code review",
         "DevOps":"CI/CD and DevOps assessment","SRE":"Site reliability assessment",
@@ -29,10 +31,10 @@ def get(table,key):
     return table.get_item(Key={"pk":key},ConsistentRead=True).get("Item",{})
 
 def report(table,day):
-    row=get(table,"nickfury#buyers#"+day)
+    row=get(table,"nickfury#buyers#"+day+"#v2")
     if not row:return None
     record=json.loads(row["data"]);data=record.get("report")
-    if record.get("status")!="OBSERVED" or record.get("day")!=day or record.get("producer")!="Black Widow" or not isinstance(data,dict) or digest(data)!=record.get("report_sha256"):
+    if record.get("status")!="OBSERVED" or record.get("day")!=day or record.get("producer")!="Black Widow" or not isinstance(data,dict) or data.get("classifier")!=CLASSIFIER or digest(data)!=record.get("report_sha256"):
         raise ValueError("buyer report not verified")
     observed=datetime.fromisoformat(data["observed_at"])
     if observed.utcoffset() is None or not timedelta(0)<=now()-observed<=timedelta(days=2):
@@ -40,7 +42,7 @@ def report(table,day):
     return data
 
 def make_draft(candidate):
-    if candidate.get("state")!="REVIEW_REQUIRED" or not re.fullmatch(r"hn-[0-9]{1,12}",candidate.get("reference","")) or candidate.get("url")!="https://news.ycombinator.com/item?id="+candidate["reference"][3:]:
+    if candidate.get("classifier")!=CLASSIFIER or candidate.get("state")!="REVIEW_REQUIRED" or not re.fullmatch(r"hn-[0-9]{1,12}",candidate.get("reference","")) or candidate.get("url")!="https://news.ycombinator.com/item?id="+candidate["reference"][3:]:
         raise ValueError("invalid candidate")
     topic=candidate.get("topic")
     if topic not in OFFERS:raise ValueError("unsupported topic")
@@ -48,7 +50,7 @@ def make_draft(candidate):
     if posted.utcoffset() is None or not timedelta(0)<=now()-posted<=timedelta(days=7):
         raise ValueError("request expired")
     offer=OFFERS[topic]
-    return {"reference":candidate["reference"],"source":candidate["url"],"request_excerpt":candidate["request_excerpt"][:400],
+    return {"classifier":CLASSIFIER,"reference":candidate["reference"],"source":candidate["url"],"request_excerpt":candidate["request_excerpt"][:400],
         "topic":topic,"offer":offer,"recipient":None,"channel":"PUBLIC_REQUEST_RESPONSE",
         "subject":"Re: "+offer,
         "body":"Hi, I saw your request concerning "+topic+". I run LaunchLayer, a Cloud and DevOps services team. If you are still looking for external support, we could start with a short discussion about the scope, constraints and timeline to see whether we are a fit. Happy to share a relevant approach before you decide. If the request is closed, no response is needed.\n\nShreyo\nLaunchLayer\nhttps://launchlayer.in",
@@ -61,7 +63,7 @@ def prepare(table,day):
     for c in data["candidates"][:20]:
         try:payload=make_draft(c)
         except (KeyError,TypeError,ValueError):held+=1;continue
-        key="phase2#sales#"+payload["reference"]
+        key=DRAFT_PREFIX+payload["reference"]
         record={"pk":key,"status":"DRAFT","rev":1,"fingerprint":digest(payload),"data":json.dumps(payload,ensure_ascii=False),"created_at":now().isoformat(),"expires":int(now().timestamp())+TTL}
         try:
             table.put_item(Item=record,ConditionExpression="attribute_not_exists(pk)")
@@ -73,10 +75,10 @@ def prepare(table,day):
 
 def review(table,reference):
     if not re.fullmatch(r"hn-[0-9]{1,12}",reference):raise ValueError("invalid reference")
-    row=get(table,"phase2#sales#"+reference)
-    if not row:raise LookupError("draft unavailable")
+    row=get(table,DRAFT_PREFIX+reference)
+    if not row:raise LookupError("v2 draft unavailable; legacy drafts are excluded from review and approval")
     payload=json.loads(row["data"])
-    if digest(payload)!=row.get("fingerprint"):raise ValueError("draft integrity")
+    if payload.get("classifier")!=CLASSIFIER or digest(payload)!=row.get("fingerprint"):raise ValueError("draft integrity")
     return {"reference":reference,"status":row["status"],"fingerprint":row["fingerprint"],"payload":payload}
 
 def decide(table,reference,fingerprint,decision,verified):
@@ -84,7 +86,7 @@ def decide(table,reference,fingerprint,decision,verified):
     if decision=="APPROVE" and verified is not True:raise PermissionError("owner verification required")
     r=review(table,reference)
     if r["status"]!="DRAFT" or r["fingerprint"]!=fingerprint:raise PermissionError("exact pending draft required")
-    row=get(table,"phase2#sales#"+reference)
+    row=get(table,DRAFT_PREFIX+reference)
     created=datetime.fromisoformat(row["created_at"])
     if not timedelta(0)<=now()-created<=timedelta(days=2):raise ValueError("draft expired")
     state="APPROVED_MANUAL_RESPONSE" if decision=="APPROVE" else "REJECTED"
@@ -111,7 +113,7 @@ def main():
         if a.action=="prepare":result=prepare(table,a.day)
         elif a.action=="list":
             data=report(table,a.day)
-            result={"status":"OBSERVED" if data else "NO_OBSERVED_BUYER_REPORT","candidates":[{"reference":c["reference"],"topic":c["topic"],"source":c["url"],"request":c["request_excerpt"],"draft_status":get(table,"phase2#sales#"+c["reference"]).get("status","NOT_PREPARED")} for c in (data or {}).get("candidates",[])]}
+            result={"status":"OBSERVED" if data else "NO_OBSERVED_BUYER_REPORT","candidates":[{"reference":c["reference"],"topic":c["topic"],"source":c["url"],"request":c["request_excerpt"],"draft_status":get(table,DRAFT_PREFIX+c["reference"]).get("status","NOT_PREPARED")} for c in (data or {}).get("candidates",[])]}
         elif a.action=="review":result=review(table,a.reference)
         else:result=decide(table,a.reference,a.fingerprint,a.action.upper(),a.verified_request)
         print(json.dumps(result,ensure_ascii=False,indent=2))
