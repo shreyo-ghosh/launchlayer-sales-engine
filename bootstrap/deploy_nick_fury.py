@@ -364,7 +364,7 @@ def main():
     elif args.buyer_upgrade:
         table=session.resource("dynamodb").Table("launchlayer-friday-next")
         day=result["day"]
-        key="nickfury#buyers#"+day
+        key="nickfury#buyers#"+day+"#v2"
         # A manual first observation is explicitly read-only at external sources.
         if not table.get_item(Key={"pk":key},ConsistentRead=True).get("Item"):
             from botocore.config import Config
