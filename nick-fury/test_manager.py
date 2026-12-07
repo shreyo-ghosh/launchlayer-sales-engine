@@ -13,8 +13,12 @@ def at(hhmm):
     return datetime.fromisoformat(DAY+"T"+hhmm+":00+05:30")
 
 def output(task,now,evidence):
+    report={}
+    if task["stage"]=="research":
+        report={"observed_at":evidence["observed_at"],"discussions":[{"type":"discussion","url":u,"topic":evidence["topic"]} for u in evidence["source_urls"]]}
+        evidence=dict(evidence,report_sha256=m.digest(report))
     return {"stage":task["stage"],"assignment_id":task["assignment_id"],"producer":task["owner"],
-            "status":"COMPLETE","completed_at":now.isoformat(),"evidence":evidence,"evidence_sha256":m.digest(evidence)}
+            "status":"COMPLETE","completed_at":now.isoformat(),"evidence":evidence,"evidence_sha256":m.digest(evidence),"report":report}
 
 class ManagerTests(unittest.TestCase):
     def setUp(self):
