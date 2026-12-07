@@ -47,6 +47,11 @@ class ManagerTests(unittest.TestCase):
             result["review"]=review
             result["evidence"]["review_sha256"]=m.digest(review)
             result["evidence_sha256"]=m.digest(result["evidence"])
+        if stage=="engagement":
+            report={"observed_at":e["observed_at"],"coverage":{"YouTube":{"state":"OBSERVED","scanned":0}},"candidates":[],"buyer_candidates":0,"qualified_leads":None,"replies_sent":0}
+            result["report"]=report
+            result["evidence"]["review_reference"]=m.digest(report)
+            result["evidence_sha256"]=m.digest(result["evidence"])
         self.results[stage]=result
         self.step(when)
     def test_full_handoff(self):
