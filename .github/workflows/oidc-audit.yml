@@ -74,10 +74,9 @@ jobs:
               if len(raw)>50_000_000 or base64.b64encode(hashlib.sha256(raw).digest()).decode()!=expected:
                   raise ValueError()
               with zipfile.ZipFile(io.BytesIO(raw)) as z:
-                  for module in ("sales_approval.py","sales_execution.py","gmail_review.py","native_crm.py"):
-                      if module not in z.namelist():
-                          print(module, "absent")
-                          continue
+                  print("Application module paths:", ", ".join(sorted(n for n in z.namelist() if n.endswith(".py") and ("/" not in n or n.startswith("engine/")) and len(n)<120)[:80]))
+                  candidates=[n for n in z.namelist() if n.endswith(".py") and ("/" not in n or n.startswith("engine/")) and any(w in n.lower() for w in ("approval","execution","buyer","sales","gmail_review","native_crm","worker"))]
+                  for module in sorted(candidates)[:18]:
                       if z.getinfo(module).file_size>500_000:
                           raise ValueError()
                       tree=ast.parse(z.read(module))
