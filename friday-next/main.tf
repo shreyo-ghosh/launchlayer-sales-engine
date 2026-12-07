@@ -1,5 +1,6 @@
 terraform {
   required_version = "~> 1.13.0"
+  backend "s3" {}
   required_providers {
     aws = {
       source  = "hashicorp/aws"
@@ -57,6 +58,9 @@ resource "aws_cognito_user_pool" "friday" {
   admin_create_user_config {
     allow_admin_create_user_only = true
   }
+  lambda_config {
+    pre_sign_up = aws_lambda_function.signup.arn
+  }
   schema {
     name                = "email"
     attribute_data_type = "String"
@@ -103,8 +107,8 @@ resource "aws_cognito_user_pool_client" "friday" {
   explicit_auth_flows                  = ["ALLOW_REFRESH_TOKEN_AUTH"]
   enable_token_revocation              = true
   prevent_user_existence_errors        = "ENABLED"
-  access_token_validity                = 15
-  id_token_validity                    = 15
+  access_token_validity                = 60
+  id_token_validity                    = 60
   refresh_token_validity               = 1
   token_validity_units {
     access_token  = "minutes"
@@ -243,10 +247,54 @@ resource "aws_lambda_permission" "chat" {
 
 output "public_browser_config" {
   value = {
-    domain      = "https://${var.domain_prefix}.auth.ap-south-1.amazoncognito.com"
-    client_id   = aws_cognito_user_pool_client.friday.id
-    endpoint    = "${aws_apigatewayv2_api.chat.api_endpoint}/chat"
-    redirect    = local.url
+    domain          = "https://${var.domain_prefix}.auth.ap-south-1.amazoncognito.com"
+    client_id       = aws_cognito_user_pool_client.friday.id
+    endpoint        = "${aws_apigatewayv2_api.chat.api_endpoint}/chat"
+    redirect        = local.url
     google_redirect = "https://${var.domain_prefix}.auth.ap-south-1.amazoncognito.com/oauth2/idpresponse"
   }
+}
+
+resource "aws_cloudwatch_log_group" "signup" {
+  name              = "/aws/lambda/${local.name}-signup"
+  retention_in_days = 7
+}
+
+resource "aws_iam_role" "signup" {
+  name = "${local.name}-signup"
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "lambda.amazonaws.com" } }]
+  })
+}
+
+resource "aws_iam_role_policy" "signup" {
+  name = "logging-only"
+  role = aws_iam_role.signup.id
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.signup.arn}:*" }]
+  })
+}
+
+resource "aws_lambda_function" "signup" {
+  function_name    = "${local.name}-signup"
+  role             = aws_iam_role.signup.arn
+  runtime          = "python3.12"
+  architectures    = ["arm64"]
+  handler          = "chat.signup"
+  memory_size      = 128
+  timeout          = 5
+  filename         = data.archive_file.chat.output_path
+  source_code_hash = data.archive_file.chat.output_base64sha256
+  depends_on       = [aws_iam_role_policy.signup]
+}
+
+resource "aws_lambda_permission" "signup" {
+  statement_id   = "AllowCognitoSignup"
+  action         = "lambda:InvokeFunction"
+  function_name  = aws_lambda_function.signup.function_name
+  principal      = "cognito-idp.amazonaws.com"
+  source_arn     = aws_cognito_user_pool.friday.arn
+  source_account = var.account_id
 }
