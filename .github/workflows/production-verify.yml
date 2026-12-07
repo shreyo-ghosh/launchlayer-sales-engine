@@ -1,0 +1,52 @@
+name: Verify production OIDC role
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/production-verify.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN || 'arn:aws:iam::197517025619:role/launchlayer-sales-dev-github-deploy' }}
+          aws-region: ap-south-1
+          allowed-account-ids: '197517025619'
+          role-duration-seconds: 900
+      - name: Verify role identity and backed-up live checksums
+        env:
+          AWS_PAGER: ''
+        run: |
+          set -euo pipefail
+          identity="$(aws sts get-caller-identity --query Arn --output text)"
+          [[ "$identity" == arn:aws:sts::197517025619:assumed-role/launchlayer-sales-dev-github-deploy/* ]]
+          python3 - <<'PY'
+          import base64, json, subprocess
+          expected = {
+              "launchlayer-sales-dev-worker": "abdd03fecfc1d93fc340d42687320b8e77d4f3d970c834503fa199ee6e816ae3",
+              "launchlayer-friday": "7798110a44e281abd12e82dbbd40fa9fd5dc10a84c5fc91b82c39ba96e31e1df",
+              "launchlayer-sales-dev-orchestrator": "012de8db6c51e070f4609de072c803c0a58e43abd159b4019164273b132820c7"
+          }
+          for name, digest in expected.items():
+              cfg = json.loads(subprocess.check_output([
+                  "aws", "lambda", "get-function-configuration", "--function-name", name,
+                  "--query", "{CodeSha256:CodeSha256,State:State,LastUpdateStatus:LastUpdateStatus}",
+                  "--output", "json"
+              ]))
+              if cfg["CodeSha256"] != base64.b64encode(bytes.fromhex(digest)).decode():
+                  raise SystemExit("Unexpected live code change: " + name)
+              if cfg["State"] != "Active" or cfg["LastUpdateStatus"] != "Successful":
+                  raise SystemExit("Unexpected live function state: " + name)
+              print("PASS: live checksum and state:", name)
+          print("Production role authentication verified. No deployment or invocation performed.")
+          PY
