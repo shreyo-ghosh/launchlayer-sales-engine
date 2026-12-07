@@ -37,14 +37,21 @@ def search(topic,now,buyer=False):
 
 class ResearchTests(unittest.TestCase):
     def test_rank_dedup_freshness_buyer_separation(self):
-        result=b.research(NOW,search,lambda *args:[])
+        result=b.research(NOW,search,lambda *args:[],lambda *args:[])
         self.assertEqual([x["title"] for x in result["discussions"]],["Terraform state practices","AWS cost monitoring lessons"])
         self.assertEqual(len(result["buyer_candidates"]),1)
         self.assertEqual(result["buyer_candidates"][0]["type"],"buyer_candidate")
         self.assertEqual(result["competitor_analysis"],"NOT_CONNECTED")
+    def test_dev_is_separate_and_dated(self):
+        def dev(tag,now):
+            return [{"title":"DevOps delivery lessons","url":"https://dev.to/example/lesson","tag_list":["devops"],
+                     "public_reactions_count":80,"comments_count":4,"published_timestamp":NOW.isoformat()}]
+        result=b.research(NOW,search,lambda *args:[],dev)
+        self.assertEqual([x["source"] for x in result["discussions"]],["Hacker News","DEV Community","Hacker News"])
+        self.assertEqual(result["discussions"][1]["reactions"],80)
     def test_handoff(self):
         table=Table()
-        fn=Mock(side_effect=lambda now:b.research(now,search,lambda *args:[]))
+        fn=Mock(side_effect=lambda now:b.research(now,search,lambda *args:[],lambda *args:[]))
         r=b.run(table,DAY,NOW,fn,lambda:DONE)
         self.assertEqual(r["status"],"COMPLETE")
         self.assertEqual(b.run(table,DAY,NOW,fn,lambda:DONE)["status"],"ALREADY_CLAIMED")
@@ -57,7 +64,7 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual(plan["tasks"][1]["status"],"ASSIGNED")
     def test_no_fake_success(self):
         table=Table()
-        r=b.run(table,DAY,NOW,lambda now:b.research(now,lambda *args:[],lambda *args:[]),lambda:DONE)
+        r=b.run(table,DAY,NOW,lambda now:b.research(now,lambda *args:[],lambda *args:[],lambda *args:[]),lambda:DONE)
         self.assertEqual(r["status"],"BLOCKED")
         plan=json.loads(table.rows[m.key_for(DAY)]["data"])
         m.advance(plan,DONE,lambda d,s:m.read_result(table,d,s))
@@ -69,12 +76,12 @@ class ResearchTests(unittest.TestCase):
         fn.assert_not_called()
     def test_source_failure_visible(self):
         def fail(*args): raise OSError("network")
-        result=b.research(NOW,fail,fail)
+        result=b.research(NOW,fail,fail,fail)
         self.assertEqual(set(result["coverage"].values()),{"UNAVAILABLE"})
         self.assertEqual(result["discussions"],[])
     def test_report_tamper_rejected(self):
         table=Table()
-        b.run(table,DAY,NOW,lambda now:b.research(now,search,lambda *args:[]),lambda:DONE)
+        b.run(table,DAY,NOW,lambda now:b.research(now,search,lambda *args:[],lambda *args:[]),lambda:DONE)
         key="nickfury#result#"+DAY+"#research"
         value=json.loads(table.rows[key]["data"]);value["report"]["discussions"][0]["title"]="tampered"
         table.rows[key]["data"]=json.dumps(value)
