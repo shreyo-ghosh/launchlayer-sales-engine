@@ -57,7 +57,7 @@ jobs:
           done
   release:
     needs: ci
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.AVENGERS_CD_PAUSED != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
