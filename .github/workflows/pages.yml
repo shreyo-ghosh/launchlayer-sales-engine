@@ -1,0 +1,67 @@
+name: Publish FRIDAY dashboard
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate dashboard and preview assets
+        run: |
+          set -e
+          test -s docs/index.html
+          test -s docs/agents.svg
+          test -s docs/friday-next/index.html
+          test -s docs/friday-next/style.css
+          node --check docs/friday-next/app.js
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          config=json.loads(Path("docs/friday-next/config.json").read_text())
+          assert set(config)=={"domain","client_id","endpoint","redirect"}
+          assert config["redirect"]=="https://shreyo-ghosh.github.io/launchlayer-sales-engine/friday-next/"
+          assert config["domain"].endswith(".auth.ap-south-1.amazoncognito.com")
+          assert config["endpoint"].endswith(".execute-api.ap-south-1.amazonaws.com/chat")
+          assert "Meet the Avengers" in Path("docs/index.html").read_text()
+          PY
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+      - name: Deploy static website
+        id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Verify published SSO entry point
+        run: |
+          set -e
+          for attempt in 1 2 3 4 5 6; do
+            if curl -fsSL --max-time 15 https://shreyo-ghosh.github.io/launchlayer-sales-engine/friday-next/ -o /tmp/friday-page.html &&
+               grep -q 'Sign in with Google' /tmp/friday-page.html &&
+               curl -fsSL --max-time 15 https://shreyo-ghosh.github.io/launchlayer-sales-engine/friday-next/config.json -o /tmp/friday-config.json &&
+               cmp docs/friday-next/config.json /tmp/friday-config.json; then
+              echo "PASS: published FRIDAY SSO page and exact public config"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::FRIDAY public page verification failed"
+          exit 1
