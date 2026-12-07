@@ -297,10 +297,10 @@ def handler(event,context):
                 except Exception:
                     pass
             try:
-                buyer=table.get_item(Key={"pk":"nickfury#buyers#"+day},ConsistentRead=True).get("Item",{})
+                buyer=table.get_item(Key={"pk":"nickfury#buyers#"+day+"#v2"},ConsistentRead=True).get("Item",{})
                 if buyer.get("data"):
                     value=json.loads(buyer["data"])
-                    if value.get("day")==day and value.get("producer")=="Black Widow" and isinstance(value.get("report"),dict) and digest(value["report"])==value.get("report_sha256"):
+                    if value.get("day")==day and value.get("producer")=="Black Widow" and isinstance(value.get("report"),dict) and value["report"].get("classifier")=="strict-procurement-v2" and digest(value["report"])==value.get("report_sha256"):
                         plan["buyer_discovery"]=value
             except Exception:
                 pass
@@ -327,7 +327,7 @@ def handler(event,context):
     if result.get("status")=="MANAGED" and os.environ.get("BLACK_WIDOW_FUNCTION") and now.strftime("%H:%M")>="07:15":
         try:
             day=result["day"]
-            row=table.get_item(Key={"pk":"nickfury#buyers#"+day},ConsistentRead=True).get("Item",{})
+            row=table.get_item(Key={"pk":"nickfury#buyers#"+day+"#v2"},ConsistentRead=True).get("Item",{})
             if not row:
                 response=boto3.client("lambda").invoke(FunctionName=os.environ["BLACK_WIDOW_FUNCTION"],InvocationType="Event",Payload=json.dumps({"action":"black_widow_buyers","day":day}).encode())
                 result["buyer_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
