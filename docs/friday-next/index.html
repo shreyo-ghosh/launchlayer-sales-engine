@@ -283,6 +283,19 @@ async function refreshNickFury(){
     }
    }
   }
+  const engagement=plan.tasks.find(t=>t.stage==='engagement'),engagementReport=engagement?.result?.report||engagement?.engagement_report;
+  if(engagementReport){
+   const details=node('details','');details.open=true;
+   details.append(node('summary','Captain America · inbound engagement'),node('p','Observed '+engagementReport.observed_at+' · seven-day window','muted'));
+   for(const [channel,coverage] of Object.entries(engagementReport.coverage||{}))details.append(node('p',channel+' · '+coverage.state+' · '+(coverage.scanned??'unknown')+' records checked','muted'));
+   details.append(node('p',engagementReport.candidates.length+' queued for review · '+engagementReport.buyer_candidates+' possible buying inquiries · qualified leads unknown · '+engagementReport.replies_sent+' replies sent by this agent','muted'));
+   for(const candidate of engagementReport.candidates){
+    details.append(node('h3',candidate.channel+' · '+candidate.category),node('p',candidate.excerpt),node('p','Observed comment: '+candidate.posted+' · '+candidate.note,'muted'));
+    if(candidate.reply_draft){details.append(node('strong','Suggested reply — review only'),node('p',candidate.reply_draft))}
+    try{if(candidate.channel==='YouTube'&&/^[A-Za-z0-9_-]{11}$/.test(candidate.post_id)){const link=node('a','Open original video');link.href='https://www.youtube.com/watch?v='+candidate.post_id;link.target='_blank';link.rel='noopener noreferrer';details.append(link)}}catch{}
+   }
+   details.append(node('p',engagementReport.scope,'muted'));tasks.append(details)
+  }
   if(plan.hawkeye){
    const section=node('details','');section.open=true;
    section.append(node('summary','Hawkeye · distribution readiness'));
