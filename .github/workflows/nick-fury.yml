@@ -1,0 +1,47 @@
+name: Nick Fury acceptance
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'nick-fury/**'
+      - 'bootstrap/deploy_nick_fury.py'
+      - 'docs/friday-next/index.html'
+      - '.github/workflows/nick-fury.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.13.3'
+      - run: python -m pip install boto3
+      - run: python -m unittest discover -s nick-fury -v
+      - run: python -m py_compile bootstrap/deploy_nick_fury.py
+      - name: Validate authenticated mission panel
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          html=Path("docs/friday-next/index.html").read_text()
+          ids=re.findall(r'\bid="([^"]+)"',html)
+          assert len(ids)==len(set(ids))
+          assert "Meet the Avengers" in html and "Mission control" in html
+          assert "nickFuryPanel" in html and "nick_fury_status" in html
+          scripts=re.findall(r"<script>(.*?)</script>",html,re.S)
+          assert len(scripts)==1
+          Path("/tmp/nick-fury-ui.js").write_text(scripts[0])
+          PY
+          node --check /tmp/nick-fury-ui.js
+      - run: terraform -chdir=nick-fury fmt -check
+      - run: |
+          terraform -chdir=nick-fury init -backend=false -input=false
+          terraform -chdir=nick-fury validate
