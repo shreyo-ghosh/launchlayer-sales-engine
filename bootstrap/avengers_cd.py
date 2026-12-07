@@ -29,6 +29,8 @@ MAPPING={"launchlayer-friday-next":"friday-next/chat.py",
     "launchlayer-captain-america":"nick-fury/captain_america.py",
     "launchlayer-vision":"nick-fury/vision.py"}
 MAX=5_000_000
+# Owner-confirmed Phase 2 Terraform deployment baseline. Bump only after reviewed infrastructure apply.
+INFRA_BASELINE="13cdc195475439ccd36dda6ffeb68a16e7ca58cc"
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 def b64(raw):return base64.b64encode(hashlib.sha256(raw).digest()).decode()
 def git(*args):return subprocess.check_output(["git","-C",str(ROOT),*args])
@@ -91,6 +93,12 @@ def main():
     commit=git("rev-parse","HEAD").decode().strip()
     if commit!=current_main():
         print("SKIP: superseded main revision");return
+    if a.operation!="rollback" and git("diff","--name-only",INFRA_BASELINE,commit,"--","nick-fury","friday-next").decode().splitlines():
+        paths=git("diff","--name-only",INFRA_BASELINE,commit,"--","nick-fury","friday-next").decode().splitlines()
+        changed=[p for p in paths if p.endswith((".tf",".tf.json",".tfvars",".terraform.lock.hcl"))]
+        if changed:
+            print("STOP: infrastructure differs from approved deployed baseline:",", ".join(changed))
+            raise SystemExit(1)
     session=boto3.Session(region_name=REGION)
     if session.client("sts").get_caller_identity()["Account"]!=ACCOUNT:raise SystemExit("STOP: wrong account")
     cfg=Config(retries={"total_max_attempts":1},connect_timeout=5,read_timeout=25)
