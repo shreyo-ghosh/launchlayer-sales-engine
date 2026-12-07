@@ -109,7 +109,7 @@ def evidence_valid(task,result,done,now):
             return False
     if stage=="strategy":
         brief=result.get("brief")
-        if not isinstance(brief,dict) or digest(brief)!=e.get("brief_sha256"):
+        if not isinstance(brief,dict) or digest(brief)!=e.get("brief_sha256") or brief.get("strategy_mode")!="NOVA_HYBRID" or brief.get("model")!="apac.amazon.nova-micro-v1:0":
             return False
         research=done["research"]
         if e.get("research_sha256")!=research["evidence"]["report_sha256"] or brief.get("research_sha256")!=e["research_sha256"]:
