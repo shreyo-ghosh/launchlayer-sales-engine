@@ -25,8 +25,8 @@ class Table:
         k=Item["pk"]
         if ConditionExpression=="attribute_not_exists(pk)" and k in self.rows:
             raise ClientError({"Error":{"Code":"ConditionalCheckFailedException"}},"PutItem")
-        if ConditionExpression=="#s = :s" and self.rows[k]["status"]!="RUNNING":
-            raise AssertionError("reservation missing")
+        if ConditionExpression=="#s = :s" and self.rows[k]["status"]!=kwargs["ExpressionAttributeValues"][":s"]:
+            raise ClientError({"Error":{"Code":"ConditionalCheckFailedException"}},"PutItem")
         self.rows[k]=Item
 
 def search(topic,now,buyer=False):
