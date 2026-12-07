@@ -8,7 +8,7 @@ class PrincipalTests(unittest.TestCase):
     def event(self, **overrides):
         claims = {"token_use":"id","email":chat.MAILBOX,"email_verified":"true",
                   "aud":"test-client","iss":"https://test-issuer","sub":"test-sub",
-                  "identities":json.dumps([{"providerName":"Google","providerType":"Google"}])}
+                  "cognito:username":"Google_123","identities":"[{providerName=Google, providerType=Google}]"}
         claims.update(overrides)
         return {"requestContext":{"authorizer":{"jwt":{"claims":claims}}}}
 
@@ -17,7 +17,7 @@ class PrincipalTests(unittest.TestCase):
         self.assertEqual(chat.principal(self.event()),"user#test-sub")
         for overrides in [{"email":"other@example.com"},{"email_verified":"false"},
                           {"token_use":"access"},{"aud":"wrong"},{"iss":"wrong"},
-                          {"sub":""},{"identities":"[]"},{"identities":"invalid"}]:
+                          {"sub":""},{"cognito:username":"local_user"},{"cognito:username":""},{"cognito:username":"Google_"}]:
             with self.subTest(overrides=overrides), self.assertRaises(PermissionError):
                 chat.principal(self.event(**overrides))
         with self.assertRaises(PermissionError):
