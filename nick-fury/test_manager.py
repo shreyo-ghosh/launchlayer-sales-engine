@@ -33,7 +33,7 @@ class ManagerTests(unittest.TestCase):
         if stage=="strategy":
             research=self.task("research")["result"]
             selected=research["report"]["discussions"][0]
-            brief=dict(e,research_sha256=research["evidence"]["report_sha256"],selected_signal=selected,source_urls=[selected["url"]],channels={ch:{} for ch in ("LinkedIn","Instagram","YouTube")})
+            brief=dict(e,strategy_mode="NOVA_HYBRID",model="apac.amazon.nova-micro-v1:0",research_sha256=research["evidence"]["report_sha256"],selected_signal=selected,source_urls=[selected["url"]],channels={ch:{} for ch in ("LinkedIn","Instagram","YouTube")})
             result.update(brief=brief,evidence=dict(e,research_sha256=brief["research_sha256"],brief_sha256=m.digest(brief)))
             result["evidence_sha256"]=m.digest(result["evidence"])
         self.results[stage]=result
