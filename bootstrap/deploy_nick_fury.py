@@ -23,12 +23,15 @@ def main():
     parser.add_argument("--black-widow",action="store_true",help="Deploy the Black Widow research handoff")
     parser.add_argument("--doctor-strange",action="store_true",help="Deploy the campaign strategy handoff")
     parser.add_argument("--spiderman",action="store_true",help="Deploy the Gemini content handoff")
+    parser.add_argument("--iron-man",action="store_true",help="Deploy technical draft review")
     args=parser.parse_args()
-    if (MODULE/"spiderman.tf").exists() and not args.spiderman:
+    if (MODULE/"iron_man.tf").exists() and not args.iron_man:
+        raise SystemExit("STOP: this revision includes Iron Man; use --iron-man")
+    if (MODULE/"spiderman.tf").exists() and not (args.spiderman or args.iron_man):
         raise SystemExit("STOP: this revision includes Spider-Man; use --spiderman")
-    if (MODULE/"doctor_strange.tf").exists() and not (args.doctor_strange or args.spiderman):
+    if (MODULE/"doctor_strange.tf").exists() and not (args.doctor_strange or args.spiderman or args.iron_man):
         raise SystemExit("STOP: this revision includes Doctor Strange; use --doctor-strange")
-    if (MODULE/"black_widow.tf").exists() and not (args.black_widow or args.doctor_strange or args.spiderman):
+    if (MODULE/"black_widow.tf").exists() and not (args.black_widow or args.doctor_strange or args.spiderman or args.iron_man):
         raise SystemExit("STOP: this revision includes Black Widow; use --black-widow")
     session=boto3.Session(region_name=REGION)
     caller=session.client("sts").get_caller_identity()
@@ -63,13 +66,21 @@ def main():
     env.update(AWS_REGION=REGION,AWS_DEFAULT_REGION=REGION,TF_IN_AUTOMATION="1",
                TF_VAR_account_id=ACCOUNT,TF_VAR_api_id=API,TF_VAR_authorizer_id=auth["AuthorizerId"],
                TF_VAR_issuer=issuer,TF_VAR_client_id=CLIENT)
-    if args.doctor_strange or args.spiderman:
+    if args.doctor_strange or args.spiderman or args.iron_man:
         profile=session.client("bedrock").get_inference_profile(inferenceProfileIdentifier="apac.amazon.nova-micro-v1:0")
         destinations=[x["modelArn"] for x in profile.get("models",[])]
         if profile.get("status")!="ACTIVE" or not destinations or not all(x.endswith("::foundation-model/amazon.nova-micro-v1:0") for x in destinations):
             raise SystemExit("STOP: Nova Micro inference profile unavailable")
         env["TF_VAR_strategy_bedrock_destinations"]=json.dumps(destinations)
-    if args.spiderman:
+    if args.iron_man:
+        try:
+            prior=session.client("lambda").get_function_configuration(FunctionName="launchlayer-spiderman")
+        except session.client("lambda").exceptions.ResourceNotFoundException:
+            raise SystemExit("STOP: deploy Spider-Man with its previous pinned script first") from None
+        if prior.get("State")!="Active" or prior.get("Environment",{}).get("Variables",{}).get("GEMINI_FREE_TIER_CONFIRMED")!="true":
+            raise SystemExit("STOP: Spider-Man must be active with its existing cost guard")
+        env["TF_VAR_spiderman_gemini_confirmed"]="true"
+    if args.spiderman and not args.iron_man:
         worker=session.client("lambda").get_function_configuration(FunctionName="launchlayer-sales-dev-worker")
         confirmed=worker.get("Environment",{}).get("Variables",{}).get("GEMINI_FREE_TIER_CONFIRMED")=="true"
         if not confirmed:
@@ -109,11 +120,13 @@ def main():
             actions=item["change"]["actions"]
             if item["type"] not in allowed or "delete" in actions:
                 raise SystemExit("STOP: unexpected change "+item["address"])
-            if args.spiderman and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.spiderman","aws_iam_role.spiderman","aws_iam_role_policy.spiderman","aws_lambda_function.spiderman","aws_lambda_function_event_invoke_config.spiderman","aws_iam_role_policy.dispatch_content"}:
+            if args.iron_man and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.iron_man","aws_iam_role.iron_man","aws_iam_role_policy.iron_man","aws_lambda_function.iron_man","aws_lambda_function_event_invoke_config.iron_man","aws_iam_role_policy.dispatch_quality"}:
+                raise SystemExit("STOP: unexpected Iron Man change "+item["address"])
+            if args.spiderman and not args.iron_man and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.spiderman","aws_iam_role.spiderman","aws_iam_role_policy.spiderman","aws_lambda_function.spiderman","aws_lambda_function_event_invoke_config.spiderman","aws_iam_role_policy.dispatch_content"}:
                 raise SystemExit("STOP: unexpected Spider-Man change "+item["address"])
-            if args.doctor_strange and not args.spiderman and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.doctor_strange","aws_iam_role.doctor_strange","aws_iam_role_policy.doctor_strange","aws_lambda_function.doctor_strange","aws_lambda_function_event_invoke_config.doctor_strange","aws_iam_role_policy.dispatch_strategy"}:
+            if args.doctor_strange and not (args.spiderman or args.iron_man) and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.doctor_strange","aws_iam_role.doctor_strange","aws_iam_role_policy.doctor_strange","aws_lambda_function.doctor_strange","aws_lambda_function_event_invoke_config.doctor_strange","aws_iam_role_policy.dispatch_strategy"}:
                 raise SystemExit("STOP: unexpected Doctor Strange change "+item["address"])
-            if args.black_widow and not (args.doctor_strange or args.spiderman) and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.black_widow","aws_iam_role.black_widow","aws_iam_role_policy.black_widow","aws_lambda_function.black_widow","aws_lambda_function_event_invoke_config.black_widow","aws_iam_role_policy.dispatch_research"}:
+            if args.black_widow and not (args.doctor_strange or args.spiderman or args.iron_man) and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.black_widow","aws_iam_role.black_widow","aws_iam_role_policy.black_widow","aws_lambda_function.black_widow","aws_lambda_function_event_invoke_config.black_widow","aws_iam_role_policy.dispatch_research"}:
                 raise SystemExit("STOP: unexpected Black Widow change "+item["address"])
             print(item["address"],",".join(actions))
         if not args.apply:
@@ -121,7 +134,7 @@ def main():
             return
         # Explicit --apply authorizes the validated saved plan; no interactive prompt.
         run("apply","-input=false","-no-color",path)
-    print("DEPLOYED: Spider-Man and manager content dispatch; existing specialists unchanged" if args.spiderman else "DEPLOYED: Doctor Strange and manager strategy dispatch; Black Widow and legacy agents unchanged" if args.doctor_strange else "DEPLOYED: Black Widow and Nick Fury research dispatch; legacy agents unchanged" if args.black_widow else "DEPLOYED: Nick Fury only; existing FRIDAY and agents unchanged")
+    print("DEPLOYED: Iron Man and manager quality dispatch; previous specialists unchanged" if args.iron_man else "DEPLOYED: Spider-Man and manager content dispatch; existing specialists unchanged" if args.spiderman else "DEPLOYED: Doctor Strange and manager strategy dispatch; Black Widow and legacy agents unchanged" if args.doctor_strange else "DEPLOYED: Black Widow and Nick Fury research dispatch; legacy agents unchanged" if args.black_widow else "DEPLOYED: Nick Fury only; existing FRIDAY and agents unchanged")
     fn=session.client("lambda")
     response=fn.invoke(FunctionName="launchlayer-nick-fury",InvocationType="RequestResponse",
                        Payload=json.dumps({"action":"nick_fury_tick"}).encode())
@@ -205,7 +218,7 @@ def main():
                 print("PASS: live campaign strategy accepted by Nick Fury; content status:",plan["tasks"][2]["status"])
             else:
                 print("HYBRID ACCEPTANCE PENDING:",plan["tasks"][1]["status"],"- existing rules-only results are preserved; next eligible daily assignment will use Nova")
-    if args.spiderman:
+    if args.spiderman and not args.iron_man:
         table=session.resource("dynamodb").Table("launchlayer-friday-next")
         day=result["day"]
         key="nickfury#result#"+day+"#content"
@@ -236,7 +249,39 @@ def main():
                 print("PASS: live Gemini drafts accepted by Nick Fury; quality status:",plan["tasks"][3]["status"])
             else:
                 print("CONTENT NOT ACCEPTED:",plan["tasks"][2]["status"],"- no fabricated completion")
-    print("NO EMAILS SENT; NO POSTS PUBLISHED; GEMINI CALL BOUNDED TO ONE PER ASSIGNMENT" if args.spiderman else "NO EMAILS SENT; NO POSTS PUBLISHED; STRATEGY MODEL CALL BOUNDED TO ONE PER ASSIGNMENT" if args.doctor_strange else "NO EMAILS SENT; NO POSTS PUBLISHED; NO MODEL CALLS")
-    
+    if args.iron_man:
+        table=session.resource("dynamodb").Table("launchlayer-friday-next")
+        day=result["day"]
+        if plan["tasks"][2]["status"]!="COMPLETE":
+            print("QUALITY NOT READY: accepted Gemini drafts required; live acceptance pending")
+        elif plan["tasks"][3]["status"]=="WAITING":
+            print("QUALITY NOT DUE: scheduled at 09:30 IST; live acceptance pending")
+        else:
+            key="nickfury#result#"+day+"#quality"
+            end=time.monotonic()+95
+            record={}
+            while time.monotonic()<end:
+                row=table.get_item(Key={"pk":key},ConsistentRead=True).get("Item",{})
+                record=json.loads(row.get("data","{}"))
+                if record.get("status") in ("COMPLETE","BLOCKED","FAILED"):
+                    break
+                time.sleep(3)
+            if record.get("status") not in ("COMPLETE","BLOCKED","FAILED"):
+                raise SystemExit("STOP: quality result unavailable; inspect CloudWatch privately")
+            review=record.get("review",{})
+            print("LIVE QUALITY RESULT:",json.dumps({"status":record["status"],"outcome":review.get("outcome"),"channels":[{"channel":x["channel"],"outcome":x["outcome"],"checks":len(x["checks"]),"issues":len(x["issues"])} for x in review.get("channels",[])],"coverage":record.get("coverage",{}),"reason":record.get("reason")}))
+            response=fn.invoke(FunctionName="launchlayer-nick-fury",InvocationType="RequestResponse",Payload=json.dumps({"action":"nick_fury_tick"}).encode())
+            if response.get("FunctionError"):
+                raise SystemExit("STOP: manager reconciliation failed")
+            print("RECONCILED MANAGER:",response["Payload"].read().decode())
+            plan=json.loads(table.get_item(Key={"pk":"nickfury#plan#"+day},ConsistentRead=True)["Item"]["data"])
+            if record["status"]=="COMPLETE" and plan["tasks"][3]["status"]=="COMPLETE":
+                print("PASS: live review accepted by Nick Fury; owner approval status:",plan["tasks"][4]["status"])
+            elif review.get("outcome")=="REVISE" and plan["tasks"][3]["status"]=="BLOCKED" and plan["tasks"][5]["status"]!="ASSIGNED":
+                print("PASS: live reviewer requested revisions; publication correctly blocked")
+            else:
+                print("QUALITY ACCEPTANCE PENDING:",plan["tasks"][3]["status"])
+    print("NO EMAILS SENT; NO POSTS PUBLISHED; REVIEW MODEL CALL BOUNDED TO ONE PER ASSIGNMENT" if args.iron_man else "NO EMAILS SENT; NO POSTS PUBLISHED; GEMINI CALL BOUNDED TO ONE PER ASSIGNMENT" if args.spiderman else "NO EMAILS SENT; NO POSTS PUBLISHED; STRATEGY MODEL CALL BOUNDED TO ONE PER ASSIGNMENT" if args.doctor_strange else "NO EMAILS SENT; NO POSTS PUBLISHED; NO MODEL CALLS")
+
 if __name__=="__main__":
     main()
