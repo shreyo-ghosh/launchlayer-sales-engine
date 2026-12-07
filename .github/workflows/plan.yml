@@ -23,6 +23,13 @@ jobs:
       - run: python -m py_compile bootstrap/finalize_r56.py
       - run: python -m unittest discover -s tests -v
       - run: python -B -m unittest discover -s launchlayer-operations -v
+      - run: python -m pip install boto3
+      - run: python -m unittest discover -s friday-next -v
+      - run: node --check docs/friday-next/app.js
+      - run: terraform -chdir=friday-next fmt -check
+      - run: |
+          terraform -chdir=friday-next init -backend=false -input=false
+          terraform -chdir=friday-next validate
       - run: terraform fmt -check -recursive
       - run: |
           terraform -chdir=infra init -backend=false -input=false -lockfile=readonly
