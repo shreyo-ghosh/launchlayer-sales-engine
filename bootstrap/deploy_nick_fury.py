@@ -21,8 +21,11 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--apply",action="store_true",help="Apply the validated saved plan without interactive confirmation")
     parser.add_argument("--black-widow",action="store_true",help="Deploy the Black Widow research handoff")
+    parser.add_argument("--doctor-strange",action="store_true",help="Deploy the campaign strategy handoff")
     args=parser.parse_args()
-    if (MODULE/"black_widow.tf").exists() and not args.black_widow:
+    if (MODULE/"doctor_strange.tf").exists() and not args.doctor_strange:
+        raise SystemExit("STOP: this revision includes Doctor Strange; use --doctor-strange")
+    if (MODULE/"black_widow.tf").exists() and not (args.black_widow or args.doctor_strange):
         raise SystemExit("STOP: this revision includes Black Widow; use --black-widow")
     session=boto3.Session(region_name=REGION)
     caller=session.client("sts").get_caller_identity()
@@ -79,7 +82,9 @@ def main():
             actions=item["change"]["actions"]
             if item["type"] not in allowed or "delete" in actions:
                 raise SystemExit("STOP: unexpected change "+item["address"])
-            if args.black_widow and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.black_widow","aws_iam_role.black_widow","aws_iam_role_policy.black_widow","aws_lambda_function.black_widow","aws_lambda_function_event_invoke_config.black_widow","aws_iam_role_policy.dispatch_research"}:
+            if args.doctor_strange and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.doctor_strange","aws_iam_role.doctor_strange","aws_iam_role_policy.doctor_strange","aws_lambda_function.doctor_strange","aws_lambda_function_event_invoke_config.doctor_strange","aws_iam_role_policy.dispatch_strategy"}:
+                raise SystemExit("STOP: unexpected Doctor Strange change "+item["address"])
+            if args.black_widow and not args.doctor_strange and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.black_widow","aws_iam_role.black_widow","aws_iam_role_policy.black_widow","aws_lambda_function.black_widow","aws_lambda_function_event_invoke_config.black_widow","aws_iam_role_policy.dispatch_research"}:
                 raise SystemExit("STOP: unexpected Black Widow change "+item["address"])
             print(item["address"],",".join(actions))
         if not args.apply:
@@ -87,7 +92,7 @@ def main():
             return
         # Explicit --apply authorizes the validated saved plan; no interactive prompt.
         run("apply","-input=false","-no-color",path)
-    print("DEPLOYED: Black Widow and Nick Fury research dispatch; legacy agents unchanged" if args.black_widow else "DEPLOYED: Nick Fury only; existing FRIDAY and agents unchanged")
+    print("DEPLOYED: Doctor Strange and manager strategy dispatch; Black Widow and legacy agents unchanged" if args.doctor_strange else "DEPLOYED: Black Widow and Nick Fury research dispatch; legacy agents unchanged" if args.black_widow else "DEPLOYED: Nick Fury only; existing FRIDAY and agents unchanged")
     fn=session.client("lambda")
     response=fn.invoke(FunctionName="launchlayer-nick-fury",InvocationType="RequestResponse",
                        Payload=json.dumps({"action":"nick_fury_tick"}).encode())
@@ -139,6 +144,38 @@ def main():
                 print("PASS: live research accepted by Nick Fury; strategy status:",plan["tasks"][1]["status"])
             else:
                 print("RESEARCH NOT ACCEPTED:",plan["tasks"][0]["status"],"- no fabricated completion")
+    if args.doctor_strange:
+        table=session.resource("dynamodb").Table("launchlayer-friday-next")
+        day=result["day"]
+        key="nickfury#result#"+day+"#strategy"
+        if plan["tasks"][0]["status"]!="COMPLETE":
+            print("STRATEGY NOT READY: accepted research required; live acceptance pending")
+        elif plan["tasks"][1]["status"]=="WAITING":
+            print("STRATEGY NOT DUE: scheduled at 08:00 IST; live acceptance pending")
+        else:
+            end=time.monotonic()+45
+            record={}
+            while time.monotonic()<end:
+                row=table.get_item(Key={"pk":key},ConsistentRead=True).get("Item",{})
+                record=json.loads(row.get("data","{}"))
+                if record.get("status") in ("COMPLETE","BLOCKED","FAILED"):
+                    break
+                time.sleep(2)
+            if record.get("status") not in ("COMPLETE","BLOCKED","FAILED"):
+                raise SystemExit("STOP: strategy result unavailable; inspect CloudWatch privately")
+            brief=record.get("brief",{})
+            print("LIVE STRATEGY RESULT:",json.dumps({"status":record["status"],"topic":brief.get("selected_signal",{}).get("topic"),
+                 "audience":brief.get("audience"),"offer":brief.get("offer"),"channels":list(brief.get("channels",{})),
+                 "objective":brief.get("campaign_objective"),"reason":record.get("reason")}))
+            response=fn.invoke(FunctionName="launchlayer-nick-fury",InvocationType="RequestResponse",Payload=json.dumps({"action":"nick_fury_tick"}).encode())
+            if response.get("FunctionError"):
+                raise SystemExit("STOP: manager reconciliation failed")
+            print("RECONCILED MANAGER:",response["Payload"].read().decode())
+            plan=json.loads(table.get_item(Key={"pk":"nickfury#plan#"+day},ConsistentRead=True)["Item"]["data"])
+            if record["status"]=="COMPLETE" and plan["tasks"][1]["status"]=="COMPLETE":
+                print("PASS: live campaign strategy accepted by Nick Fury; content status:",plan["tasks"][2]["status"])
+            else:
+                print("STRATEGY NOT ACCEPTED:",plan["tasks"][1]["status"],"- no fabricated completion")
     print("NO EMAILS SENT; NO POSTS PUBLISHED; NO MODEL CALLS")
 
 if __name__=="__main__":
