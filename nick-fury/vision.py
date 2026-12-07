@@ -201,14 +201,22 @@ def report_for(plan,tracked,ledger_state,now,collectors):
             engagement={"observed_at":rep.get("observed_at"),"buyer_candidates":rep.get("buyer_candidates"),
                         "qualified_leads":None,"review_queue":len(rep.get("candidates",[])),
                         "coverage":rep.get("coverage",{})}
+    buyer=plan.get("buyer_summary")
+    buyer_summary=None
+    if isinstance(buyer,dict) and buyer.get("qualified_leads") is None and type(buyer.get("public_requests")) is int and 0<=buyer["public_requests"]<=20:
+        tenders=buyer.get("public_tenders")
+        if tenders is None or type(tenders) is int and 0<=tenders<=10:
+            buyer_summary={"observed_at":buyer.get("observed_at"),"public_requests":buyer["public_requests"],"public_tenders":tenders,"source_coverage":buyer.get("source_coverage"),"qualified_leads":None,"conversion_attribution":"NOT_ESTABLISHED"}
     return {"observed_at":now.isoformat(),"ledger_state":ledger_state,"campaigns":tracked,
+            "buyer_discovery":buyer_summary,
             "coverage":coverage,"engagement":engagement,"metrics":metrics,
             "workflow":{"complete":sum(t["status"]=="COMPLETE" for t in tasks.values()),"total":len(tasks)},
             "limitations":["Campaign delivery is inherited historical ledger evidence, not newly verified provider delivery.",
                 "Active bookings exclude cancellations; booking windows are current snapshots, not immutable historical counts.",
                 "Closed-won value is not cash received; currencies are not combined.",
                 "Only exact tagged campaigns are attributed; untagged or ambiguous conversions are unknown.",
-                "Views, likes, proposals, qualified leads and AWS spend are not measured here. No causal or cross-format performance inference."]}
+                "Views, likes, proposals, qualified leads and AWS spend are not measured here. No causal or cross-format performance inference.",
+                "Discovered public requests and tenders are pipeline signals only; no verified linkage to bookings or revenue."]}
 
 def build_report(table,legacy,plan,day,now,collectors):
     try:tracked=campaigns(legacy,now);state="OBSERVED"

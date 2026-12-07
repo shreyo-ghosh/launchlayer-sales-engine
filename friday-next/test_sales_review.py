@@ -1,0 +1,40 @@
+import json
+import unittest
+from datetime import datetime
+from unittest.mock import Mock
+import chat
+
+NOW=datetime.fromisoformat("2026-12-08T09:00:00+05:30")
+KEY="user#synthetic"
+P={"source":"https://news.ycombinator.com/item?id=123","channel":"PUBLIC_RESPONSE","recipient":"","subject":"Test","body":"Synthetic draft."}
+class Table:
+    def __init__(self):self.rows={}
+    def get_item(self,Key,**kw):return {"Item":self.rows[Key["pk"]]} if Key["pk"] in self.rows else {}
+    def put_item(self,Item,**kw):self.rows[Item["pk"]]=Item
+class SalesTests(unittest.TestCase):
+    def setUp(self):self.t=Table()
+    def call(self,action,**kw):
+        r=chat.sales_action(self.t,KEY,{"action":action,**kw},NOW)
+        return r["statusCode"],json.loads(r["body"])
+    def test_persistent_review_and_exact_approval(self):
+        code,report=self.call("sales_create",revision=0,payload=P)
+        self.assertEqual(code,200);self.assertFalse(report["sending_enabled"])
+        ident=report["items"][0]["id"]
+        self.assertIn(KEY+"#sales-review-v1",self.t.rows)
+        self.assertEqual(self.call("sales_decide",revision=0,id=ident,decision="APPROVE",confirm=True)[0],409)
+        self.assertEqual(self.call("sales_decide",revision=1,id=ident,decision="APPROVE",confirm=False)[0],400)
+        code,report=self.call("sales_decide",revision=1,id=ident,decision="APPROVE",confirm=True)
+        self.assertEqual(report["items"][0]["status"],"APPROVED_MANUAL_RESPONSE")
+        self.assertFalse(report["sending_enabled"])
+        self.assertEqual(self.call("sales_read")[1]["revision"],2)
+    def test_email_held_and_tender_restriction(self):
+        p={**P,"channel":"EMAIL_DRAFT","recipient":"buyer@example.com"}
+        _,r=self.call("sales_create",revision=0,payload=p)
+        _,r=self.call("sales_decide",revision=1,id=r["items"][0]["id"],decision="APPROVE",confirm=True)
+        self.assertEqual(r["items"][0]["status"],"APPROVED_PENDING_ELIGIBILITY")
+        with self.assertRaises(ValueError):chat.sales_payload({**p,"source":"https://www.find-tender.service.gov.uk/Notice/012345-2026"})
+    def test_no_unapproved_sources_or_other_identity(self):
+        self.assertEqual(self.call("sales_create",revision=0,payload={**P,"source":"https://example.com"})[0],400)
+        self.call("sales_create",revision=0,payload=P)
+        r=chat.sales_action(self.t,"user#other",{"action":"sales_read"},NOW)
+        self.assertEqual(json.loads(r["body"])["items"],[])

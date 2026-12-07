@@ -238,6 +238,37 @@ def advance(plan,now,reader):
                      "next_assignment":next((t["stage"] for t in plan["tasks"] if t["status"]=="ASSIGNED"),None)}
     return plan
 
+def buyer_summary(table,day):
+    row=table.get_item(Key={"pk":"nickfury#buyers#"+day+"#v2"},ConsistentRead=True).get("Item",{})
+    value=json.loads(row.get("data","{}"))
+    report=value.get("report")
+    if value.get("status")!="OBSERVED" or value.get("producer")!="Black Widow" or value.get("day")!=day or not isinstance(report,dict) or report.get("classifier")!="strict-procurement-v2" or digest(report)!=value.get("report_sha256"):
+        return None
+    candidates=report.get("candidates")
+    if not isinstance(candidates,list) or len(candidates)>20:return None
+    tenders=report.get("procurement_candidates")
+    return {"observed_at":report.get("observed_at"),"public_requests":len(candidates),
+            "public_tenders":len(tenders) if isinstance(tenders,list) and report.get("procurement_coverage") in ("OBSERVED","PARTIAL") else None,
+            "source_coverage":report.get("procurement_coverage","NOT_CONNECTED"),"qualified_leads":None}
+
+def diagnostics(table,now):
+    # Read only bounded trusted result keys. No provider payloads or credentials.
+    out=[]
+    for offset in range(3):
+        day=(now.astimezone(IST).date()-timedelta(days=offset)).isoformat()
+        for stage,owner in (("content","Spider-Man"),("attribution","Vision")):
+            try:
+                value=read_result(table,day,stage)
+                if not isinstance(value,dict) or value.get("producer")!=owner or value.get("assignment_id")!=day+":"+stage or value.get("stage")!=stage:
+                    out.append({"day":day,"agent":owner,"status":"NOT_OBSERVED"});continue
+                code=value.get("http_status")
+                out.append({"day":day,"agent":owner,"status":value.get("status"),
+                            "reason":str(value.get("reason",""))[:200],"failure_stage":value.get("failure_stage"),
+                            "http_status":code if type(code) is int and 400<=code<=599 else None})
+            except Exception:
+                out.append({"day":day,"agent":owner,"status":"UNAVAILABLE"})
+    return out
+
 def tick(table,legacy,now):
     day=now.astimezone(IST).date().isoformat()
     key=key_for(day)
@@ -245,6 +276,8 @@ def tick(table,legacy,now):
     revision=int(row.get("rev",0))
     plan=json.loads(row["data"]) if row.get("data") else make_plan(now,load_snapshot(legacy))
     plan=advance(plan,now,lambda d,s:read_result(table,d,s))
+    try:plan["buyer_summary"]=buyer_summary(table,day)
+    except Exception:plan["buyer_summary"]=None
     item={"pk":key,"rev":revision+1,"data":json.dumps(plan,ensure_ascii=False),"expires":int(now.timestamp())+TTL}
     args={"Item":item,"ConditionExpression":"attribute_not_exists(pk)" if not row else "rev = :r"}
     if row:
@@ -304,6 +337,7 @@ def handler(event,context):
                         plan["buyer_discovery"]=value
             except Exception:
                 pass
+            plan["diagnostics"]=diagnostics(table,now)
             return api_reply(200,{"status":"MANAGED","plan":plan})
         except Exception:
             return api_reply(502,{"error":"Nick Fury status unavailable"})

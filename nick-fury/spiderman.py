@@ -70,7 +70,12 @@ def validate(raw,cta):
     cta=field(cta,160)
     if not cta.endswith("?"):
         raise ValueError("invalid approved CTA")
-    for channel,item in zip(CHANNELS,items):
+    # Provider schema is an array; normalize only an unambiguous permutation.
+    if any(not isinstance(x,dict) or x.get("channel") not in CHANNELS for x in items) or {x["channel"] for x in items}!=set(CHANNELS):
+        raise ValueError("missing or duplicate channels")
+    by_channel={x["channel"]:x for x in items}
+    for channel in CHANNELS:
+        item=by_channel[channel]
         if not isinstance(item,dict) or set(item)!={"channel","title","copy","cards","narration","visual_brief"} or item["channel"]!=channel:
             raise ValueError("unexpected schema")
         title=field(item["title"],120);copy=field(item["copy"],2200)
@@ -94,8 +99,9 @@ def generate(ssm,prompt):
     if p["Type"]!="SecureString" or not p["Value"].strip():
         raise PermissionError("Gemini credential unavailable")
     props={x:{"type":"STRING"} for x in ("channel","title","copy","visual_brief")}
-    props.update({x:{"type":"ARRAY","items":{"type":"STRING"}} for x in ("cards","narration")})
-    schema={"type":"ARRAY","items":{"type":"OBJECT","required":list(props),"properties":props}}
+    props["channel"]={"type":"STRING","enum":list(CHANNELS)}
+    props.update({x:{"type":"ARRAY","maxItems":4,"items":{"type":"STRING"}} for x in ("cards","narration")})
+    schema={"type":"ARRAY","minItems":3,"maxItems":3,"items":{"type":"OBJECT","required":list(props),"properties":props}}
     body={"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"responseMimeType":"application/json","responseSchema":schema,"maxOutputTokens":4096,"thinkingConfig":{"thinkingLevel":"minimal"}}}
     request=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/"+MODEL+":generateContent",
         data=json.dumps(body).encode(),headers={"Content-Type":"application/json","x-goog-api-key":p["Value"].strip()})
@@ -127,23 +133,30 @@ def run(table,day,now,generator,confirmed,clock=lambda:datetime.now(IST)):
             return {"status":"ALREADY_CLAIMED"}
         raise
     result=dict(base,status="BLOCKED")
+    failure_stage="cost_guard"
     try:
         if not confirmed:
             raise PermissionError("Gemini free-tier confirmation required")
+        failure_stage="accepted_brief"
         brief=accepted_brief(plan,day,now)
-        drafts=validate(generator(prompt_for(brief)),brief["cta"])
+        prompt=prompt_for(brief)
+        failure_stage="gemini_request"
+        raw=generator(prompt)
+        failure_stage="draft_validation"
+        drafts=validate(raw,brief["cta"])
         e={"provider":"Gemini","model":MODEL,"channels":list(CHANNELS),"draft_fingerprint":digest(drafts),
             "strategy_sha256":digest(brief),"research_sha256":brief["research_sha256"]}
         result.update(status="COMPLETE",drafts=drafts,evidence=e,evidence_sha256=digest(e),
                       review="Structural checks only; technical review and publication approval required")
     except Exception as exc:
-        result["reason"]="Gemini content blocked: "+type(exc).__name__
+        result["failure_stage"]=failure_stage
+        result["reason"]="Gemini content blocked at "+failure_stage+": "+type(exc).__name__
         if isinstance(getattr(exc,"code",None),int):
             result["http_status"]=exc.code
     result["completed_at"]=clock().isoformat()
     table.put_item(Item={"pk":key,"status":result["status"],"data":json.dumps(result,ensure_ascii=False),"expires":expiry},
                    ConditionExpression="#s = :s",ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues={":s":"RUNNING"})
-    return {"status":result["status"],"day":day,"draft_count":len(result.get("drafts",[])),"provider":"Gemini","model":MODEL}
+    return {"status":result["status"],"day":day,"draft_count":len(result.get("drafts",[])),"provider":"Gemini","model":MODEL,"failure_stage":result.get("failure_stage"),"http_status":result.get("http_status")}
 
 def handler(event,context):
     import boto3

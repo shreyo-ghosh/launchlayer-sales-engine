@@ -289,6 +289,88 @@ def read_operations(db):
     return data
 
 
+# Owner-only review ledger, isolated from conversation/model context. The
+# existing user#* IAM scope is sufficient. No provider credentials or sends.
+SALES_TTL=45*86400
+SALES_LIMIT=30
+SALES_ACTIONS={"sales_read","sales_create","sales_decide"}
+SALES_URL=re.compile(r"https://(?:news\.ycombinator\.com/item\?id=[0-9]{1,12}|www\.find-tender\.service\.gov\.uk/Notice/[0-9]{6}-[0-9]{4})")
+SALES_EMAIL=re.compile(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,63}")
+SALES_ID=re.compile(r"[0-9a-f]{64}")
+
+def sales_read(table,key,now):
+    row=table.get_item(Key={"pk":key+"#sales-review-v1"},ConsistentRead=True).get("Item",{})
+    rev=int(row.get("rev",0))
+    if int(row.get("expires",0))<=int(now.timestamp()):
+        return [],rev
+    items=json.loads(row["data"])
+    if not isinstance(items,list) or len(items)>SALES_LIMIT:
+        raise ValueError("invalid review ledger")
+    return items,rev
+
+def sales_payload(raw):
+    if not isinstance(raw,dict) or set(raw)!={"source","channel","recipient","subject","body"}:
+        raise ValueError("exact draft fields required")
+    p=dict(raw)
+    if not all(isinstance(v,str) for v in p.values()):
+        raise ValueError("draft fields must be text")
+    if not SALES_URL.fullmatch(p["source"]) or p["channel"] not in ("PUBLIC_RESPONSE","TENDER_REVIEW","EMAIL_DRAFT"):
+        raise ValueError("unsupported source or channel")
+    if p["source"].startswith("https://www.find-tender.") and p["channel"]!="TENDER_REVIEW":
+        raise ValueError("tender must use official submission process")
+    if p["source"].startswith("https://news.ycombinator.") and p["channel"]=="TENDER_REVIEW":
+        raise ValueError("incorrect source channel")
+    if p["channel"]=="EMAIL_DRAFT":
+        if not SALES_EMAIL.fullmatch(p["recipient"]) or len(p["recipient"])>254 or p["recipient"].endswith("@launchlayer.in"):
+            raise ValueError("canonical external email required")
+    elif p["recipient"]:
+        raise ValueError("manual response must not include email recipient")
+    if not p["subject"].strip() or len(p["subject"])>160 or "\r" in p["subject"] or "\n" in p["subject"] or not p["body"].strip() or len(p["body"])>3000:
+        raise ValueError("invalid subject or body")
+    return p
+
+def sales_summary(items):
+    states=("DRAFT","APPROVED_MANUAL_RESPONSE","APPROVED_PENDING_ELIGIBILITY","REJECTED")
+    return {state:sum(x.get("status")==state for x in items) for state in states}
+
+def sales_action(table,key,body,now):
+    action=body["action"]
+    items,rev=sales_read(table,key,now)
+    if action=="sales_read":
+        if set(body)!={"action"}:return reply(400,{"error":"Unexpected fields"})
+        return reply(200,{"items":items,"revision":rev,"summary":sales_summary(items),"sending_enabled":False})
+    if type(body.get("revision")) is not int or body["revision"]!=rev:
+        return reply(409,{"error":"Review queue changed; reload"})
+    if action=="sales_create":
+        if set(body)!={"action","revision","payload"}:return reply(400,{"error":"Unexpected fields"})
+        try:p=sales_payload(body["payload"])
+        except ValueError:return reply(400,{"error":"Invalid source, channel, recipient or draft fields"})
+        ident=fingerprint(p)
+        if any(x["id"]==ident for x in items):
+            return reply(409,{"error":"Exact draft already exists; reload"})
+        if len(items)>=SALES_LIMIT:return reply(409,{"error":"Review ledger is full; retain for audit until expiry"})
+        items.append({"id":ident,"payload":p,"status":"DRAFT","created_at":now.isoformat(),"provenance":"OWNER_ENTERED_SOURCE_UNVERIFIED"})
+    elif action=="sales_decide":
+        if set(body)!={"action","revision","id","decision","confirm"} or body.get("confirm") is not True or body.get("decision") not in ("APPROVE","REJECT") or not isinstance(body.get("id"),str) or not SALES_ID.fullmatch(body["id"]):
+            return reply(400,{"error":"Exact confirmed decision required"})
+        item=next((x for x in items if x["id"]==body["id"]),None)
+        if not item or item["status"]!="DRAFT" or fingerprint(item["payload"])!=item["id"]:
+            return reply(409,{"error":"Exact pending draft required"})
+        created=datetime.fromisoformat(item["created_at"])
+        if not timedelta(0)<=now-created<=timedelta(days=2):
+            return reply(409,{"error":"Draft expired; create a new reviewed draft"})
+        item["status"]="REJECTED" if body["decision"]=="REJECT" else ("APPROVED_PENDING_ELIGIBILITY" if item["payload"]["channel"]=="EMAIL_DRAFT" else "APPROVED_MANUAL_RESPONSE")
+        item["decided_at"]=now.isoformat()
+        item["decided_by"]=MAILBOX
+    else:return reply(400,{"error":"Unknown review action"})
+    try:
+        table.put_item(Item={"pk":key+"#sales-review-v1","rev":rev+1,"data":json.dumps(items,ensure_ascii=False),"expires":int(now.timestamp())+SALES_TTL},
+                       ConditionExpression="attribute_not_exists(pk) OR rev=:rev",ExpressionAttributeValues={":rev":rev})
+    except ClientError as exc:
+        if exc.response["Error"]["Code"]=="ConditionalCheckFailedException":return reply(409,{"error":"Review queue changed; reload"})
+        raise
+    return reply(200,{"items":items,"revision":rev+1,"summary":sales_summary(items),"sending_enabled":False})
+
 def handler(event, context):
     import boto3
     # IAM-only smoke preview: no HTTP entry point can use this action.
@@ -304,9 +386,13 @@ def handler(event, context):
     try:
         body = json.loads(event.get("body") or "{}")
         action = body.get("action")
-        if action not in ("history","ask","clear","status","spiderman_status","executive_status"):
+        if action not in ("history","ask","clear","status","spiderman_status","executive_status") and action not in SALES_ACTIONS:
             return reply(400,{"error":"Unknown action"})
         table = boto3.resource("dynamodb").Table(os.environ["CHAT_TABLE"])
+        if action in SALES_ACTIONS:
+            if event.get("requestContext",{}).get("http",{}).get("method")!="POST":
+                return reply(405,{"error":"Method not allowed"})
+            return sales_action(table,key,body,datetime.now(IST))
         if action == "executive_status":
             return reply(200,executive_snapshot(table,datetime.now(IST)))
         if action == "spiderman_status":

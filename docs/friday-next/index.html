@@ -60,6 +60,14 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <p id="r56Feedback" role="status"></p></section>
 <section id="executivePanel"><div class="bar"><h2>FRIDAY · Executive overview</h2><button type="button" id="executiveRefresh">Refresh briefing</button></div>
 <p id="executiveState" role="status" class="muted">Awaiting authenticated executive report.</p><div id="executiveSummary"></div><div class="row"><button type="button" id="briefingPrompt">Ask for daily briefing</button><button type="button" id="salesPrompt">Ask for sales figures</button></div><p class="muted">Accepted ledger evidence, not live provider or Lambda health. Missing metrics are unknown. No approval or publication from chat.</p></section>
+<section id="salesReviewPanel"><div class="bar"><h2>FRIDAY · Sales review centre</h2><button type="button" id="salesReviewRefresh">Refresh reviews</button></div>
+<p class="muted">Private owner-reviewed drafts. Email approval is pending independent eligibility verification; no sending or submission from this screen. Verify the original request before approving.</p><p id="salesReviewState" role="status" class="muted">Awaiting sign-in.</p>
+<div class="row"><label for="salesSource">Public request URL</label><input id="salesSource" type="url" maxlength="200" placeholder="https://news.ycombinator.com/item?id=..."></div>
+<div class="row"><label for="salesChannel">Response channel</label><select id="salesChannel"><option value="PUBLIC_RESPONSE">Manual public response</option><option value="TENDER_REVIEW">Official tender review</option><option value="EMAIL_DRAFT">Email draft (held)</option></select></div>
+<div class="row"><label for="salesRecipient">Verified email (email draft only)</label><input id="salesRecipient" type="email" maxlength="254"></div>
+<div class="row"><label for="salesSubject">Subject</label><input id="salesSubject" maxlength="160"></div>
+<label for="salesBody">Exact draft or bid notes</label><textarea id="salesBody" rows="5" maxlength="3000"></textarea><button type="button" id="salesSave">Save private draft</button>
+<div id="salesReviewItems"></div></section>
 <section id="nickFuryPanel"><div class="bar"><h2>Nick Fury · Daily mission control</h2><button id="nickFuryRefresh" type="button">Load today's assignments</button></div><p class="muted">Assignments are not proof of execution. Completion requires accepted evidence; publishing requires a matching approved draft.</p><p id="nickFuryState" role="status" class="muted">Awaiting authenticated manager report.</p><div id="nickFuryTasks"></div><div id="nickFuryEscalations"></div></section>
 <section id="spidermanPanel"><div class="bar"><h2>Spider-Man · Daily content studio</h2><button id="spidermanRefresh" type="button">Refresh drafts</button></div><p id="spidermanState" class="muted" role="status">Awaiting authenticated editorial status.</p><div id="spidermanDrafts"></div></section>
 <section id="geminiWeek" hidden><div class="bar"><h2>Gemini drafts</h2><small>10–13 Dec 2026</small></div>
@@ -175,7 +183,7 @@ function saved(){
  try{return JSON.parse(localStorage.getItem(storageKey))}catch{return null}
 }
 function lock(message){
- r56Reset();el('executiveSummary').replaceChildren();el('executiveState').textContent='Awaiting authenticated executive report.';el('nickFuryTasks').replaceChildren();el('nickFuryEscalations').replaceChildren();el('nickFuryState').textContent='Awaiting authenticated manager report.';el('spidermanDrafts').replaceChildren();el('spidermanState').textContent='Awaiting authenticated editorial status.';
+ r56Reset();salesReviewReset();el('executiveSummary').replaceChildren();el('executiveState').textContent='Awaiting authenticated executive report.';el('nickFuryTasks').replaceChildren();el('nickFuryEscalations').replaceChildren();el('nickFuryState').textContent='Awaiting authenticated manager report.';el('spidermanDrafts').replaceChildren();el('spidermanState').textContent='Awaiting authenticated editorial status.';
  stopAudio();previous='';proposal=null;el('dialogue').textContent='';el('proposal').hidden=true;el('message').value='';
  access='';state=null;operationsAvailable=false;
  el('workspace').hidden=true;el('login').hidden=false;el('refresh').disabled=true;
@@ -205,9 +213,9 @@ el('forget').onclick=async ()=>{
 };
 let ssoConfig, ssoExpiry=0, chatRevision=0, operationsAvailable=false;const ssoKey='friday.next.pkce';
 async function request(action,data={},token=access){
- if(!['status','history','ask','spiderman_status','executive_status'].includes(action))throw Error('This action requires the existing operational dashboard.');
+ if(!['status','history','ask','spiderman_status','executive_status','sales_read','sales_create','sales_decide'].includes(action))throw Error('This action requires the existing operational dashboard.');
  if(!token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session expired'),{status:401});
- const body=action==='ask'?{action,message:data.message,revision:chatRevision}:{action};
+ const body=action==='ask'?{action,message:data.message,revision:chatRevision}:action.startsWith('sales_')?{...data,action}:{action};
  const response=await fetch(ssoConfig.endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store'});
  if(!response.ok)throw Object.assign(Error((await response.json().catch(()=>({}))).error||'Request unavailable.'),{status:response.status});
  const result=await response.json();if(access!==token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session ended'),{status:401});
@@ -215,6 +223,49 @@ async function request(action,data={},token=access){
  if(action==='history')chatRevision=result.revision;
  return result
 }
+let salesRevision=0,salesBusy=false;
+function salesReviewReset(){
+ salesRevision=0;salesBusy=false;
+ for(const id of ['salesSource','salesRecipient','salesSubject','salesBody'])el(id).value='';
+ el('salesChannel').value='PUBLIC_RESPONSE';el('salesReviewItems').replaceChildren();
+ el('salesReviewState').textContent='Awaiting sign-in.';
+}
+function renderSalesReview(report){
+ salesRevision=report.revision;
+ const list=el('salesReviewItems');list.replaceChildren();
+ const s=report.summary||{};
+ el('salesReviewState').textContent=(s.DRAFT||0)+' draft · '+(s.APPROVED_MANUAL_RESPONSE||0)+' approved manual · '+(s.APPROVED_PENDING_ELIGIBILITY||0)+' email held · '+(s.REJECTED||0)+' rejected · sending disabled';
+ for(const item of report.items||[]){
+  const p=item.payload,card=node('article','');
+  card.append(node('strong',p.subject+' · '+item.status),node('p',p.channel+' · '+(p.recipient||'No email recipient')+' · '+item.created_at,'muted'),node('p',p.source),node('pre',p.body));
+  if(item.status==='DRAFT'){
+   for(const decision of ['APPROVE','REJECT']){
+    const btn=node('button',decision==='APPROVE'?'Approve exact draft (no send)':'Reject');btn.type='button';
+    btn.onclick=async()=>{
+     if(!window.confirm(decision==='APPROVE'?'I reviewed the exact draft and source. This does not authorize automatic email or a tender submission.':'Reject this exact draft?'))return;
+     await salesCall('sales_decide',{revision:salesRevision,id:item.id,decision,confirm:true})
+    };card.append(btn);
+   }
+  }
+  if(item.status==='APPROVED_PENDING_ELIGIBILITY')card.append(node('p','Held: recipient permission, mailbox history and CRM opt-out checks are not verified here.','muted'));
+  list.append(card)
+ }
+}
+async function salesCall(action,data={}){
+ if(!access||salesBusy)return;const token=access;salesBusy=true;el('salesSave').disabled=true;el('salesReviewRefresh').disabled=true;
+ try{const report=await request(action,data,token);if(access===token)renderSalesReview(report)}
+ catch(e){if(access===token)el('salesReviewState').textContent='Review unavailable or changed. Refresh; no outbound action performed.'}
+ finally{salesBusy=false;el('salesSave').disabled=false;el('salesReviewRefresh').disabled=false}
+}
+el('salesReviewRefresh').onclick=()=>salesCall('sales_read');
+el('salesSave').onclick=()=>salesCall('sales_create',{revision:salesRevision,payload:{source:el('salesSource').value.trim(),channel:el('salesChannel').value,recipient:el('salesRecipient').value.trim().toLowerCase(),subject:el('salesSubject').value,body:el('salesBody').value}});
+function prepareReview(candidate,tender=false){
+ el('salesSource').value=candidate.url;el('salesChannel').value=tender?'TENDER_REVIEW':'PUBLIC_RESPONSE';el('salesRecipient').value='';
+ el('salesSubject').value=(tender?'Review bid: ':'Re: ')+candidate.topic;
+ el('salesBody').value=tender?'Review the official notice, amendments, supplier eligibility, delivery requirements, bid deadline and commercial fit before deciding whether to submit.':'Hi, I saw your request for '+candidate.topic+' support. LaunchLayer provides Cloud and DevOps services. If the request is still open, would you be interested in discussing scope and timeline to see whether we can help? If it is closed, no response is needed.';
+ el('salesReviewPanel').scrollIntoView({block:'start',behavior:'smooth'});
+}
+
 let r56Reviewed=null;
 async function refreshExecutive(){
  const token=access,button=el('executiveRefresh');if(!token||button.disabled)return;
@@ -317,6 +368,7 @@ async function refreshNickFury(){
     }
    }
   }
+  if(Array.isArray(plan.diagnostics)){const diag=node('details','');diag.append(node('summary','Historical content and attribution diagnostics'));for(const d of plan.diagnostics)diag.append(node('p',d.day+' · '+d.agent+' · '+d.status+(d.failure_stage?' · '+d.failure_stage:'')+(d.http_status?' · HTTP '+d.http_status:'')+(d.reason?' · '+d.reason:''),'muted'));tasks.append(diag)}
   const buyers=plan.buyer_discovery;
   if(buyers?.report){
    const section=node('details','');section.open=true;const report=buyers.report,coverage=Object.values(report.coverage||{});
@@ -324,9 +376,11 @@ async function refreshNickFury(){
    section.append(node('p',report.candidates.length+' potential requests · qualified leads unknown · no outbound action','muted'));
    for(const c of report.candidates){
     section.append(node('h3',c.topic+' · '+c.reference),node('p',c.request_excerpt),node('p',c.posted+' · '+c.qualification,'muted'));
-    if(/^https:\/\/news\.ycombinator\.com\/item\?id=\d+$/.test(c.url)){const a=node('a','Review public request');a.href=c.url;a.target='_blank';a.rel='noopener noreferrer';section.append(a)}
+    if(/^https:\/\/news\.ycombinator\.com\/item\?id=\d+$/.test(c.url)){const a=node('a','Review public request');a.href=c.url;a.target='_blank';a.rel='noopener noreferrer';section.append(a);const prepare=node('button','Prepare private response');prepare.type='button';prepare.onclick=()=>prepareReview(c);section.append(prepare)}
    }
-   section.append(node('p','Use the private sales queue to prepare and approve responses. Approval does not send email.','muted'));tasks.append(section)
+   section.append(node('h3','Public procurement · '+(report.procurement_coverage||'NOT_CONNECTED')));
+   for(const t of report.procurement_candidates||[]){section.append(node('strong',t.title),node('p',t.request_excerpt),node('p','Deadline '+t.deadline+' · '+t.qualification,'muted'));if(/^https:\/\/www\.find-tender\.service\.gov\.uk\/Notice\/\d{6}-\d{4}$/.test(t.url)){const link=node('a','Official notice');link.href=t.url;link.target='_blank';link.rel='noopener noreferrer';section.append(link);const btn=node('button','Prepare bid review');btn.type='button';btn.onclick=()=>prepareReview(t,true);section.append(btn)}}
+   section.append(node('p','Private review only; approval never submits a bid or sends an email.','muted'));tasks.append(section)
   }
   const engagement=plan.tasks.find(t=>t.stage==='engagement'),engagementReport=engagement?.result?.report||engagement?.engagement_report;
   if(engagementReport){
@@ -352,6 +406,7 @@ async function refreshNickFury(){
    else details.append(node('p','No attributed amounts available; not a cash-receipts statement.','muted'));
    if(crm.matched_deals_missing_value!=null)details.append(node('p','Matched deals without valid amount/currency: '+crm.matched_deals_missing_value,'muted'));
    details.append(node('h3','Campaign observations'),node('p',visionReport.campaigns.length+' eligible legacy campaigns · Hawkeye: '+(visionReport.hawkeye_delivery?.state||'unknown')+' · '+(visionReport.hawkeye_delivery?.attribution||'unknown'),'muted'));
+   if(visionReport.buyer_discovery){const b=visionReport.buyer_discovery;details.append(node('p','Public requests '+b.public_requests+' · tender notices '+(b.public_tenders??'unknown')+' · not qualified leads or attributed conversions','muted'))}
    for(const metric of visionReport.metrics){details.append(node('p',metric.channel+' · '+metric.reference+' · '+metric.window_hours+'h · bookings '+(metric.bookings??'unknown')+' · wins '+(metric.wins??'unknown')))}
    if(visionReport.engagement)details.append(node('p','Captain America: '+visionReport.engagement.buyer_candidates+' possible buyer inquiries; qualified leads unknown.','muted'));
    for(const limitation of visionReport.limitations)details.append(node('p',limitation,'muted'));
@@ -445,7 +500,7 @@ async function refresh(){
   }
   operationsAvailable=false;el('status').textContent='Business data unavailable';el('sync').textContent='Operational snapshot unavailable. Refresh to retry.';el('readOnlyBanner').textContent='Chat is connected. Business data is unavailable or stale; displayed historical figures are not confirmed current.';
  }
- if(access===token){await Promise.allSettled([refreshExecutive(),refreshNickFury(),refreshSpiderMan()])}
+ if(access===token){await Promise.allSettled([refreshExecutive(),refreshNickFury(),refreshSpiderMan(),salesCall('sales_read')])}
 }
 async function write(path,data){
  if(busy)return;busy=true;el('send').disabled=true;

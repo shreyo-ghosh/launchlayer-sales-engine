@@ -231,7 +231,35 @@ def intent_candidate(hit,now,kind):
             "request_excerpt":excerpt,"classifier":BUYER_CLASSIFIER,"type":"buyer_candidate","state":"REVIEW_REQUIRED",
             "qualification":"Public request signal only. Verify open status, buyer identity, commercial fit and preferred response channel before contacting."}
 
-def discover_buyers(now,search=intent_search):
+def fts_releases(now):
+    # One bounded page; source publication window is not full-market coverage.
+    base="https://www.find-tender.service.gov.uk/api/1.0/ocdsReleasePackages"
+    fmt=lambda t:t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    data=json.loads(get(base+"?"+urlencode({"updatedFrom":fmt(now-timedelta(days=7)),"updatedTo":fmt(now),"limit":20})))
+    if not isinstance(data.get("releases"),list) or len(data["releases"])>20:raise ValueError("unexpected tender package")
+    return data["releases"],bool(data.get("links",{}).get("next"))
+
+def tender_candidate(row,now):
+    try:
+        if not isinstance(row,dict) or row.get("tag")!=["tender"]:return None
+        ident=row["id"]
+        if not isinstance(ident,str) or not re.fullmatch(r"[0-9]{6}-[0-9]{4}",ident):return None
+        tender=row["tender"]
+        if tender.get("status")!="active":return None
+        published=datetime.fromisoformat(row["date"].replace("Z","+00:00"))
+        deadline=datetime.fromisoformat(tender["tenderPeriod"]["endDate"].replace("Z","+00:00"))
+        if published.utcoffset() is None or deadline.utcoffset() is None or not timedelta(0)<=now-published<=timedelta(days=7) or deadline<=now:return None
+        title=plain(tender.get("title"));desc=plain(tender.get("description"))
+        topic=matching_topic(title+" "+desc)
+        # Procurement context establishes buying intent, but scope still needs
+        # review. No buyer emails, individual contact info, or inferred budget.
+        if not topic or not re.search(r"\b(?:services?|consulting|implementation|migration|support|managed|engineering)\b",title+" "+desc,re.I):return None
+        return {"reference":"fts-"+ident,"source":"UK Find a Tender","url":"https://www.find-tender.service.gov.uk/Notice/"+ident,
+                "title":redact(title)[:180],"request_excerpt":redact(desc)[:350],"topic":topic,"posted":published.isoformat(),
+                "deadline":deadline.isoformat(),"state":"TENDER_REVIEW_REQUIRED","qualification":"Check current notice and amendments, supplier eligibility, geography, procurement deadline and official submission method; no direct email outreach."}
+    except (KeyError,TypeError,ValueError,AttributeError):return None
+
+def discover_buyers(now,search=intent_search,procurement=None):
     jobs=[(q,k) for q in INTENT_QUERIES for k in ("story","comment")]
     def one(job):
         q,k=job
@@ -248,7 +276,16 @@ def discover_buyers(now,search=intent_search):
             entry=intent_candidate(hit,now,k)
             if entry:found[entry["reference"]]=entry
     ranked=sorted(found.values(),key=lambda x:(x["posted"],x["reference"]),reverse=True)[:20]
+    notices=[];tender_coverage="NOT_CONNECTED"
+    if procurement is not None:
+        try:
+            releases,partial=procurement(now)
+            entries=[e for row in releases[:20] if (e:=tender_candidate(row,now))]
+            notices=list({x["reference"]:x for x in entries}.values())[:10]
+            tender_coverage="PARTIAL" if partial else "OBSERVED"
+        except Exception:tender_coverage="UNAVAILABLE"
     return {"observed_at":now.isoformat(),"window_days":7,"coverage":coverage,"candidates":ranked,
+            "procurement_candidates":notices,"procurement_coverage":tender_coverage,
             "classifier":BUYER_CLASSIFIER,
             "scope":"HN public procurement requests only; excludes job and seller signals, requires explicit buyer request plus relevant service provider. Not verified available contracts or qualified leads.",
             "queries":len(jobs),"qualified_leads":None,"emails_sent":0}
@@ -266,7 +303,7 @@ def buyer_run(table,day,now,collector=discover_buyers,clock=lambda:datetime.now(
     try:
         report=collector(now)
         result.update(report=report,report_sha256=digest(report))
-        if any(x=="OK" for x in report["coverage"].values()):result["status"]="OBSERVED"
+        if any(x=="OK" for x in report["coverage"].values()) or report.get("procurement_coverage") in ("OBSERVED","PARTIAL"):result["status"]="OBSERVED"
         else:result["reason"]="All buyer sources unavailable"
     except Exception as exc:result["reason"]=type(exc).__name__
     result["completed_at"]=clock().isoformat()
@@ -319,6 +356,7 @@ def handler(event,context):
     if not isinstance(event,dict) or set(event)!={"action","day"} or event["action"] not in ("black_widow_research","black_widow_buyers"):
         return {"status":"REJECTED"}
     table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
-    result=(buyer_run if event["action"]=="black_widow_buyers" else run)(table,event["day"],datetime.now(IST))
+    at=datetime.now(IST)
+    result=buyer_run(table,event["day"],at,collector=lambda n:discover_buyers(n,procurement=fts_releases)) if event["action"]=="black_widow_buyers" else run(table,event["day"],at)
     print(json.dumps(result))
     return result
