@@ -91,8 +91,15 @@ def evidence_valid(task,result,done,now):
         urls=e["source_urls"]
         if not isinstance(urls,list) or not urls or not all(isinstance(u,str) and u.startswith("https://") for u in urls):
             return False
+    if stage in ("research","engagement","attribution"):
+        try:
+            observed=datetime.fromisoformat(e["observed_at"])
+            if observed.utcoffset() is None or not assigned<=observed<=at:
+                return False
+        except (TypeError,ValueError):
+            return False
     if stage=="content":
-        if e["provider"]!="Gemini" or not valid_hash(e["draft_fingerprint"]) or set(e["channels"])!={"LinkedIn","Instagram","YouTube"}:
+        if e["provider"]!="Gemini" or not valid_hash(e["draft_fingerprint"]) or not isinstance(e["channels"],list) or set(e["channels"])!={"LinkedIn","Instagram","YouTube"}:
             return False
     if stage in ("quality","approval","publication"):
         if not valid_hash(e["draft_fingerprint"]) or e["draft_fingerprint"]!=done["content"]["evidence"]["draft_fingerprint"]:
@@ -101,7 +108,7 @@ def evidence_valid(task,result,done,now):
         return False
     if stage=="approval" and e["decision"]!="APPROVE":
         return False
-    if stage=="publication" and (not isinstance(e["provider_post_ids"],dict) or not e["provider_post_ids"]):
+    if stage=="publication" and (not isinstance(e["provider_post_ids"],dict) or set(e["provider_post_ids"])!={"LinkedIn","Instagram","YouTube"} or not all(isinstance(v,str) and v.strip() for v in e["provider_post_ids"].values())):
         return False
     return True
 
@@ -167,11 +174,43 @@ def tick(table,legacy,now):
         raise
     return {"status":"MANAGED","day":day,**plan["summary"]}
 
+def api_reply(code,data):
+    return {"statusCode":code,"headers":{"Content-Type":"application/json","Cache-Control":"no-store",
+             "Access-Control-Allow-Origin":"https://shreyo-ghosh.github.io"},"body":json.dumps(data,ensure_ascii=False)}
+
+def authorized(event):
+    claims=event.get("requestContext",{}).get("authorizer",{}).get("jwt",{}).get("claims",{})
+    user=claims.get("cognito:username")
+    return (claims.get("token_use")=="id" and claims.get("email")=="admin@launchlayer.in"
+            and str(claims.get("email_verified")).lower()=="true" and claims.get("aud")==os.environ["CLIENT_ID"]
+            and claims.get("iss")==os.environ["ISSUER"] and isinstance(user,str)
+            and user.lower().startswith("google_") and len(user)>7
+            and isinstance(claims.get("sub"),str) and bool(claims["sub"]))
+
 def handler(event,context):
+    import boto3
+    now=datetime.now(IST)
+    if "requestContext" in event:
+        if not authorized(event):
+            return api_reply(403,{"error":"Unauthorized account"})
+        # HTTP entry point never dispatches or mutates assignments.
+        if event["requestContext"].get("http",{}).get("method")!="POST":
+            return api_reply(405,{"error":"Method not allowed"})
+        try:
+            body=json.loads(event.get("body") or "{}")
+            if body!={"action":"nick_fury_status"}:
+                return api_reply(400,{"error":"Read-only status route"})
+            day=now.date().isoformat()
+            row=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]).get_item(
+                Key={"pk":key_for(day)},ConsistentRead=True).get("Item",{})
+            if not row.get("data"):
+                return api_reply(200,{"status":"NOT_RUN","day":day})
+            return api_reply(200,{"status":"MANAGED","plan":json.loads(row["data"])})
+        except Exception:
+            return api_reply(502,{"error":"Nick Fury status unavailable"})
     if event!={"action":"nick_fury_tick"}:
         return {"status":"REJECTED"}
-    import boto3
     db=boto3.resource("dynamodb")
-    result=tick(db.Table(os.environ["WORKFLOW_TABLE"]),db.Table(os.environ["LEGACY_TABLE"]),datetime.now(IST))
+    result=tick(db.Table(os.environ["WORKFLOW_TABLE"]),db.Table(os.environ["LEGACY_TABLE"]),now)
     print(json.dumps(result))
     return result
