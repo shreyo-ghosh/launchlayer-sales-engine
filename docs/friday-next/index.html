@@ -60,6 +60,7 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <p id="r56Feedback" role="status"></p></section>
 <section id="executivePanel"><div class="bar"><h2>FRIDAY · Executive overview</h2><button type="button" id="executiveRefresh">Refresh briefing</button></div>
 <p id="executiveState" role="status" class="muted">Awaiting authenticated executive report.</p><div id="executiveSummary"></div><div class="row"><button type="button" id="briefingPrompt">Ask for daily briefing</button><button type="button" id="salesPrompt">Ask for sales figures</button></div><p class="muted">Accepted ledger evidence, not live provider or Lambda health. Missing metrics are unknown. No approval or publication from chat.</p></section>
+<section id="providerCheckPanel"><h2>FRIDAY · AWS connection checks</h2><p class="muted">Owner-triggered, read-only. Verify the deployed credentials for Vision and Spider-Man. This does not generate content, verify email consent or send anything.</p><div class="row"><button type="button" id="commercialProbe">Check HubSpot & Calendly</button><button type="button" id="contentProbe">Check Gemini metadata</button></div><p id="providerCheckState" role="status" class="muted">Not checked in this session.</p><div id="providerCheckResults"></div></section>
 <section id="salesReviewPanel"><div class="bar"><h2>FRIDAY · Sales review centre</h2><button type="button" id="salesReviewRefresh">Refresh reviews</button></div>
 <p class="muted">Private owner-reviewed drafts. Email approval is pending independent eligibility verification; no sending or submission from this screen. Verify the original request before approving.</p><p id="salesReviewState" role="status" class="muted">Awaiting sign-in.</p>
 <div class="row"><label for="salesSource">Public request URL</label><input id="salesSource" type="url" maxlength="200" placeholder="https://news.ycombinator.com/item?id=..."></div>
@@ -183,7 +184,7 @@ function saved(){
  try{return JSON.parse(localStorage.getItem(storageKey))}catch{return null}
 }
 function lock(message){
- r56Reset();salesReviewReset();el('executiveSummary').replaceChildren();el('executiveState').textContent='Awaiting authenticated executive report.';el('nickFuryTasks').replaceChildren();el('nickFuryEscalations').replaceChildren();el('nickFuryState').textContent='Awaiting authenticated manager report.';el('spidermanDrafts').replaceChildren();el('spidermanState').textContent='Awaiting authenticated editorial status.';
+ r56Reset();el('providerCheckResults').replaceChildren();el('providerCheckState').textContent='Not checked in this session.';salesReviewReset();el('executiveSummary').replaceChildren();el('executiveState').textContent='Awaiting authenticated executive report.';el('nickFuryTasks').replaceChildren();el('nickFuryEscalations').replaceChildren();el('nickFuryState').textContent='Awaiting authenticated manager report.';el('spidermanDrafts').replaceChildren();el('spidermanState').textContent='Awaiting authenticated editorial status.';
  stopAudio();previous='';proposal=null;el('dialogue').textContent='';el('proposal').hidden=true;el('message').value='';
  access='';state=null;operationsAvailable=false;
  el('workspace').hidden=true;el('login').hidden=false;el('refresh').disabled=true;
@@ -298,6 +299,30 @@ async function refreshExecutive(){
 }
 el('executiveRefresh').onclick=refreshExecutive;
 for(const [id,msg] of [['briefingPrompt','Daily briefing'],['salesPrompt','What are my sales figures?']])el(id).onclick=()=>{el('message').value=msg;el('message').focus();el('message').scrollIntoView({block:'center',behavior:'smooth'})};
+
+let providerProbeBusy=false;
+async function checkProvider(group){
+ if(!access||providerProbeBusy||Date.now()>=ssoExpiry)return;
+ const token=access;providerProbeBusy=true;
+ el('commercialProbe').disabled=true;el('contentProbe').disabled=true;
+ el('providerCheckState').textContent='Checking deployed provider access…';el('providerCheckResults').replaceChildren();
+ try{
+  const endpoint=ssoConfig.endpoint.replace(/\/chat$/,'/nick-fury');
+  const r=await fetch(endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action:'nick_fury_provider_probe',group}),credentials:'omit',redirect:'error',cache:'no-store'});
+  if(!r.ok)throw Error();
+  const report=await r.json();if(access!==token||Date.now()>=ssoExpiry)return;
+  el('providerCheckState').textContent='Observed '+report.observed_at+' · read-only';
+  for(const [name,check] of Object.entries(report.checks||{})){
+   const card=node('article','');card.append(node('strong',name+' · '+check.state));
+   for(const [key,value] of Object.entries(check)){if(key!=='state')card.append(node('p',key.replaceAll('_',' ')+': '+String(value),'muted'))}
+   el('providerCheckResults').append(card)
+  }
+  el('providerCheckResults').append(node('p','Successful metadata/read checks are not proof of generation, subscription permission or sending eligibility.','muted'))
+ }catch{if(access===token)el('providerCheckState').textContent='Check unavailable; no changes made. Retry manually if needed.'}
+ finally{providerProbeBusy=false;el('commercialProbe').disabled=false;el('contentProbe').disabled=false}
+}
+el('commercialProbe').onclick=()=>checkProvider('commercial');
+el('contentProbe').onclick=()=>checkProvider('content');
 
 async function refreshNickFury(){
  const token=access;if(!token||Date.now()>=ssoExpiry)return;

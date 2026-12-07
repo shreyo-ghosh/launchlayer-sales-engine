@@ -158,10 +158,36 @@ def run(table,day,now,generator,confirmed,clock=lambda:datetime.now(IST)):
                    ConditionExpression="#s = :s",ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues={":s":"RUNNING"})
     return {"status":result["status"],"day":day,"draft_count":len(result.get("drafts",[])),"provider":"Gemini","model":MODEL,"failure_stage":result.get("failure_stage"),"http_status":result.get("http_status")}
 
+def connection_probe(ssm,confirmed,now,opener=None):
+    """Metadata GET only: no prompt, token generation, or billing guarantee."""
+    check={"state":"UNAVAILABLE","model":MODEL,"free_tier_guard":confirmed}
+    try:
+        p=ssm.get_parameter(Name="/launchlayer/gemini/api-key",WithDecryption=True)["Parameter"]
+        if p["Type"]!="SecureString" or not p["Value"].strip():raise PermissionError("credential unavailable")
+        req=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/"+MODEL,headers={"x-goog-api-key":p["Value"].strip(),"Accept":"application/json"})
+        client=opener or urllib.request.build_opener(NoRedirect())
+        with client.open(req,timeout=3) as response:
+            raw=response.read(100001)
+        if len(raw)>100000:raise ValueError("oversized metadata")
+        data=json.loads(raw)
+        if data.get("name")!="models/"+MODEL or "generateContent" not in data.get("supportedGenerationMethods",[]):
+            check["state"]="MODEL_NOT_CONFIRMED"
+        else:check["state"]="VERIFIED_METADATA"
+    except Exception as exc:
+        check["reason"]=type(exc).__name__
+        code=getattr(exc,"code",None)
+        if type(code) is int and 400<=code<=599:check["http_status"]=code
+    return {"status":"PROBE","observed_at":now.isoformat(),"checks":{"Gemini":check},"scope":"Model metadata only; generation access, quota, actual billing and free-tier status not independently verified."}
+
 def handler(event,context):
     import boto3
-    if not isinstance(event,dict) or set(event)!={"action","day"} or event["action"]!="spiderman_content":
+    if not isinstance(event,dict) or set(event)!={"action","day"} or event["action"] not in ("spiderman_content","spiderman_connection_probe"):
         return {"status":"REJECTED"}
+    if event["action"]=="spiderman_connection_probe":
+        from botocore.config import Config
+        now=datetime.now(IST)
+        if event["day"]!=now.date().isoformat():return {"status":"REJECTED"}
+        return connection_probe(boto3.client("ssm",config=Config(connect_timeout=2,read_timeout=2,retries={"total_max_attempts":1})),os.environ.get("GEMINI_FREE_TIER_CONFIRMED")=="true",now)
     result=run(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),event["day"],datetime.now(IST),
         lambda prompt:generate(boto3.client("ssm"),prompt),os.environ.get("GEMINI_FREE_TIER_CONFIRMED")=="true")
     print(json.dumps(result))

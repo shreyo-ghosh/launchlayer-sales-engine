@@ -33,7 +33,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
         return None
 
-def request(service,path,token,body=None):
+def request(service,path,token,body=None,timeout=5):
     if service=="crm":
         if path not in ("account-info/v3/details","crm/v3/objects/deals/search") or (body is not None)!=(path.endswith("/search")):
             raise ValueError("read-only CRM request required")
@@ -44,7 +44,7 @@ def request(service,path,token,body=None):
         raise ValueError("unknown source")
     req=urllib.request.Request(BASES[service]+path,headers={"Authorization":"Bearer "+token,"Accept":"application/json","Content-Type":"application/json"},
                                data=json.dumps(body).encode() if body is not None else None)
-    with urllib.request.build_opener(NoRedirect()).open(req,timeout=5) as response:
+    with urllib.request.build_opener(NoRedirect()).open(req,timeout=timeout) as response:
         raw=response.read(1_000_001)
     if len(raw)>1_000_000:
         raise ValueError("response too large")
@@ -264,10 +264,46 @@ def run(table,legacy,day,now,collectors,clock=lambda:datetime.now(IST)):
     return {"status":result["status"],"day":day,"coverage":report.get("coverage",{}),"campaigns":len(report.get("campaigns",[])),
             "matured_observations":len(report.get("metrics",[])),"ledger_state":report.get("ledger_state"),"reason":result.get("reason")}
 
+def connection_probe(ssm,now,read=request):
+    """Bounded metadata/read access check; never persists or returns records."""
+    def crm_check():
+        token=credential(ssm,"/launchlayer/hubspot/deals-read")
+        info=read("crm","account-info/v3/details",token,timeout=2)
+        if hashlib.sha256(str(info["portalId"]).encode()).hexdigest()!=CRM_ID_HASH:
+            return {"state":"IDENTITY_MISMATCH"}
+        data=read("crm","crm/v3/objects/deals/search",token,{"limit":1,"properties":["hs_object_id"]},timeout=2)
+        if type(data.get("total")) is not int or data["total"]<0 or not isinstance(data.get("results"),list):
+            raise ValueError("invalid deal search")
+        return {"state":"VERIFIED","deal_search_access":True,"deal_count":data["total"]}
+    def calendar_check():
+        token=credential(ssm,"/launchlayer/calendly/read-token")
+        user=read("calendar","users/me",token,timeout=2)["resource"]
+        if user.get("scheduling_url","").rstrip("/")!=CAL or not re.fullmatch(r"https://api.calendly.com/users/[A-Za-z0-9-]+",user.get("uri","")):
+            return {"state":"IDENTITY_MISMATCH"}
+        start=(now-timedelta(days=30)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        data=read("calendar","scheduled_events?"+urlencode({"user":user["uri"],"min_start_time":start,"status":"active","count":1}),token,timeout=2)
+        if not isinstance(data.get("collection"),list) or not isinstance(data.get("pagination"),dict):
+            raise ValueError("invalid calendar response")
+        return {"state":"VERIFIED","event_list_access":True,"active_events_present":bool(data["collection"])}
+    def guarded(item):
+        name,check=item
+        try:return name,check()
+        except Exception as exc:
+            code=getattr(exc,"code",None)
+            return name,{"state":"UNAVAILABLE","reason":type(exc).__name__,"http_status":code if type(code) is int and 400<=code<=599 else None}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        checks=dict(pool.map(guarded,[("HubSpot",crm_check),("Calendly",calendar_check)]))
+    return {"status":"PROBE","observed_at":now.isoformat(),"checks":checks,"scope":"Read-only identity and minimal query checks; no subscription, attribution or write validation."}
+
 def handler(event,context):
     import boto3
-    if not isinstance(event,dict) or set(event)!={"action","day"} or event["action"] not in ("vision_attribution","vision_preview"):
+    if not isinstance(event,dict) or set(event)!={"action","day"} or event["action"] not in ("vision_attribution","vision_preview","vision_connection_probe"):
         return {"status":"REJECTED"}
+    if event["action"]=="vision_connection_probe":
+        from botocore.config import Config
+        now=datetime.now(IST)
+        if event["day"]!=now.date().isoformat():return {"status":"REJECTED"}
+        return connection_probe(boto3.client("ssm",config=Config(connect_timeout=2,read_timeout=2,retries={"total_max_attempts":1})),now)
     db=boto3.resource("dynamodb");ssm=boto3.client("ssm")
     table=db.Table(os.environ["WORKFLOW_TABLE"]);legacy=db.Table(os.environ["LEGACY_TABLE"]);now=datetime.now(IST)
     collectors={"Calendly":lambda now,posts:calendar(ssm,now,posts),"HubSpot":lambda now,posts:crm(ssm,now,posts)}

@@ -304,17 +304,49 @@ def authorized(event):
             and user.lower().startswith("google_") and len(user)>7
             and isinstance(claims.get("sub"),str) and bool(claims["sub"]))
 
+def provider_probe(client,body,now):
+    routes={"commercial":("VISION_FUNCTION","vision_connection_probe",{"HubSpot","Calendly"}),
+            "content":("SPIDERMAN_FUNCTION","spiderman_connection_probe",{"Gemini"})}
+    if set(body)!={"action","group"} or not isinstance(body.get("group"),str) or body["group"] not in routes:
+        return api_reply(400,{"error":"Unknown provider check"})
+    env,action,expected=routes[body["group"]]
+    try:
+        result=client.invoke(FunctionName=os.environ[env],InvocationType="RequestResponse",Payload=json.dumps({"action":action,"day":now.date().isoformat()}).encode())
+        if result.get("FunctionError") or result.get("StatusCode")!=200:
+            raise ValueError("specialist check failed")
+        raw=result["Payload"].read(16001)
+        if len(raw)>16000:raise ValueError("oversized response")
+        data=json.loads(raw)
+        if data.get("status")!="PROBE" or set(data.get("checks",{}))!=expected:
+            raise ValueError("unexpected specialist response")
+        # Return only explicitly allowed fields. Never forward arbitrary provider text.
+        safe={}
+        for name,check in data["checks"].items():
+            safe[name]={"state":check.get("state") if check.get("state") in ("VERIFIED","VERIFIED_METADATA","UNAVAILABLE","IDENTITY_MISMATCH","MODEL_NOT_CONFIRMED") else "UNAVAILABLE"}
+            for k in ("deal_search_access","event_list_access","active_events_present","free_tier_guard"):
+                if type(check.get(k)) is bool:safe[name][k]=check[k]
+            for k in ("deal_count","http_status"):
+                if type(check.get(k)) is int and 0<=check[k]<=1000000:safe[name][k]=check[k]
+            if isinstance(check.get("reason"),str) and check["reason"] in ("ClientError","HTTPError","URLError","TimeoutError","ReadTimeoutError","ConnectTimeoutError","PermissionError","ValueError","KeyError","JSONDecodeError"):
+                safe[name]["reason"]=check["reason"]
+        return api_reply(200,{"status":"PROBE","observed_at":now.isoformat(),"checks":safe})
+    except Exception:
+        return api_reply(502,{"error":"Provider check unavailable; no automatic retry"})
+
 def handler(event,context):
     import boto3
     now=datetime.now(IST)
     if "requestContext" in event:
         if not authorized(event):
             return api_reply(403,{"error":"Unauthorized account"})
-        # HTTP entry point never dispatches or mutates assignments.
+        # HTTP entry point cannot dispatch operational assignments or mutate state. Only fixed read-only probes.
         if event["requestContext"].get("http",{}).get("method")!="POST":
             return api_reply(405,{"error":"Method not allowed"})
         try:
             body=json.loads(event.get("body") or "{}")
+            if isinstance(body,dict) and body.get("action")=="nick_fury_provider_probe":
+                from botocore.config import Config
+                return provider_probe(boto3.client("lambda",config=Config(connect_timeout=2,read_timeout=10,retries={"total_max_attempts":1})),body,now)
             if body!={"action":"nick_fury_status"}:
                 return api_reply(400,{"error":"Read-only status route"})
             day=now.date().isoformat()
