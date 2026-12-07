@@ -97,9 +97,10 @@ resource "aws_lambda_function" "manager" {
       IRON_MAN_FUNCTION        = aws_lambda_function.iron_man.function_name
       HAWKEYE_FUNCTION         = aws_lambda_function.hawkeye.function_name
       CAPTAIN_AMERICA_FUNCTION = aws_lambda_function.captain_america.function_name
+      VISION_FUNCTION          = aws_lambda_function.vision.function_name
     }
   }
-  depends_on = [aws_iam_role_policy.manager, aws_iam_role_policy.dispatch_research, aws_lambda_function_event_invoke_config.black_widow, aws_iam_role_policy.dispatch_strategy, aws_lambda_function_event_invoke_config.doctor_strange, aws_iam_role_policy.dispatch_content, aws_lambda_function_event_invoke_config.spiderman, aws_iam_role_policy.dispatch_quality, aws_lambda_function_event_invoke_config.iron_man, aws_iam_role_policy.dispatch_delivery, aws_lambda_function_event_invoke_config.hawkeye, aws_iam_role_policy.dispatch_engagement, aws_lambda_function_event_invoke_config.captain_america]
+  depends_on = [aws_iam_role_policy.manager, aws_iam_role_policy.dispatch_research, aws_lambda_function_event_invoke_config.black_widow, aws_iam_role_policy.dispatch_strategy, aws_lambda_function_event_invoke_config.doctor_strange, aws_iam_role_policy.dispatch_content, aws_lambda_function_event_invoke_config.spiderman, aws_iam_role_policy.dispatch_quality, aws_lambda_function_event_invoke_config.iron_man, aws_iam_role_policy.dispatch_delivery, aws_lambda_function_event_invoke_config.hawkeye, aws_iam_role_policy.dispatch_engagement, aws_lambda_function_event_invoke_config.captain_america, aws_iam_role_policy.dispatch_attribution, aws_lambda_function_event_invoke_config.vision]
 }
 resource "aws_lambda_function_event_invoke_config" "manager" {
   function_name                = aws_lambda_function.manager.function_name
