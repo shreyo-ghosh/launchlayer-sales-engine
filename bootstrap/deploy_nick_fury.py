@@ -83,7 +83,7 @@ def main():
         if prior.get("State")!="Active" or prior.get("Environment",{}).get("Variables",{}).get("GEMINI_FREE_TIER_CONFIRMED")!="true":
             raise SystemExit("STOP: Spider-Man must be active with its existing cost guard")
         env["TF_VAR_spiderman_gemini_confirmed"]="true"
-    if args.spiderman and not args.iron_man:
+    if args.spiderman and not (args.iron_man or args.hawkeye):
         worker=session.client("lambda").get_function_configuration(FunctionName="launchlayer-sales-dev-worker")
         confirmed=worker.get("Environment",{}).get("Variables",{}).get("GEMINI_FREE_TIER_CONFIRMED")=="true"
         if not confirmed:
@@ -135,7 +135,7 @@ def main():
                 raise SystemExit("STOP: unexpected Hawkeye change "+item["address"])
             if args.iron_man and not args.hawkeye and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.iron_man","aws_iam_role.iron_man","aws_iam_role_policy.iron_man","aws_lambda_function.iron_man","aws_lambda_function_event_invoke_config.iron_man","aws_iam_role_policy.dispatch_quality"}:
                 raise SystemExit("STOP: unexpected Iron Man change "+item["address"])
-            if args.spiderman and not args.iron_man and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.spiderman","aws_iam_role.spiderman","aws_iam_role_policy.spiderman","aws_lambda_function.spiderman","aws_lambda_function_event_invoke_config.spiderman","aws_iam_role_policy.dispatch_content"}:
+            if args.spiderman and not (args.iron_man or args.hawkeye) and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.spiderman","aws_iam_role.spiderman","aws_iam_role_policy.spiderman","aws_lambda_function.spiderman","aws_lambda_function_event_invoke_config.spiderman","aws_iam_role_policy.dispatch_content"}:
                 raise SystemExit("STOP: unexpected Spider-Man change "+item["address"])
             if args.doctor_strange and not (args.spiderman or args.iron_man or args.hawkeye) and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.doctor_strange","aws_iam_role.doctor_strange","aws_iam_role_policy.doctor_strange","aws_lambda_function.doctor_strange","aws_lambda_function_event_invoke_config.doctor_strange","aws_iam_role_policy.dispatch_strategy"}:
                 raise SystemExit("STOP: unexpected Doctor Strange change "+item["address"])
@@ -231,7 +231,7 @@ def main():
                 print("PASS: live campaign strategy accepted by Nick Fury; content status:",plan["tasks"][2]["status"])
             else:
                 print("HYBRID ACCEPTANCE PENDING:",plan["tasks"][1]["status"],"- existing rules-only results are preserved; next eligible daily assignment will use Nova")
-    if args.spiderman and not args.iron_man:
+    if args.spiderman and not (args.iron_man or args.hawkeye):
         table=session.resource("dynamodb").Table("launchlayer-friday-next")
         day=result["day"]
         key="nickfury#result#"+day+"#content"
