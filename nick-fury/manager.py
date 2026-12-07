@@ -98,6 +98,18 @@ def evidence_valid(task,result,done,now):
                 return False
         except (TypeError,ValueError):
             return False
+    if stage=="engagement":
+        report=result.get("report")
+        if not isinstance(report,dict) or digest(report)!=e["review_reference"] or report.get("observed_at")!=e["observed_at"] or report.get("replies_sent")!=0 or report.get("qualified_leads") is not None:
+            return False
+        coverage=report.get("coverage",{})
+        if not isinstance(coverage,dict) or not any(isinstance(x,dict) and (x.get("state")=="OBSERVED" or x.get("state")=="PARTIAL" and isinstance(x.get("scanned"),int) and x["scanned"]>0) for x in coverage.values()):
+            return False
+        candidates=report.get("candidates")
+        if not isinstance(candidates,list) or len(candidates)>20 or len({x["reference"] for x in candidates})!=len(candidates) or any(x.get("state")!="REVIEW_REQUIRED" for x in candidates):
+            return False
+        if report.get("buyer_candidates")!=sum(x.get("category")=="BUYER_CANDIDATE" for x in candidates):
+            return False
     if stage=="research":
         report=result.get("report")
         if not isinstance(report,dict) or digest(report)!=e.get("report_sha256") or not report.get("discussions"):
@@ -193,6 +205,8 @@ def advance(plan,now,reader):
                         task["quality_review"]=result["review"]
                     if stage=="quality" and isinstance(result.get("coverage"),dict):
                         task["quality_coverage"]=result["coverage"]
+                    if stage=="engagement" and isinstance(result.get("report"),dict):
+                        task["engagement_report"]=result["report"]
                 else:
                     task["status"]="EVIDENCE_REJECTED"
                     task["blocker"]="Missing, malformed or mismatched completion evidence"
@@ -282,6 +296,18 @@ def handler(event,context):
                 result[stage+"_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
             except Exception:
                 result[stage+"_dispatch"]="FAILED"
+    # Engagement must not wait behind an unrelated blocked editorial assignment.
+    if result.get("status")=="MANAGED" and os.environ.get("CAPTAIN_AMERICA_FUNCTION") and now.strftime("%H:%M")>="13:00":
+        try:
+            day=result["day"]
+            row=table.get_item(Key={"pk":key_for(day)},ConsistentRead=True).get("Item",{})
+            plan=json.loads(row.get("data","{}"))
+            engagement=next((t for t in plan.get("tasks",[]) if t["stage"]=="engagement"),{})
+            if engagement.get("status")=="ASSIGNED" and read_result(table,day,"engagement") is None:
+                response=boto3.client("lambda").invoke(FunctionName=os.environ["CAPTAIN_AMERICA_FUNCTION"],InvocationType="Event",Payload=json.dumps({"action":"captain_america_engagement","day":day}).encode())
+                result["engagement_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
+        except Exception:
+            result["engagement_dispatch"]="FAILED"
     # Independent read-only readiness check; the manager never invokes public submission.
     if result.get("status")=="MANAGED" and os.environ.get("HAWKEYE_FUNCTION") and now.strftime("%H:%M")>="10:00":
         try:
