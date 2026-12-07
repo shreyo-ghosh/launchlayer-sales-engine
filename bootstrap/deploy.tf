@@ -12,8 +12,8 @@ resource "aws_iam_role" "github_deploy" {
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect = "Allow"
-      Action = "sts:AssumeRoleWithWebIdentity"
+      Effect    = "Allow"
+      Action    = "sts:AssumeRoleWithWebIdentity"
       Principal = { Federated = aws_iam_openid_connect_provider.github.arn }
       Condition = {
         StringEquals = {
@@ -33,8 +33,8 @@ resource "aws_iam_role_policy" "github_deploy" {
     Version = "2012-10-17"
     Statement = [
       {
-        Effect = "Allow"
-        Action = ["lambda:GetFunctionConfiguration", "lambda:UpdateFunctionCode"]
+        Effect   = "Allow"
+        Action   = ["lambda:GetFunctionConfiguration", "lambda:UpdateFunctionCode"]
         Resource = [for name in ["launchlayer-sales-dev-worker", "launchlayer-sales-dev-orchestrator", "launchlayer-friday"] : "arn:aws:lambda:ap-south-1:${var.account_id}:function:${name}"]
       },
       {
