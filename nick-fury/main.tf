@@ -94,9 +94,10 @@ resource "aws_lambda_function" "manager" {
       BLACK_WIDOW_FUNCTION    = aws_lambda_function.black_widow.function_name
       DOCTOR_STRANGE_FUNCTION = aws_lambda_function.doctor_strange.function_name
       SPIDERMAN_FUNCTION      = aws_lambda_function.spiderman.function_name
+      IRON_MAN_FUNCTION       = aws_lambda_function.iron_man.function_name
     }
   }
-  depends_on = [aws_iam_role_policy.manager, aws_iam_role_policy.dispatch_research, aws_lambda_function_event_invoke_config.black_widow, aws_iam_role_policy.dispatch_strategy, aws_lambda_function_event_invoke_config.doctor_strange, aws_iam_role_policy.dispatch_content, aws_lambda_function_event_invoke_config.spiderman]
+  depends_on = [aws_iam_role_policy.manager, aws_iam_role_policy.dispatch_research, aws_lambda_function_event_invoke_config.black_widow, aws_iam_role_policy.dispatch_strategy, aws_lambda_function_event_invoke_config.doctor_strange, aws_iam_role_policy.dispatch_content, aws_lambda_function_event_invoke_config.spiderman, aws_iam_role_policy.dispatch_quality, aws_lambda_function_event_invoke_config.iron_man]
 }
 resource "aws_lambda_function_event_invoke_config" "manager" {
   function_name                = aws_lambda_function.manager.function_name
