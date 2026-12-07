@@ -10,6 +10,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import urllib.request
+import urllib.error
+from botocore.config import Config
 
 import boto3
 
@@ -25,7 +28,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true",
                         help="Apply the validated isolated plan without interactive confirmation")
+    parser.add_argument("--executive", action="store_true", help="Update only existing FRIDAY chat and policy; never deploy standalone Spider-Man")
     args = parser.parse_args()
+    if not args.executive:
+        raise SystemExit("STOP: use --executive for this revision; standalone content deployment is superseded")
     if not shutil.which("terraform"):
         raise SystemExit("STOP: install Terraform 1.13.x from the official distribution")
     session = boto3.Session(region_name=REGION)
@@ -62,7 +68,11 @@ def main():
     worker = session.client("lambda").get_function_configuration(FunctionName="launchlayer-sales-dev-worker")
     confirmed = worker.get("Environment", {}).get("Variables", {}).get("GEMINI_FREE_TIER_CONFIRMED") == "true"
     env["TF_VAR_spiderman_gemini_confirmed"] = "true" if confirmed else "false"
-    print("Spider-Man provider:", "Gemini (existing free-tier confirmation)" if confirmed else "Nova Micro (one bounded call/day)")
+    print("Executive integration only; standalone Spider-Man excluded.")
+    fn=session.client("lambda",config=Config(retries={"total_max_attempts":1},read_timeout=45))
+    for name in ("launchlayer-friday-next","launchlayer-nick-fury","launchlayer-black-widow","launchlayer-doctor-strange","launchlayer-spiderman","launchlayer-iron-man","launchlayer-hawkeye","launchlayer-captain-america","launchlayer-vision"):
+        if fn.get_function_configuration(FunctionName=name).get("State")!="Active":
+            raise SystemExit("STOP: required existing Lambda not active: "+name)
     def run(*cmd, accept=(0,)):
         # Terraform plan/state output can contain the OAuth client secret.
         # Never emit raw output, including errors. Report only the operation.
@@ -80,13 +90,16 @@ def main():
             "-backend-config=encrypt=true", "-backend-config=use_lockfile=true",
             "-backend-config=allowed_account_ids=[\""+ACCOUNT+"\"]")
         run("validate", "-no-color")
-        run("plan", "-input=false", "-no-color", "-out="+plan)
+        run("plan", "-input=false", "-no-color", "-target=aws_lambda_function.chat", "-out="+plan)
         doc = json.loads(run("show", "-json", plan))
         changes = [(r["address"], r["change"]["actions"])
                    for r in doc.get("resource_changes", []) if r.get("mode") == "managed"]
         if any("delete" in actions for _, actions in changes):
             raise SystemExit("STOP: unexpected deletion or replacement")
-        # The module is intentionally isolated and contains no legacy resources.
+        allowed={"aws_lambda_function.chat","aws_iam_role_policy.chat"}
+        if any(actions!=["no-op"] and (address not in allowed or actions!=["update"]) for address,actions in changes):
+            raise SystemExit("STOP: executive update must modify only existing chat Lambda and its policy")
+        # Cognito, signup Lambda, standalone content generation and schedules are not in scope.
         print("=== ISOLATED FRIDAY PREVIEW PLAN ===")
         for address, actions in changes:
             print(address, ",".join(actions))
@@ -98,7 +111,26 @@ def main():
         config = json.loads(run("output", "-json", "public_browser_config"))
         # Only explicitly approved public client configuration fields.
         print("PUBLIC_BROWSER_CONFIG="+json.dumps({k:config[k] for k in ("domain","client_id","endpoint","redirect")}))
-        print("NO LEGACY LAMBDA CHANGES; NO EMAILS SENT; NO SECRETS PRINTED")
+        current=fn.get_function_configuration(FunctionName="launchlayer-friday-next")
+        if current.get("State")!="Active" or current.get("LastUpdateStatus")!="Successful":
+            raise SystemExit("STOP: chat update not confirmed")
+        response=fn.invoke(FunctionName="launchlayer-friday-next",InvocationType="RequestResponse",Payload=b'{"action":"friday_executive_preview"}')
+        if response.get("FunctionError"):
+            raise SystemExit("STOP: executive ledger preview failed")
+        report=json.loads(response["Payload"].read())
+        if report.get("status") not in ("OBSERVED","NOT_RUN"):
+            raise SystemExit("STOP: executive ledger read not verified")
+        print("LIVE FRIDAY PREVIEW:",json.dumps({"day":report["day"],"status":report["status"],"workflow":report.get("workflow"),"vision_report_date":(report.get("vision") or {}).get("day"),"agent_states":{a["agent"]:a["status"] for a in report.get("agents",[])}}))
+        request=urllib.request.Request(config["endpoint"],data=b'{"action":"executive_status"}',headers={"Content-Type":"application/json"},method="POST")
+        try:
+            with urllib.request.urlopen(request,timeout=10):
+                raise SystemExit("STOP: unauthenticated request was not rejected")
+        except urllib.error.HTTPError as exc:
+            if exc.code!=401:
+                raise SystemExit("STOP: expected HTTP 401; got "+str(exc.code)) from None
+        print("PASS: unauthenticated executive status request rejected")
+        print("PASS: nine existing Lambda functions active; FRIDAY executive ledger read verified")
+        print("NO LEGACY LAMBDA CHANGES; NO EMAILS OR POSTS SENT; NO MODEL CALLS BY PREVIEW")
 
 
 if __name__ == "__main__":
