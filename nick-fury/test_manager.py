@@ -29,7 +29,14 @@ class ManagerTests(unittest.TestCase):
     def task(self,stage):
         return next(t for t in self.plan["tasks"] if t["stage"]==stage)
     def complete(self,stage,when,e):
-        self.results[stage]=output(self.task(stage),at(when),e)
+        result=output(self.task(stage),at(when),e)
+        if stage=="strategy":
+            research=self.task("research")["result"]
+            selected=research["report"]["discussions"][0]
+            brief=dict(e,research_sha256=research["evidence"]["report_sha256"],selected_signal=selected,source_urls=[selected["url"]],channels={ch:{} for ch in ("LinkedIn","Instagram","YouTube")})
+            result.update(brief=brief,evidence=dict(e,research_sha256=brief["research_sha256"],brief_sha256=m.digest(brief)))
+            result["evidence_sha256"]=m.digest(result["evidence"])
+        self.results[stage]=result
         self.step(when)
     def test_full_handoff(self):
         self.step("07:00");self.assertEqual(self.task("research")["status"],"WAITING")
