@@ -19,7 +19,7 @@ MODULE=Path(__file__).resolve().parent.parent/"nick-fury"
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("--apply",action="store_true")
+    parser.add_argument("--apply",action="store_true",help="Apply the validated saved plan without interactive confirmation")
     parser.add_argument("--black-widow",action="store_true",help="Deploy the Black Widow research handoff")
     args=parser.parse_args()
     if (MODULE/"black_widow.tf").exists() and not args.black_widow:
@@ -85,9 +85,7 @@ def main():
         if not args.apply:
             print("PLAN ONLY")
             return
-        approval="DEPLOY BLACK WIDOW" if args.black_widow else "DEPLOY NICK FURY"
-        if input("Type "+approval+": ").strip()!=approval:
-            raise SystemExit("Cancelled")
+        # Explicit --apply authorizes the validated saved plan; no interactive prompt.
         run("apply","-input=false","-no-color",path)
     print("DEPLOYED: Black Widow and Nick Fury research dispatch; legacy agents unchanged" if args.black_widow else "DEPLOYED: Nick Fury only; existing FRIDAY and agents unchanged")
     fn=session.client("lambda")
