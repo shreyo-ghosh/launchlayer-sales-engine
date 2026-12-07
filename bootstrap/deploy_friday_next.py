@@ -22,6 +22,32 @@ BUCKET = f"launchlayer-sales-dev-{ACCOUNT}-{REGION}"
 DOMAIN = f"launchlayer-friday-{ACCOUNT}"
 PARAMETER = "/launchlayer/friday/sso-oauth"
 MODULE = Path(__file__).resolve().parent.parent / "friday-next"
+STATE_KEY = "terraform/friday-next/terraform.tfstate"
+
+
+def diagnostic_category(stdout,stderr):
+    # Classify locally; never echo Terraform output, which can include secrets.
+    value=(stdout+"\n"+stderr).lower()
+    checks=(
+        (("no space left on device","disk quota exceeded"),"DISK_SPACE"),
+        (("invalid backend configuration argument","invalid backend configuration","invalid value for input variable","invalid expression"),"BACKEND_CONFIGURATION"),
+        (("unsupported terraform core version","unsupported terraform version"),"TERRAFORM_VERSION"),
+        (("accessdenied","access denied","statuscode: 403","status code: 403","forbidden"),"AWS_ACCESS_DENIED"),
+        (("expiredtoken","expired token","invalidclienttokenid","no valid credential sources","unable to locate credentials"),"AWS_CREDENTIALS"),
+        (("error acquiring the state lock","conditionalcheckfailedexception","preconditionfailed"),"STATE_LOCK"),
+        (("failed to query available provider packages","failed to install provider","could not retrieve the list of available versions","failed to download provider","registry.terraform.io","releases.hashicorp.com"),"PROVIDER_INSTALL_OR_NETWORK"),
+        (("backend initialization required","backend configuration changed"),"BACKEND_RECONFIGURATION"),
+        (("timeout","deadline exceeded","connection reset","temporary failure in name resolution"),"NETWORK_TIMEOUT"),
+    )
+    for needles,label in checks:
+        if any(n in value for n in needles):return label
+    return "UNCLASSIFIED"
+
+
+def backend_config():
+    # Use typed HCL for list-valued settings instead of CLI string coercion.
+    return "\n".join((f"bucket = {json.dumps(BUCKET)}",f"key = {json.dumps(STATE_KEY)}",f"region = {json.dumps(REGION)}",
+        "encrypt = true","use_lockfile = true",f"allowed_account_ids = [{json.dumps(ACCOUNT)}]"))+"\n"
 
 
 def main():
@@ -45,6 +71,13 @@ def main():
     if not all(s3.get_public_access_block(Bucket=BUCKET, **owner)["PublicAccessBlockConfiguration"].get(k)
                for k in ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")):
         raise SystemExit("STOP: state bucket must block public access")
+    # Do not initialize an empty state or accidentally recreate the existing installation.
+    try:
+        obj=s3.head_object(Bucket=BUCKET,Key=STATE_KEY,ExpectedBucketOwner=ACCOUNT)
+        if obj.get("ContentLength",0)<=0:
+            raise SystemExit("STOP: existing FRIDAY remote state is empty")
+    except Exception:
+        raise SystemExit("STOP: existing FRIDAY remote state could not be verified (no state changes)") from None
     parameter = session.client("ssm").get_parameter(Name=PARAMETER, WithDecryption=True)["Parameter"]
     if parameter["Type"] != "SecureString":
         raise SystemExit("STOP: SSO credential must be a SecureString")
@@ -79,16 +112,18 @@ def main():
         p = subprocess.run(["terraform", *cmd], cwd=MODULE, env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if p.returncode not in accept:
-            raise SystemExit("STOP: Terraform " + cmd[0] + " failed; inspect privately, never share raw logs")
+            category=diagnostic_category(p.stdout,p.stderr)
+            free=shutil.disk_usage(MODULE).free//(1024*1024)
+            print(f"SAFE DIAGNOSTIC: operation={cmd[0]} category={category} exit={p.returncode} free_disk_mib={free}",flush=True)
+            raise SystemExit("STOP: Terraform "+cmd[0]+" failed; share only the SAFE DIAGNOSTIC line")
         return p.stdout
     with tempfile.TemporaryDirectory(prefix="friday-private-") as directory:
         plan = str(Path(directory) / "preview.tfplan")
-        run("init", "-input=false", "-reconfigure",
-            "-backend-config=bucket="+BUCKET,
-            "-backend-config=key=terraform/friday-next/terraform.tfstate",
-            "-backend-config=region="+REGION,
-            "-backend-config=encrypt=true", "-backend-config=use_lockfile=true",
-            "-backend-config=allowed_account_ids=[\""+ACCOUNT+"\"]")
+        backend=Path(directory)/"friday.s3.tfbackend"
+        backend.write_text(backend_config())
+        backend.chmod(0o600)
+        print("Existing FRIDAY state verified; initializing unchanged S3 backend.",flush=True)
+        run("init", "-input=false", "-reconfigure", "-no-color", "-backend-config="+str(backend))
         run("validate", "-no-color")
         run("plan", "-input=false", "-no-color", "-target=aws_lambda_function.chat", "-out="+plan)
         doc = json.loads(run("show", "-json", plan))
