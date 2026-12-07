@@ -1,0 +1,255 @@
+"""Vision: bounded read-only commercial attribution; never invent missing metrics."""
+import hashlib
+import json
+import os
+import re
+import urllib.request
+from urllib.parse import urlencode
+from datetime import datetime,timedelta,timezone
+from decimal import Decimal,InvalidOperation
+from concurrent.futures import ThreadPoolExecutor
+from botocore.exceptions import ClientError
+
+IST=timezone(timedelta(hours=5,minutes=30))
+TTL=45*86400
+CHANNELS=("LinkedIn","Instagram","YouTube")
+WINDOWS=(24,72,168)
+CRM_ID_HASH="fd2dfa0313a6823926322bf3da8ec00bfbaad7972ca47e14de9235b7064f0bc9"
+CAL="https://calendly.com/launchlayer-techh"
+BASES={"crm":"https://api.hubapi.com/","calendar":"https://api.calendly.com/"}
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+
+def date(value):
+    if not isinstance(value,str):
+        raise ValueError("timestamp missing")
+    at=datetime.fromisoformat(value.replace("Z","+00:00"))
+    if at.utcoffset() is None:
+        raise ValueError("timestamp lacks offset")
+    return at
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
+def request(service,path,token,body=None):
+    if service=="crm":
+        if path not in ("account-info/v3/details","crm/v3/objects/deals/search") or (body is not None)!=(path.endswith("/search")):
+            raise ValueError("read-only CRM request required")
+    elif service=="calendar":
+        if body is not None or not (path=="users/me" or path.startswith("scheduled_events?") or re.fullmatch(r"scheduled_events/[A-Za-z0-9-]+/invitees\?status=active&count=100",path)):
+            raise ValueError("read-only calendar request required")
+    else:
+        raise ValueError("unknown source")
+    req=urllib.request.Request(BASES[service]+path,headers={"Authorization":"Bearer "+token,"Accept":"application/json","Content-Type":"application/json"},
+                               data=json.dumps(body).encode() if body is not None else None)
+    with urllib.request.build_opener(NoRedirect()).open(req,timeout=5) as response:
+        raw=response.read(1_000_001)
+    if len(raw)>1_000_000:
+        raise ValueError("response too large")
+    return json.loads(raw)
+
+def credential(ssm,name):
+    p=ssm.get_parameter(Name=name,WithDecryption=True)["Parameter"]
+    if p["Type"]!="SecureString" or not p["Value"].strip():
+        raise ValueError("credential unavailable")
+    return p["Value"].strip()
+
+def campaigns(legacy,now):
+    """Prior ledger is a historical observation, not proof of current provider delivery."""
+    row=legacy.get_item(Key={"pk":"friday#manager"},ConsistentRead=True).get("Item",{})
+    raw=json.loads(row["data"])
+    posts=raw["posts"]
+    if not isinstance(posts,list) or len(posts)>1000:
+        raise ValueError("unavailable bounded publication ledger")
+    groups={}
+    for p in posts:
+        tag=p.get("campaign")
+        if isinstance(tag,str) and re.fullmatch(r"[a-z0-9-]{1,80}",tag):
+            groups.setdefault(tag,[]).append(p)
+    tracked=[]
+    for tag,items in groups.items():
+        if len(items)!=1:
+            continue
+        p=items[0]
+        try:
+            at=date(p["at"])
+            if p["state"]!="published" or p["channel"] not in CHANNELS or not p.get("posted_id") or not timedelta(0)<=now-at<=timedelta(days=30):
+                continue
+            tracked.append({"campaign":tag,"channel":p["channel"],"published_at":at.isoformat(),
+                            "provider_post_id":str(p["posted_id"])[:100],"provenance":"legacy ledger reported published"})
+        except (KeyError,TypeError,ValueError):
+            continue
+    if len(tracked)>50:
+        raise ValueError("too many campaign observations for bounded report")
+    return sorted(tracked,key=lambda x:x["published_at"],reverse=True)
+
+def calendar(ssm,now,tracked,read=request):
+    token=credential(ssm,"/launchlayer/calendly/read-token")
+    def get(path):return read("calendar",path,token)
+    user=get("users/me")["resource"]
+    if user["scheduling_url"].rstrip("/")!=CAL or not re.fullmatch(r"https://api.calendly.com/users/[A-Za-z0-9-]+",user["uri"]):
+        raise ValueError("unexpected calendar")
+    start=(now-timedelta(days=30)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    events=get("scheduled_events?"+urlencode({"user":user["uri"],"min_start_time":start,"status":"active","count":100}))
+    rows=events["collection"]
+    if events["pagination"].get("next_page") or len(rows)>4:
+        raise ValueError("calendar window exceeds bound")
+    known={p["campaign"]:p for p in tracked};matches=[];seen=set()
+    for event in rows:
+        uri=event["uri"]
+        if not re.fullmatch(r"https://api.calendly.com/scheduled_events/[A-Za-z0-9-]+",uri):
+            raise ValueError("invalid event")
+        guests=get("scheduled_events/"+uri.split("/")[-1]+"/invitees?status=active&count=100")
+        if guests["pagination"].get("next_page"):
+            raise ValueError("incomplete invitee window")
+        for guest in guests["collection"]:
+            tags=guest.get("tracking") or {};tag=tags.get("utm_content")
+            if not isinstance(tag,str) or tag not in known:
+                continue
+            post=known[tag]
+            if tags.get("utm_source")!=post["channel"].lower() or tags.get("utm_campaign")!="delivery_review" or tags.get("utm_medium")!="organic_social":
+                continue
+            at=date(guest["created_at"])
+            if not date(post["published_at"])<=at<=now:
+                continue
+            ref=guest["uri"]
+            if not isinstance(ref,str) or not ref or ref in seen:
+                continue
+            seen.add(ref);matches.append({"campaign":tag,"at":at.isoformat()})
+    return {"state":"OBSERVED","active_events":len(rows),"matched_bookings":len(matches),"matches":matches,
+            "scope":"Active events starting since 30 days ago, including future events; active invitees only"}
+
+def crm(ssm,now,tracked,read=request):
+    token=credential(ssm,"/launchlayer/hubspot/deals-read")
+    info=read("crm","account-info/v3/details",token)
+    if hashlib.sha256(str(info["portalId"]).encode()).hexdigest()!=CRM_ID_HASH:
+        raise ValueError("unexpected CRM account")
+    start=now-timedelta(days=30)
+    query={"filterGroups":[{"filters":[{"propertyName":"hs_is_closed_won","operator":"EQ","value":"true"},
+        {"propertyName":"closedate","operator":"GTE","value":str(int(start.timestamp()*1000))},
+        {"propertyName":"closedate","operator":"LTE","value":str(int(now.timestamp()*1000))}]}],
+        "properties":["description","amount","deal_currency_code","closedate"],"limit":100}
+    result=read("crm","crm/v3/objects/deals/search",token,query)
+    rows=result["results"]
+    if result["total"]!=len(rows) or result.get("paging",{}).get("next"):
+        raise ValueError("incomplete CRM window")
+    known={p["campaign"]:p for p in tracked};matches=[];seen=set();totals={};missing=0
+    for row in rows:
+        ref=row["id"]
+        if ref in seen:
+            raise ValueError("duplicate deal")
+        seen.add(ref);p=row["properties"]
+        tags=set(re.findall(r"\[FRIDAY:([a-z0-9-]{1,80})\]",p.get("description") or ""))
+        if len(tags)!=1:
+            continue
+        tag=next(iter(tags))
+        if tag not in known:
+            continue
+        at=date(p["closedate"])
+        if not date(known[tag]["published_at"])<=at<=now:
+            continue
+        matches.append({"campaign":tag,"at":at.isoformat()})
+        try:
+            cur=p.get("deal_currency_code") or "";amount=Decimal(p["amount"])
+            if not re.fullmatch(r"[A-Z]{3}",cur) or not amount.is_finite() or not 0<=amount<=Decimal("100000000000000"):
+                raise ValueError("invalid amount")
+            totals[cur]=totals.get(cur,Decimal(0))+amount
+        except (InvalidOperation,KeyError,TypeError,ValueError):
+            missing+=1
+    return {"state":"OBSERVED","closed_won_deals":len(rows),"matched_wins":len(matches),"matches":matches,
+            "attributed_deal_value":{k:format(v,"f") for k,v in sorted(totals.items())},
+            "matched_deals_missing_value":missing,"scope":"Closed-won CRM deals with close date in last 30 days; exact single campaign tag; not cash receipts"}
+
+def report_for(plan,tracked,ledger_state,now,collectors):
+    def one(item):
+        name,fn=item
+        try:return name,fn(now,tracked)
+        except Exception as exc:return name,{"state":"UNAVAILABLE","reason":type(exc).__name__}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        sources=dict(pool.map(one,collectors.items()))
+    cal=sources.get("Calendly",{});crm_result=sources.get("HubSpot",{})
+    # Exact tagged, matured observations only. A missing source is null.
+    metrics=[]
+    for p in tracked:
+        at=date(p["published_at"])
+        for h in WINDOWS:
+            end=at+timedelta(hours=h)
+            if now<end:
+                continue
+            def count(source):
+                if source.get("state")!="OBSERVED":return None
+                return sum(x["campaign"]==p["campaign"] and at<=date(x["at"])<end for x in source["matches"])
+            bookings=count(cal);wins=count(crm_result)
+            if bookings is None and wins is None:
+                continue
+            metrics.append({"reference":p["campaign"],"channel":p["channel"],"window_hours":h,
+                            "qualified":None,"bookings":bookings,"proposals":None,"wins":wins})
+    # Most recent campaigns first; bounded history contract for Doctor Strange.
+    metrics=metrics[:6]
+    coverage={name:{k:v for k,v in data.items() if k!="matches"} for name,data in sources.items()}
+    if ledger_state!="OBSERVED":
+        for name in ("Calendly","HubSpot"):
+            for field in ("matched_bookings","matched_wins","attributed_deal_value","matched_deals_missing_value"):
+                if field in coverage.get(name,{}):coverage[name][field]=None
+    tasks={t["stage"]:t for t in plan.get("tasks",[])}
+    cap=tasks.get("engagement",{});engagement=None
+    if cap.get("status")=="COMPLETE":
+        r=cap.get("result",{});rep=r.get("report",{});e=r.get("evidence",{})
+        if r.get("producer")=="Captain America" and digest(e)==r.get("evidence_sha256") and digest(rep)==e.get("review_reference"):
+            engagement={"observed_at":rep.get("observed_at"),"buyer_candidates":rep.get("buyer_candidates"),
+                        "qualified_leads":None,"review_queue":len(rep.get("candidates",[])),
+                        "coverage":rep.get("coverage",{})}
+    return {"observed_at":now.isoformat(),"ledger_state":ledger_state,"campaigns":tracked,
+            "coverage":coverage,"engagement":engagement,"metrics":metrics,
+            "workflow":{"complete":sum(t["status"]=="COMPLETE" for t in tasks.values()),"total":len(tasks)},
+            "limitations":["Campaign delivery is inherited historical ledger evidence, not newly verified provider delivery.",
+                "Active bookings exclude cancellations; booking windows are current snapshots, not immutable historical counts.",
+                "Closed-won value is not cash received; currencies are not combined.",
+                "Only exact tagged campaigns are attributed; untagged or ambiguous conversions are unknown.",
+                "Views, likes, proposals, qualified leads and AWS spend are not measured here. No causal or cross-format performance inference."]}
+
+def run(table,legacy,day,now,collectors,clock=lambda:datetime.now(IST)):
+    if day!=now.astimezone(IST).date().isoformat():
+        return {"status":"REJECTED"}
+    plan=json.loads(table.get_item(Key={"pk":"nickfury#plan#"+day},ConsistentRead=True).get("Item",{}).get("data","{}"))
+    task=next((t for t in plan.get("tasks",[]) if t["stage"]=="attribution"),{})
+    if task.get("owner")!="Vision" or task.get("status")!="ASSIGNED" or task.get("assignment_id")!=day+":attribution":
+        return {"status":"NO_ASSIGNMENT"}
+    key="nickfury#result#"+day+"#attribution"
+    base={"assignment_id":task["assignment_id"],"stage":"attribution","producer":"Vision"}
+    expiry=int(now.timestamp())+TTL
+    try:
+        table.put_item(Item={"pk":key,"status":"RUNNING","data":json.dumps(dict(base,status="RUNNING")),"expires":expiry},ConditionExpression="attribute_not_exists(pk)")
+    except ClientError as exc:
+        if exc.response["Error"]["Code"]=="ConditionalCheckFailedException":return {"status":"ALREADY_CLAIMED"}
+        raise
+    result=dict(base,status="BLOCKED")
+    try:
+        try:tracked=campaigns(legacy,now);state="OBSERVED"
+        except Exception:tracked=[];state="UNAVAILABLE"
+        report=report_for(plan,tracked,state,now,collectors)
+        result["report"]=report
+        if any(x.get("state")=="OBSERVED" for x in report["coverage"].values()):
+            e={"observed_at":report["observed_at"],"report_reference":digest(report),"metrics":report["metrics"]}
+            result.update(status="COMPLETE",evidence=e,evidence_sha256=digest(e))
+        else:result["reason"]="No live commercial source verified"
+    except Exception as exc:result["reason"]="Report blocked: "+type(exc).__name__
+    result["completed_at"]=clock().isoformat()
+    table.put_item(Item={"pk":key,"status":result["status"],"data":json.dumps(result,ensure_ascii=False),"expires":expiry},
+        ConditionExpression="#s = :s",ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues={":s":"RUNNING"})
+    report=result.get("report",{})
+    return {"status":result["status"],"day":day,"coverage":report.get("coverage",{}),"campaigns":len(report.get("campaigns",[])),
+            "matured_observations":len(report.get("metrics",[])),"ledger_state":report.get("ledger_state"),"reason":result.get("reason")}
+
+def handler(event,context):
+    import boto3
+    if not isinstance(event,dict) or set(event)!={"action","day"} or event["action"]!="vision_attribution":
+        return {"status":"REJECTED"}
+    db=boto3.resource("dynamodb");ssm=boto3.client("ssm")
+    result=run(db.Table(os.environ["WORKFLOW_TABLE"]),db.Table(os.environ["LEGACY_TABLE"]),event["day"],datetime.now(IST),
+               {"Calendly":lambda now,posts:calendar(ssm,now,posts),"HubSpot":lambda now,posts:crm(ssm,now,posts)})
+    # Never log provider payloads, identities, amounts or credentials.
+    print(json.dumps({"status":result["status"],"day":result.get("day"),"matured_observations":result.get("matured_observations")}))
+    return result
