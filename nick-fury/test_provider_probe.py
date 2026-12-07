@@ -2,7 +2,7 @@ import io
 import json
 import unittest
 from datetime import datetime
-from unittest.mock import Mock,patch
+from unittest.mock import Mock,MagicMock,patch
 import vision as v
 import spiderman as s
 import manager as m
@@ -25,7 +25,7 @@ class ProbeTests(unittest.TestCase):
     def test_gemini_metadata_no_generation(self):
         ssm=Mock()
         ssm.get_parameter.return_value={"Parameter":{"Type":"SecureString","Value":"mock"}}
-        opener=Mock()
+        opener=MagicMock()
         opener.open.return_value.__enter__.return_value.read.return_value=json.dumps({"name":"models/"+s.MODEL,"supportedGenerationMethods":["generateContent"]}).encode()
         r=s.connection_probe(ssm,False,NOW,opener)
         self.assertEqual(r["checks"]["Gemini"]["state"],"VERIFIED_METADATA")
