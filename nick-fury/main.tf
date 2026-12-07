@@ -87,13 +87,14 @@ resource "aws_lambda_function" "manager" {
   source_code_hash = data.archive_file.manager.output_base64sha256
   environment {
     variables = {
-      WORKFLOW_TABLE = local.table
-      LEGACY_TABLE   = local.legacy
-      CLIENT_ID      = var.client_id
-      ISSUER         = var.issuer
+      WORKFLOW_TABLE       = local.table
+      LEGACY_TABLE         = local.legacy
+      CLIENT_ID            = var.client_id
+      ISSUER               = var.issuer
+      BLACK_WIDOW_FUNCTION = aws_lambda_function.black_widow.function_name
     }
   }
-  depends_on = [aws_iam_role_policy.manager]
+  depends_on = [aws_iam_role_policy.manager, aws_iam_role_policy.dispatch_research, aws_lambda_function_event_invoke_config.black_widow]
 }
 resource "aws_lambda_function_event_invoke_config" "manager" {
   function_name                = aws_lambda_function.manager.function_name
