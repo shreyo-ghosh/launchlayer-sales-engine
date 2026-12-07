@@ -247,7 +247,8 @@ def buyer_summary(table,day):
     candidates=report.get("candidates")
     if not isinstance(candidates,list) or len(candidates)>20:return None
     tenders=report.get("procurement_candidates")
-    return {"observed_at":report.get("observed_at"),"public_requests":len(candidates),
+    hn_observed=any(x=="OK" for x in report.get("coverage",{}).values())
+    return {"observed_at":report.get("observed_at"),"public_requests":len(candidates) if hn_observed else None,
             "public_tenders":len(tenders) if isinstance(tenders,list) and report.get("procurement_coverage") in ("OBSERVED","PARTIAL") else None,
             "source_coverage":report.get("procurement_coverage","NOT_CONNECTED"),"qualified_leads":None}
 

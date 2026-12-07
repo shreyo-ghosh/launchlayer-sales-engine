@@ -203,7 +203,7 @@ def report_for(plan,tracked,ledger_state,now,collectors):
                         "coverage":rep.get("coverage",{})}
     buyer=plan.get("buyer_summary")
     buyer_summary=None
-    if isinstance(buyer,dict) and buyer.get("qualified_leads") is None and type(buyer.get("public_requests")) is int and 0<=buyer["public_requests"]<=20:
+    if isinstance(buyer,dict) and buyer.get("qualified_leads") is None and (buyer.get("public_requests") is None or type(buyer.get("public_requests")) is int and 0<=buyer["public_requests"]<=20):
         tenders=buyer.get("public_tenders")
         if tenders is None or type(tenders) is int and 0<=tenders<=10:
             buyer_summary={"observed_at":buyer.get("observed_at"),"public_requests":buyer["public_requests"],"public_tenders":tenders,"source_coverage":buyer.get("source_coverage"),"qualified_leads":None,"conversion_attribution":"NOT_ESTABLISHED"}

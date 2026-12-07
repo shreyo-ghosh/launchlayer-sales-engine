@@ -363,8 +363,11 @@ def sales_action(table,key,body,now):
         item["decided_at"]=now.isoformat()
         item["decided_by"]=MAILBOX
     else:return reply(400,{"error":"Unknown review action"})
+    encoded=json.dumps(items,ensure_ascii=False)
+    if len(encoded.encode("utf-8"))>200_000:
+        return reply(409,{"error":"Review ledger byte limit reached; no record changed"})
     try:
-        table.put_item(Item={"pk":key+"#sales-review-v1","rev":rev+1,"data":json.dumps(items,ensure_ascii=False),"expires":int(now.timestamp())+SALES_TTL},
+        table.put_item(Item={"pk":key+"#sales-review-v1","rev":rev+1,"data":encoded,"expires":int(now.timestamp())+SALES_TTL},
                        ConditionExpression="attribute_not_exists(pk) OR rev=:rev",ExpressionAttributeValues={":rev":rev})
     except ClientError as exc:
         if exc.response["Error"]["Code"]=="ConditionalCheckFailedException":return reply(409,{"error":"Review queue changed; reload"})

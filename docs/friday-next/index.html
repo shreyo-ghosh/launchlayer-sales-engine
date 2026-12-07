@@ -373,7 +373,7 @@ async function refreshNickFury(){
   if(buyers?.report){
    const section=node('details','');section.open=true;const report=buyers.report,coverage=Object.values(report.coverage||{});
    section.append(node('summary','Black Widow · independent buyer discovery'),node('p',buyers.status+' · '+report.observed_at+' · '+coverage.filter(v=>v==='OK').length+'/'+coverage.length+' searches available','muted'));
-   section.append(node('p',report.candidates.length+' potential requests · qualified leads unknown · no outbound action','muted'));
+   section.append(node('p',(coverage.some(v=>v==='OK')?report.candidates.length:'unknown')+' public request signals · qualified leads unknown · no outbound action','muted'));
    for(const c of report.candidates){
     section.append(node('h3',c.topic+' · '+c.reference),node('p',c.request_excerpt),node('p',c.posted+' · '+c.qualification,'muted'));
     if(/^https:\/\/news\.ycombinator\.com\/item\?id=\d+$/.test(c.url)){const a=node('a','Review public request');a.href=c.url;a.target='_blank';a.rel='noopener noreferrer';section.append(a);const prepare=node('button','Prepare private response');prepare.type='button';prepare.onclick=()=>prepareReview(c);section.append(prepare)}
@@ -406,7 +406,7 @@ async function refreshNickFury(){
    else details.append(node('p','No attributed amounts available; not a cash-receipts statement.','muted'));
    if(crm.matched_deals_missing_value!=null)details.append(node('p','Matched deals without valid amount/currency: '+crm.matched_deals_missing_value,'muted'));
    details.append(node('h3','Campaign observations'),node('p',visionReport.campaigns.length+' eligible legacy campaigns · Hawkeye: '+(visionReport.hawkeye_delivery?.state||'unknown')+' · '+(visionReport.hawkeye_delivery?.attribution||'unknown'),'muted'));
-   if(visionReport.buyer_discovery){const b=visionReport.buyer_discovery;details.append(node('p','Public requests '+b.public_requests+' · tender notices '+(b.public_tenders??'unknown')+' · not qualified leads or attributed conversions','muted'))}
+   if(visionReport.buyer_discovery){const b=visionReport.buyer_discovery;details.append(node('p','Public requests '+(b.public_requests??'unknown')+' · tender notices '+(b.public_tenders??'unknown')+' · not qualified leads or attributed conversions','muted'))}
    for(const metric of visionReport.metrics){details.append(node('p',metric.channel+' · '+metric.reference+' · '+metric.window_hours+'h · bookings '+(metric.bookings??'unknown')+' · wins '+(metric.wins??'unknown')))}
    if(visionReport.engagement)details.append(node('p','Captain America: '+visionReport.engagement.buyer_candidates+' possible buyer inquiries; qualified leads unknown.','muted'));
    for(const limitation of visionReport.limitations)details.append(node('p',limitation,'muted'));
