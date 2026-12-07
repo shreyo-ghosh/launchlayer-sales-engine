@@ -15,8 +15,8 @@ STAGES = (
     ("quality", "Iron Man", "09:30", "10:00", ("content",)),
     ("approval", "Business owner", "10:00", "12:00", ("quality",)),
     ("publication", "Hawkeye", "10:00", "13:00", ("approval",)),
-    ("engagement", "Captain America", "13:00", "17:00", ("publication",)),
-    ("attribution", "Vision", "17:00", "20:00", ("engagement",)),
+    ("engagement", "Captain America", "13:00", "17:00", ()),
+    ("attribution", "Vision", "17:00", "20:00", ()),
 )
 EVIDENCE = {
     "research": ("source_urls", "observed_at", "topic"),
