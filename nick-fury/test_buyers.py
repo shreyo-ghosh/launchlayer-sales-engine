@@ -61,8 +61,6 @@ class BuyersTests(unittest.TestCase):
             "Our team requires a Terraform implementation partner.",
             "I'm seeking a DevOps freelancer for a paid migration project."
         ],1):
-            # "requires" is not yet supported; use the explicit supported form.
-            body=body.replace("Our team requires","Our team need")
             with self.subTest(body=body):
                 result=b.intent_candidate(hit(i,body),NOW,"comment")
                 self.assertIsNotNone(result)
