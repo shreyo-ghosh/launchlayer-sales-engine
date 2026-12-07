@@ -42,6 +42,11 @@ class ManagerTests(unittest.TestCase):
             result["drafts"]=drafts
             result["evidence"].update(model="gemini-3.1-flash-lite",draft_fingerprint=m.digest(drafts),strategy_sha256=strategy["evidence"]["brief_sha256"],research_sha256=strategy["evidence"]["research_sha256"])
             result["evidence_sha256"]=m.digest(result["evidence"])
+        if stage=="quality":
+            review={"model":"apac.amazon.nova-micro-v1:0","outcome":e["review_outcome"],"source_urls":e["source_urls"],"channels":[{"channel":ch,"outcome":"PASS","issues":[],"checks":[{"draft_quote":"Practical draft","source_quote":"Example supporting documentation","source_url":e["source_urls"][0]}]} for ch in ("LinkedIn","Instagram","YouTube")]}
+            result["review"]=review
+            result["evidence"]["review_sha256"]=m.digest(review)
+            result["evidence_sha256"]=m.digest(result["evidence"])
         self.results[stage]=result
         self.step(when)
     def test_full_handoff(self):
