@@ -1,0 +1,177 @@
+"""Nick Fury: deterministic editorial workflow manager. No model or external writes."""
+import hashlib
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from botocore.exceptions import ClientError
+
+IST = timezone(timedelta(hours=5, minutes=30))
+TTL = 45 * 86400
+# Stage, owner, earliest start, deadline, prerequisite stages.
+STAGES = (
+    ("research", "Black Widow", "07:15", "08:00", ()),
+    ("strategy", "Doctor Strange", "08:00", "08:30", ("research",)),
+    ("content", "Spider-Man", "08:30", "09:30", ("strategy",)),
+    ("quality", "Iron Man", "09:30", "10:00", ("content",)),
+    ("approval", "Business owner", "10:00", "12:00", ("quality",)),
+    ("publication", "Hawkeye", "10:00", "13:00", ("approval",)),
+    ("engagement", "Captain America", "13:00", "17:00", ("publication",)),
+    ("attribution", "Vision", "17:00", "20:00", ("engagement",)),
+)
+EVIDENCE = {
+    "research": ("source_urls", "observed_at", "topic"),
+    "strategy": ("audience", "offer", "campaign_objective"),
+    "content": ("draft_fingerprint", "channels", "provider"),
+    "quality": ("draft_fingerprint", "review_outcome", "source_urls"),
+    "approval": ("draft_fingerprint", "decision"),
+    "publication": ("draft_fingerprint", "provider_post_ids"),
+    "engagement": ("observed_at", "review_reference"),
+    "attribution": ("observed_at", "report_reference"),
+}
+HEX = set("0123456789abcdef")
+
+def valid_hash(value):
+    return isinstance(value,str) and len(value)==64 and set(value)<=HEX
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+
+def stamp(now):
+    return now.astimezone(IST).isoformat()
+
+def key_for(day):
+    return "nickfury#plan#"+day
+
+def load_snapshot(table):
+    # Historical observation only; don't assume absent metrics are zero.
+    try:
+        row=table.get_item(Key={"pk":"friday#manager"},ConsistentRead=True).get("Item",{})
+        data=json.loads(row["data"])
+        return {"status":"OBSERVED_LEDGER", **{k: data[k][:500] if isinstance(data.get(k),str) else None
+            for k in ("sales","budget","calendar","status") if k!="status"}}
+    except Exception:
+        return {"status":"UNAVAILABLE","sales":None,"budget":None,"calendar":None}
+
+def make_plan(now,snapshot):
+    day=now.astimezone(IST).date().isoformat()
+    return {"day":day,"created":stamp(now),"objective":"Generate evidence-backed demand for LaunchLayer Cloud, DevOps, SRE and FinOps services",
+            "baseline":snapshot,"tasks":[{"stage":s,"owner":owner,"start":start,"deadline":deadline,
+                "depends_on":list(deps),"assignment_id":f"{day}:{s}","status":"WAITING","overdue":False}
+                for s,owner,start,deadline,deps in STAGES],
+            "updated":stamp(now),"escalations":[]}
+
+def read_result(table,day,stage):
+    row=table.get_item(Key={"pk":f"nickfury#result#{day}#{stage}"},ConsistentRead=True).get("Item",{})
+    if not row.get("data"):
+        return None
+    try:
+        return json.loads(row["data"])
+    except (ValueError,TypeError):
+        return {"status":"INVALID"}
+
+def evidence_valid(task,result,done,now):
+    if not isinstance(result,dict) or result.get("assignment_id")!=task["assignment_id"] or result.get("stage")!=task["stage"]:
+        return False
+    if result.get("status")!="COMPLETE" or result.get("producer")!=task["owner"]:
+        return False
+    e=result.get("evidence")
+    if not isinstance(e,dict) or not all(e.get(k) for k in EVIDENCE[task["stage"]]):
+        return False
+    if result.get("evidence_sha256")!=digest(e):
+        return False
+    try:
+        at=datetime.fromisoformat(result["completed_at"])
+        assigned=datetime.fromisoformat(task["assigned_at"])
+        if at.utcoffset() is None or not assigned<=at<=now:
+            return False
+    except (KeyError,ValueError,TypeError):
+        return False
+    stage=task["stage"]
+    if stage in ("research","quality"):
+        urls=e["source_urls"]
+        if not isinstance(urls,list) or not urls or not all(isinstance(u,str) and u.startswith("https://") for u in urls):
+            return False
+    if stage=="content":
+        if e["provider"]!="Gemini" or not valid_hash(e["draft_fingerprint"]) or set(e["channels"])!={"LinkedIn","Instagram","YouTube"}:
+            return False
+    if stage in ("quality","approval","publication"):
+        if not valid_hash(e["draft_fingerprint"]) or e["draft_fingerprint"]!=done["content"]["evidence"]["draft_fingerprint"]:
+            return False
+    if stage=="quality" and e["review_outcome"]!="PASS":
+        return False
+    if stage=="approval" and e["decision"]!="APPROVE":
+        return False
+    if stage=="publication" and (not isinstance(e["provider_post_ids"],dict) or not e["provider_post_ids"]):
+        return False
+    return True
+
+def advance(plan,now,reader):
+    """Persist assignments; complete only on bound evidence. No side effects."""
+    clock=now.astimezone(IST).strftime("%H:%M")
+    done={}
+    escalations=[]
+    for task in plan["tasks"]:
+        stage=task["stage"]
+        deps=task["depends_on"]
+        if task["status"]=="COMPLETE":
+            done[stage]=task["result"]
+            continue
+        if not all(d in done for d in deps):
+            task["status"]="BLOCKED" if clock>=task["start"] else "WAITING"
+            task["blocker"]="Waiting for "+", ".join(d for d in deps if d not in done)
+        elif clock<task["start"]:
+            task["status"]="WAITING"
+            task.pop("blocker",None)
+        else:
+            task.pop("blocker",None)
+            if "assigned_at" not in task:
+                task["assigned_at"]=stamp(now)
+            task["status"]="ASSIGNED"
+            result=reader(plan["day"],stage)
+            if result is not None:
+                try:
+                    accepted=evidence_valid(task,result,done,now)
+                except (TypeError,ValueError,KeyError):
+                    accepted=False
+                if accepted:
+                    task.update(status="COMPLETE",result=result,overdue=False)
+                    done[stage]=result
+                    continue
+                task["status"]="EVIDENCE_REJECTED"
+                task["blocker"]="Missing, malformed or mismatched completion evidence"
+        task["overdue"]=clock>=task["deadline"]
+        if task["overdue"]:
+            escalations.append({"stage":stage,"owner":task["owner"],"reason":task.get("blocker","Assigned; no accepted completion evidence")})
+    plan["escalations"]=escalations
+    plan["updated"]=stamp(now)
+    plan["summary"]={"complete":len(done),"total":len(plan["tasks"]),"overdue":len(escalations),
+                     "next_assignment":next((t["stage"] for t in plan["tasks"] if t["status"]=="ASSIGNED"),None)}
+    return plan
+
+def tick(table,legacy,now):
+    day=now.astimezone(IST).date().isoformat()
+    key=key_for(day)
+    row=table.get_item(Key={"pk":key},ConsistentRead=True).get("Item",{})
+    revision=int(row.get("rev",0))
+    plan=json.loads(row["data"]) if row.get("data") else make_plan(now,load_snapshot(legacy))
+    plan=advance(plan,now,lambda d,s:read_result(table,d,s))
+    item={"pk":key,"rev":revision+1,"data":json.dumps(plan,ensure_ascii=False),"expires":int(now.timestamp())+TTL}
+    args={"Item":item,"ConditionExpression":"attribute_not_exists(pk)" if not row else "rev = :r"}
+    if row:
+        args["ExpressionAttributeValues"]={":r":revision}
+    try:
+        table.put_item(**args)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"]=="ConditionalCheckFailedException":
+            return {"status":"CONCURRENT_TICK","day":day}
+        raise
+    return {"status":"MANAGED","day":day,**plan["summary"]}
+
+def handler(event,context):
+    if event!={"action":"nick_fury_tick"}:
+        return {"status":"REJECTED"}
+    import boto3
+    db=boto3.resource("dynamodb")
+    result=tick(db.Table(os.environ["WORKFLOW_TABLE"]),db.Table(os.environ["LEGACY_TABLE"]),datetime.now(IST))
+    print(json.dumps(result))
+    return result
