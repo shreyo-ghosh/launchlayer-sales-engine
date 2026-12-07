@@ -21,7 +21,7 @@ class Table:
         self.rows={m.key_for(DAY):{"pk":m.key_for(DAY),"data":json.dumps(plan),"rev":1}}
     def get_item(self,Key,**kwargs):
         return {"Item":self.rows[Key["pk"]]} if Key["pk"] in self.rows else {}
-    def put_item(self,Item,ConditionExpression,**kwargs):
+    def put_item(self,Item,ConditionExpression=None,**kwargs):
         k=Item["pk"]
         if ConditionExpression=="attribute_not_exists(pk)" and k in self.rows:
             raise ClientError({"Error":{"Code":"ConditionalCheckFailedException"}},"PutItem")
