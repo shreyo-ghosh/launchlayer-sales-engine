@@ -121,6 +121,18 @@ def evidence_valid(task,result,done,now):
     if stage=="content":
         if e["provider"]!="Gemini" or not valid_hash(e["draft_fingerprint"]) or not isinstance(e["channels"],list) or set(e["channels"])!={"LinkedIn","Instagram","YouTube"}:
             return False
+        drafts=result.get("drafts")
+        strategy=done["strategy"]
+        if e.get("model")!="gemini-3.1-flash-lite" or e.get("strategy_sha256")!=strategy["evidence"]["brief_sha256"] or e.get("research_sha256")!=strategy["evidence"]["research_sha256"]:
+            return False
+        if not isinstance(drafts,list) or len(drafts)!=3 or digest(drafts)!=e["draft_fingerprint"]:
+            return False
+        if [d["channel"] for d in drafts]!=["LinkedIn","Instagram","YouTube"] or any(not isinstance(d.get("copy"),str) or not d["copy"].endswith(strategy["brief"]["cta"]) for d in drafts):
+            return False
+        for d in drafts:
+            n=0 if d["channel"]=="LinkedIn" else 4
+            if not all(isinstance(d.get(k),str) and d[k].strip() for k in ("title","visual_brief")) or not all(isinstance(d.get(k),list) and len(d[k])==n and all(isinstance(x,str) and x.strip() for x in d[k]) for k in ("cards","narration")):
+                return False
     if stage in ("quality","approval","publication"):
         if not valid_hash(e["draft_fingerprint"]) or e["draft_fingerprint"]!=done["content"]["evidence"]["draft_fingerprint"]:
             return False
@@ -239,7 +251,7 @@ def handler(event,context):
     db=boto3.resource("dynamodb")
     table=db.Table(os.environ["WORKFLOW_TABLE"])
     result=tick(table,db.Table(os.environ["LEGACY_TABLE"]),now)
-    dispatch={"research":("BLACK_WIDOW_FUNCTION","black_widow_research"),"strategy":("DOCTOR_STRANGE_FUNCTION","doctor_strange_strategy")}
+    dispatch={"research":("BLACK_WIDOW_FUNCTION","black_widow_research"),"strategy":("DOCTOR_STRANGE_FUNCTION","doctor_strange_strategy"),"content":("SPIDERMAN_FUNCTION","spiderman_content")}
     stage=result.get("next_assignment")
     if result.get("status")=="MANAGED" and stage in dispatch:
         env,action=dispatch[stage]
