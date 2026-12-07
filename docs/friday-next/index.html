@@ -317,6 +317,17 @@ async function refreshNickFury(){
     }
    }
   }
+  const buyers=plan.buyer_discovery;
+  if(buyers?.report){
+   const section=node('details','');section.open=true;const report=buyers.report,coverage=Object.values(report.coverage||{});
+   section.append(node('summary','Black Widow · independent buyer discovery'),node('p',buyers.status+' · '+report.observed_at+' · '+coverage.filter(v=>v==='OK').length+'/'+coverage.length+' searches available','muted'));
+   section.append(node('p',report.candidates.length+' potential requests · qualified leads unknown · no outbound action','muted'));
+   for(const c of report.candidates){
+    section.append(node('h3',c.topic+' · '+c.reference),node('p',c.request_excerpt),node('p',c.posted+' · '+c.qualification,'muted'));
+    if(/^https:\/\/news\.ycombinator\.com\/item\?id=\d+$/.test(c.url)){const a=node('a','Review public request');a.href=c.url;a.target='_blank';a.rel='noopener noreferrer';section.append(a)}
+   }
+   section.append(node('p','Use the private sales queue to prepare and approve responses. Approval does not send email.','muted'));tasks.append(section)
+  }
   const engagement=plan.tasks.find(t=>t.stage==='engagement'),engagementReport=engagement?.result?.report||engagement?.engagement_report;
   if(engagementReport){
    const details=node('details','');details.open=true;
