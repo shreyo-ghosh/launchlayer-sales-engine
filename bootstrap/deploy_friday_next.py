@@ -129,22 +129,36 @@ def main():
         doc = json.loads(run("show", "-json", plan))
         changes = [(r["address"], r["change"]["actions"])
                    for r in doc.get("resource_changes", []) if r.get("mode") == "managed"]
-        if any("delete" in actions for _, actions in changes):
-            raise SystemExit("STOP: unexpected deletion or replacement")
+        # Resource addresses and top-level attribute names only: no values,
+        # prior state, provider errors, OAuth material or plan JSON.
+        print("=== SAFE FRIDAY PLAN SUMMARY ===",flush=True)
+        for item in doc.get("resource_changes",[]):
+            if item.get("mode")!="managed":
+                continue
+            change=item["change"];actions=change["actions"]
+            if actions==["no-op"]:
+                continue
+            before=change.get("before") or {};after=change.get("after") or {}
+            unknown=change.get("after_unknown") or {}
+            fields=sorted(k for k in set(before)|set(after) if before.get(k)!=after.get(k))
+            if isinstance(unknown,dict):
+                fields=sorted(set(fields)|{k for k,v in unknown.items() if v})
+            print("PLAN CHANGE:",json.dumps({"resource":item["address"],"actions":actions,"fields":fields}),flush=True)
         allowed={"aws_lambda_function.chat","aws_lambda_function.signup","aws_iam_role_policy.chat"}
-        if any(actions!=["no-op"] and (address not in allowed or actions!=["update"]) for address,actions in changes):
-            raise SystemExit("STOP: executive update must modify only existing chat package and chat policy")
+        unexpected=[(address,actions) for address,actions in changes if actions!=["no-op"] and (address not in allowed or actions!=["update"])]
+        if unexpected:
+            print("SAFE PLAN BLOCKERS:",json.dumps([{"resource":a,"actions":v} for a,v in unexpected]),flush=True)
+            raise SystemExit("STOP: unexpected plan changes; share only PLAN CHANGE and SAFE PLAN BLOCKERS lines")
         # Signup shares the chat archive. Permit only code-package changes, not its identity settings.
         for change in doc.get("resource_changes",[]):
             if change.get("address")=="aws_lambda_function.signup" and change["change"]["actions"]==["update"]:
                 before,after=change["change"]["before"],change["change"]["after"]
                 for field in ("function_name","role","handler","runtime","architectures","memory_size","timeout","environment","vpc_config","layers"):
                     if before.get(field)!=after.get(field):
+                        print("SAFE PLAN BLOCKERS: signup configuration field "+field,flush=True)
                         raise SystemExit("STOP: signup configuration changed")
         # Cognito identity configuration, standalone content generation and schedules are not in scope.
-        print("=== ISOLATED FRIDAY PREVIEW PLAN ===")
-        for address, actions in changes:
-            print(address, ",".join(actions))
+        print("PASS: executive plan limited to existing FRIDAY code and chat policy",flush=True)
         if not args.apply:
             print("PLAN ONLY. No resources changed.")
             return
