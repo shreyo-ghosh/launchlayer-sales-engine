@@ -26,9 +26,11 @@ function claims(id) {
 }
 async function api(data) {
   if(!token||Date.now()>=expires){lock("Session expired. Sign in again.");throw new Error("Session expired");}
+  const requestToken=token;
   const response=await fetch(config.endpoint,{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(data),cache:"no-store",credentials:"omit",redirect:"error"});
   if(response.status===401||response.status===403){lock("Sign in with the authorized business account.");throw new Error("Unauthorized");}
   const result=await response.json();
+  if(token!==requestToken||Date.now()>=expires)throw new Error("Session ended");
   if(!response.ok) throw new Error(result.error||"Request failed");
   return result;
 }
@@ -67,7 +69,7 @@ async function start(){
     const r=await fetch(config.domain+"/oauth2/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({grant_type:"authorization_code",client_id:config.client_id,code,redirect_uri:config.redirect,code_verifier:saved.verifier}),credentials:"omit",cache:"no-store",redirect:"error"});
     if(!r.ok)throw new Error();
     const data=await r.json(),c=claims(data.id_token);
-    if(c.nonce!==saved.nonce||c.aud!==config.client_id||c.email!=="admin@launchlayer.in"||c.email_verified!==true||c.exp*1000<=Date.now())throw new Error();
+    if(c.nonce!==saved.nonce||c.aud!==config.client_id||c.email!=="admin@launchlayer.in"||String(c.email_verified).toLowerCase()!=="true"||c.exp*1000<=Date.now())throw new Error();
     token=data.id_token;expires=c.exp*1000;
     render(await api({action:"history"}));
     el("login").hidden=true;el("logout").hidden=false;el("workspace").hidden=false;el("clear").hidden=false;status("Connected · private conversation");
