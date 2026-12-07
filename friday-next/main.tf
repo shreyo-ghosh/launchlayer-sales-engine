@@ -155,6 +155,7 @@ resource "aws_iam_role_policy" "chat" {
     Version = "2012-10-17"
     Statement = [
       { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"], Resource = aws_dynamodb_table.chat.arn },
+      { Effect = "Allow", Action = ["dynamodb:GetItem"], Resource = "arn:aws:dynamodb:ap-south-1:${var.account_id}:table/launchlayer-sales-dev-ledger", Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["friday#manager", "friday#drafts#2026-12-07"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.chat.arn}:*" },
       { Effect = "Allow", Action = "bedrock:InvokeModel", Resource = "arn:aws:bedrock:ap-south-1:${var.account_id}:inference-profile/${local.model}" },
       { Effect = "Allow", Action = "bedrock:InvokeModel", Resource = sort(tolist(var.bedrock_destinations)), Condition = { ArnEquals = { "bedrock:InferenceProfileArn" = "arn:aws:bedrock:ap-south-1:${var.account_id}:inference-profile/${local.model}" } } }
@@ -180,10 +181,11 @@ resource "aws_lambda_function" "chat" {
   source_code_hash = data.archive_file.chat.output_base64sha256
   environment {
     variables = {
-      CHAT_TABLE = aws_dynamodb_table.chat.name
-      MODEL_ID   = local.model
-      CLIENT_ID  = aws_cognito_user_pool_client.friday.id
-      ISSUER     = local.issuer
+      CHAT_TABLE       = aws_dynamodb_table.chat.name
+      MODEL_ID         = local.model
+      CLIENT_ID        = aws_cognito_user_pool_client.friday.id
+      ISSUER           = local.issuer
+      OPERATIONS_TABLE = "launchlayer-sales-dev-ledger"
     }
   }
   depends_on = [aws_iam_role_policy.chat]
