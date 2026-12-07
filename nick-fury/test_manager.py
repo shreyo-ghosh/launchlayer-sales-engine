@@ -33,8 +33,14 @@ class ManagerTests(unittest.TestCase):
         if stage=="strategy":
             research=self.task("research")["result"]
             selected=research["report"]["discussions"][0]
-            brief=dict(e,strategy_mode="NOVA_HYBRID",model="apac.amazon.nova-micro-v1:0",research_sha256=research["evidence"]["report_sha256"],selected_signal=selected,source_urls=[selected["url"]],channels={ch:{} for ch in ("LinkedIn","Instagram","YouTube")})
+            brief=dict(e,cta="Would a focused review help?",strategy_mode="NOVA_HYBRID",model="apac.amazon.nova-micro-v1:0",research_sha256=research["evidence"]["report_sha256"],selected_signal=selected,source_urls=[selected["url"]],channels={ch:{} for ch in ("LinkedIn","Instagram","YouTube")})
             result.update(brief=brief,evidence=dict(e,research_sha256=brief["research_sha256"],brief_sha256=m.digest(brief)))
+            result["evidence_sha256"]=m.digest(result["evidence"])
+        if stage=="content":
+            strategy=self.task("strategy")["result"]
+            drafts=[{"channel":ch,"title":ch+" title","copy":"Practical draft.\n\n"+strategy["brief"]["cta"],"visual_brief":"Original illustration","cards":[] if ch=="LinkedIn" else ["Card"]*4,"narration":[] if ch=="LinkedIn" else ["Narration"]*4} for ch in ("LinkedIn","Instagram","YouTube")]
+            result["drafts"]=drafts
+            result["evidence"].update(model="gemini-3.1-flash-lite",draft_fingerprint=m.digest(drafts),strategy_sha256=strategy["evidence"]["brief_sha256"],research_sha256=strategy["evidence"]["research_sha256"])
             result["evidence_sha256"]=m.digest(result["evidence"])
         self.results[stage]=result
         self.step(when)
@@ -45,11 +51,12 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(self.task("strategy")["status"],"ASSIGNED")
         self.complete("strategy","08:30",{"audience":"agency CTO","offer":"assessment","campaign_objective":"qualified inquiries"})
         self.complete("content","09:30",{"draft_fingerprint":HASH,"channels":["LinkedIn","Instagram","YouTube"],"provider":"Gemini"})
-        self.complete("quality","10:00",{"draft_fingerprint":HASH,"review_outcome":"PASS","source_urls":["https://example.org/docs"]})
+        fingerprint=self.task("content")["result"]["evidence"]["draft_fingerprint"]
+        self.complete("quality","10:00",{"draft_fingerprint":fingerprint,"review_outcome":"PASS","source_urls":["https://example.org/docs"]})
         self.assertEqual(self.task("publication")["status"],"BLOCKED")
-        self.complete("approval","10:30",{"draft_fingerprint":HASH,"decision":"APPROVE"})
+        self.complete("approval","10:30",{"draft_fingerprint":fingerprint,"decision":"APPROVE"})
         self.assertEqual(self.task("publication")["status"],"ASSIGNED")
-        self.complete("publication","13:00",{"draft_fingerprint":HASH,"provider_post_ids":{"LinkedIn":"l","Instagram":"i","YouTube":"y"}})
+        self.complete("publication","13:00",{"draft_fingerprint":fingerprint,"provider_post_ids":{"LinkedIn":"l","Instagram":"i","YouTube":"y"}})
         self.complete("engagement","17:00",{"observed_at":at("15:00").isoformat(),"review_reference":"thread-review"})
         self.complete("attribution","20:00",{"observed_at":at("19:00").isoformat(),"report_reference":"crm-report"})
         self.assertEqual(self.plan["summary"]["complete"],8)
