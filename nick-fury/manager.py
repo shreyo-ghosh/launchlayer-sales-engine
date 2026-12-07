@@ -136,8 +136,16 @@ def evidence_valid(task,result,done,now):
     if stage in ("quality","approval","publication"):
         if not valid_hash(e["draft_fingerprint"]) or e["draft_fingerprint"]!=done["content"]["evidence"]["draft_fingerprint"]:
             return False
-    if stage=="quality" and e["review_outcome"]!="PASS":
-        return False
+    if stage=="quality":
+        review=result.get("review")
+        if e["review_outcome"]!="PASS" or not isinstance(review,dict) or review.get("outcome")!="PASS" or review.get("model")!="apac.amazon.nova-micro-v1:0" or digest(review)!=e.get("review_sha256") or e["source_urls"]!=review.get("source_urls"):
+            return False
+        channels=review.get("channels")
+        if not isinstance(channels,list) or [x["channel"] for x in channels]!=["LinkedIn","Instagram","YouTube"]:
+            return False
+        for x in channels:
+            if x.get("outcome")!="PASS" or x.get("issues") or not x.get("checks") or not all(isinstance(y,dict) and y.get("draft_quote") and y.get("source_quote") and y.get("source_url") in e["source_urls"] for y in x["checks"]):
+                return False
     if stage=="approval" and e["decision"]!="APPROVE":
         return False
     if stage=="publication" and (not isinstance(e["provider_post_ids"],dict) or set(e["provider_post_ids"])!={"LinkedIn","Instagram","YouTube"} or not all(isinstance(v,str) and v.strip() for v in e["provider_post_ids"].values())):
@@ -181,6 +189,10 @@ def advance(plan,now,reader):
                     task["blocker"]=str(result.get("reason","Awaiting specialist completion"))[:250]
                     if stage=="research" and isinstance(result.get("report"),dict):
                         task["research_report"]=result["report"]
+                    if stage=="quality" and isinstance(result.get("review"),dict):
+                        task["quality_review"]=result["review"]
+                    if stage=="quality" and isinstance(result.get("coverage"),dict):
+                        task["quality_coverage"]=result["coverage"]
                 else:
                     task["status"]="EVIDENCE_REJECTED"
                     task["blocker"]="Missing, malformed or mismatched completion evidence"
@@ -251,7 +263,7 @@ def handler(event,context):
     db=boto3.resource("dynamodb")
     table=db.Table(os.environ["WORKFLOW_TABLE"])
     result=tick(table,db.Table(os.environ["LEGACY_TABLE"]),now)
-    dispatch={"research":("BLACK_WIDOW_FUNCTION","black_widow_research"),"strategy":("DOCTOR_STRANGE_FUNCTION","doctor_strange_strategy"),"content":("SPIDERMAN_FUNCTION","spiderman_content")}
+    dispatch={"research":("BLACK_WIDOW_FUNCTION","black_widow_research"),"strategy":("DOCTOR_STRANGE_FUNCTION","doctor_strange_strategy"),"content":("SPIDERMAN_FUNCTION","spiderman_content"),"quality":("IRON_MAN_FUNCTION","iron_man_quality")}
     stage=result.get("next_assignment")
     if result.get("status")=="MANAGED" and stage in dispatch:
         env,action=dispatch[stage]
