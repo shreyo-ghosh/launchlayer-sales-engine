@@ -33,16 +33,12 @@ def principal(event):
     subject = claims.get("sub")
     if not isinstance(subject,str) or not 1 <= len(subject) <= 128:
         raise PermissionError("unauthorized")
-    # Bind to Google federation (local sign-ups are also disabled at pool level).
-    identities = claims.get("identities", "")
-    try:
-        identities = json.loads(identities) if isinstance(identities,str) else identities
-        if not isinstance(identities,list) or not any(
-            i.get("providerName") == "Google" and i.get("providerType") == "Google"
-            for i in identities if isinstance(i,dict)):
-            raise PermissionError("Google identity required")
-    except (ValueError,TypeError):
-        raise PermissionError("Google identity required") from None
+    # API Gateway HTTP API can flatten structured claims to strings that are
+    # not JSON. Use the signed Cognito-generated federated username instead.
+    # The dedicated pool permits only Google, with a verified-mailbox signup guard.
+    username = claims.get("cognito:username")
+    if not isinstance(username, str) or not username.lower().startswith("google_") or not username[7:]:
+        raise PermissionError("Google identity required")
     return "user#" + subject
 
 
