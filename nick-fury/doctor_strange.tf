@@ -1,3 +1,11 @@
+variable "strategy_bedrock_destinations" {
+  type = set(string)
+  validation {
+    condition     = length(var.strategy_bedrock_destinations) > 0 && alltrue([for arn in var.strategy_bedrock_destinations : can(regex("^arn:aws:bedrock:[a-z0-9-]+::foundation-model/amazon\\.nova-micro-v1:0$", arn))])
+    error_message = "Use only verified Nova Micro profile destinations."
+  }
+}
+
 resource "aws_cloudwatch_log_group" "doctor_strange" {
   name              = "/aws/lambda/launchlayer-doctor-strange"
   retention_in_days = 7
@@ -19,6 +27,8 @@ resource "aws_iam_role_policy" "doctor_strange" {
     Statement = [
       { Effect = "Allow", Action = "dynamodb:GetItem", Resource = local.workflow, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["nickfury#plan#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
       { Effect = "Allow", Action = "dynamodb:PutItem", Resource = local.workflow, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["nickfury#result#*#strategy"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
+      { Effect = "Allow", Action = "bedrock:InvokeModel", Resource = "arn:aws:bedrock:ap-south-1:${var.account_id}:inference-profile/apac.amazon.nova-micro-v1:0" },
+      { Effect = "Allow", Action = "bedrock:InvokeModel", Resource = sort(tolist(var.strategy_bedrock_destinations)), Condition = { ArnEquals = { "bedrock:InferenceProfileArn" = "arn:aws:bedrock:ap-south-1:${var.account_id}:inference-profile/apac.amazon.nova-micro-v1:0" } } },
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.doctor_strange.arn}:*" }
     ]
   })
@@ -37,7 +47,7 @@ resource "aws_lambda_function" "doctor_strange" {
   architectures    = ["arm64"]
   handler          = "doctor_strange.handler"
   memory_size      = 128
-  timeout          = 15
+  timeout          = 50
   filename         = data.archive_file.doctor_strange.output_path
   source_code_hash = data.archive_file.doctor_strange.output_base64sha256
   environment {
