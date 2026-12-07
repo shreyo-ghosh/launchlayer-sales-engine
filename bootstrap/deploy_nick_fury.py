@@ -60,6 +60,12 @@ def main():
     env.update(AWS_REGION=REGION,AWS_DEFAULT_REGION=REGION,TF_IN_AUTOMATION="1",
                TF_VAR_account_id=ACCOUNT,TF_VAR_api_id=API,TF_VAR_authorizer_id=auth["AuthorizerId"],
                TF_VAR_issuer=issuer,TF_VAR_client_id=CLIENT)
+    if args.doctor_strange:
+        profile=session.client("bedrock").get_inference_profile(inferenceProfileIdentifier="apac.amazon.nova-micro-v1:0")
+        destinations=[x["modelArn"] for x in profile.get("models",[])]
+        if profile.get("status")!="ACTIVE" or not destinations or not all(x.endswith("::foundation-model/amazon.nova-micro-v1:0") for x in destinations):
+            raise SystemExit("STOP: Nova Micro inference profile unavailable")
+        env["TF_VAR_strategy_bedrock_destinations"]=json.dumps(destinations)
     def run(*cmd):
         result=subprocess.run(["terraform",*cmd],cwd=MODULE,env=env,capture_output=True,text=True)
         if result.returncode:
@@ -153,7 +159,7 @@ def main():
         elif plan["tasks"][1]["status"]=="WAITING":
             print("STRATEGY NOT DUE: scheduled at 08:00 IST; live acceptance pending")
         else:
-            end=time.monotonic()+45
+            end=time.monotonic()+65
             record={}
             while time.monotonic()<end:
                 row=table.get_item(Key={"pk":key},ConsistentRead=True).get("Item",{})
@@ -166,17 +172,17 @@ def main():
             brief=record.get("brief",{})
             print("LIVE STRATEGY RESULT:",json.dumps({"status":record["status"],"topic":brief.get("selected_signal",{}).get("topic"),
                  "audience":brief.get("audience"),"offer":brief.get("offer"),"channels":list(brief.get("channels",{})),
-                 "objective":brief.get("campaign_objective"),"reason":record.get("reason")}))
+                 "objective":brief.get("campaign_objective"),"mode":brief.get("strategy_mode"),"model":brief.get("model"),"history_observations":brief.get("measurement",{}).get("available_observations"),"reason":record.get("reason")}))
             response=fn.invoke(FunctionName="launchlayer-nick-fury",InvocationType="RequestResponse",Payload=json.dumps({"action":"nick_fury_tick"}).encode())
             if response.get("FunctionError"):
                 raise SystemExit("STOP: manager reconciliation failed")
             print("RECONCILED MANAGER:",response["Payload"].read().decode())
             plan=json.loads(table.get_item(Key={"pk":"nickfury#plan#"+day},ConsistentRead=True)["Item"]["data"])
-            if record["status"]=="COMPLETE" and plan["tasks"][1]["status"]=="COMPLETE":
+            if record["status"]=="COMPLETE" and plan["tasks"][1]["status"]=="COMPLETE" and brief.get("strategy_mode")=="NOVA_HYBRID":
                 print("PASS: live campaign strategy accepted by Nick Fury; content status:",plan["tasks"][2]["status"])
             else:
-                print("STRATEGY NOT ACCEPTED:",plan["tasks"][1]["status"],"- no fabricated completion")
-    print("NO EMAILS SENT; NO POSTS PUBLISHED; NO MODEL CALLS")
+                print("HYBRID ACCEPTANCE PENDING:",plan["tasks"][1]["status"],"- existing rules-only results are preserved; next eligible daily assignment will use Nova")
+    print("NO EMAILS SENT; NO POSTS PUBLISHED; STRATEGY MODEL CALL BOUNDED TO ONE PER ASSIGNMENT" if args.doctor_strange else "NO EMAILS SENT; NO POSTS PUBLISHED; NO MODEL CALLS")
 
 if __name__=="__main__":
     main()
