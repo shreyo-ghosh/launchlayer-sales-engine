@@ -58,6 +58,7 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <pre id="r56Draft" style="white-space:pre-wrap;overflow:auto"></pre>
 <div class="row"><button id="r56Approve" disabled type="button">Approve reviewed draft</button><button id="r56Reject" disabled type="button">Reject reviewed draft</button></div>
 <p id="r56Feedback" role="status"></p></section>
+<section id="spidermanPanel"><div class="bar"><h2>Spider-Man · Daily content studio</h2><button id="spidermanRefresh" type="button">Refresh drafts</button></div><p id="spidermanState" class="muted" role="status">Awaiting authenticated editorial status.</p><div id="spidermanDrafts"></div></section>
 <section id="geminiWeek" hidden><div class="bar"><h2>Gemini drafts</h2><small>10–13 Dec 2026</small></div>
 <p class="muted">Private review · These drafts have not been scheduled.</p><div id="geminiDrafts"></div></section>
 <section><h2>Video studio</h2><select id="clips" aria-label="Rendered tutorial"></select>
@@ -171,7 +172,7 @@ function saved(){
  try{return JSON.parse(localStorage.getItem(storageKey))}catch{return null}
 }
 function lock(message){
- r56Reset();
+ r56Reset();el('spidermanDrafts').replaceChildren();el('spidermanState').textContent='Awaiting authenticated editorial status.';
  stopAudio();previous='';proposal=null;el('dialogue').textContent='';el('proposal').hidden=true;el('message').value='';
  access='';state=null;operationsAvailable=false;
  el('workspace').hidden=true;el('login').hidden=false;el('refresh').disabled=true;
@@ -201,7 +202,7 @@ el('forget').onclick=async ()=>{
 };
 let ssoConfig, ssoExpiry=0, chatRevision=0, operationsAvailable=false;const ssoKey='friday.next.pkce';
 async function request(action,data={},token=access){
- if(!['status','history','ask'].includes(action))throw Error('This action requires the existing operational dashboard.');
+ if(!['status','history','ask','spiderman_status'].includes(action))throw Error('This action requires the existing operational dashboard.');
  if(!token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session expired'),{status:401});
  const body=action==='ask'?{action,message:data.message,revision:chatRevision}:{action};
  const response=await fetch(ssoConfig.endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store'});
@@ -212,6 +213,16 @@ async function request(action,data={},token=access){
  return result
 }
 let r56Reviewed=null;
+async function refreshSpiderMan(){
+ const token=access;if(!token)return;
+ try{
+  const record=await request('spiderman_status',{},token);if(access!==token)return;
+  el('spidermanDrafts').replaceChildren();
+  el('spidermanState').textContent=[record.status,record.day,record.model,record.buyer,record.problem,record.evidence,record.quality].filter(Boolean).join(' · ');
+  for(const d of record.drafts||[]){const item=node('details','');item.append(node('summary',d.channel+' · '+d.title),node('pre',d.copy));if(d.cards?.length)item.append(node('small','Video script'),node('pre',d.cards.join('\n\n')));el('spidermanDrafts').append(item)}
+ }catch{if(access===token){el('spidermanState').textContent='Spider-Man status unavailable. No draft delivery verified.';el('spidermanDrafts').replaceChildren()}}
+}
+el('spidermanRefresh').onclick=refreshSpiderMan;
 function r56Clear(){r56Reviewed=null;el('r56Draft').textContent='';el('r56Approve').disabled=true;el('r56Reject').disabled=true;}
 function r56Reset(){r56Clear();el('r56Key').value='';el('r56Report').textContent='';el('r56Feedback').textContent='';}
 el('r56Key').oninput=r56Clear;
@@ -466,7 +477,7 @@ async function restore(){
   stage='identity';const t=await r.json();const part=t.id_token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');const claims=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(part),c=>c.charCodeAt(0))));
   if(claims.nonce!==saved.nonce||claims.aud!==ssoConfig.client_id||claims.email!=='admin@launchlayer.in'||String(claims.email_verified).toLowerCase()!=='true'||claims.exp*1000<=Date.now())throw Error();
   access=t.id_token;ssoExpiry=claims.exp*1000;stage='memory';const h=await request('history');stage='operations ledger';await refresh();if(!state)throw Error();
-  el('dialogue').textContent=h.messages.map(m=>(m.role==='user'?'You':'FRIDAY')+' · '+m.content).join('\n\n');
+  refreshSpiderMan();el('dialogue').textContent=h.messages.map(m=>(m.role==='user'?'You':'FRIDAY')+' · '+m.content).join('\n\n');
   setTimeout(()=>location.replace(location.pathname),Math.max(0,ssoExpiry-Date.now()));
  }catch{lock('Sign-in or dashboard load failed at '+stage+'. Existing operational dashboard is unchanged.')}
 }
