@@ -52,6 +52,11 @@ class ManagerTests(unittest.TestCase):
             result["report"]=report
             result["evidence"]["review_reference"]=m.digest(report)
             result["evidence_sha256"]=m.digest(result["evidence"])
+        if stage=="attribution":
+            report={"observed_at":e["observed_at"],"coverage":{"Calendly":{"state":"OBSERVED","active_events":0}},"metrics":[]}
+            result["report"]=report
+            result["evidence"].update(report_reference=m.digest(report),metrics=[])
+            result["evidence_sha256"]=m.digest(result["evidence"])
         self.results[stage]=result
         self.step(when)
     def test_full_handoff(self):
