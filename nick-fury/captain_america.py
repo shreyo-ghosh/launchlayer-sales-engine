@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from botocore.exceptions import ClientError
 
 IST=timezone(timedelta(hours=5,minutes=30))
-TTL=7*86400
+TTL=45*86400
 CHANNEL="UCOafZATka7QRig0GFKX9n6w"
 IG_ACTOR="17841476097716229"
 BOOK="https://calendly.com/launchlayer-techh/30min"
@@ -74,7 +74,7 @@ def candidate(channel,post,ident,text,posted):
         return None
     return {"reference":digest({"channel":channel,"comment":ident}),"channel":channel,"post_id":post,
             "comment_id":ident,"posted":posted,"category":category,
-            "excerpt":" ".join(text.split())[:300],"reply_draft":reply,
+            "excerpt":re.sub(r"(?i)\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|\+?\d[\d ()-]{7,}\d","[redacted]"," ".join(text.split()))[:300],"reply_draft":reply,
             "state":"REVIEW_REQUIRED","note":"Unanswered at observation; recheck latest replies and identity before any response."}
 
 def youtube(ssm,now,read=request):
@@ -102,7 +102,7 @@ def youtube(ssm,now,read=request):
             if row:out.append(row)
         except (KeyError,TypeError,ValueError):
             continue
-    return {"state":"OBSERVED","scanned":len(items),"truncated":bool(page.get("nextPageToken")),"candidates":out}
+    return {"state":"PARTIAL" if page.get("nextPageToken") else "OBSERVED","scanned":len(items),"truncated":bool(page.get("nextPageToken")),"candidates":out}
 
 def instagram(ssm,now,read=request):
     token=secure(ssm,"/launchlayer/instagram/access-token")
@@ -115,6 +115,7 @@ def instagram(ssm,now,read=request):
     out=[];scanned=0;partial=bool(media.get("paging",{}).get("next"))
     rows=[x for x in media["data"] if x.get("username","").casefold()=="launchlayer.tech" and recent(x.get("timestamp"),now) and re.fullmatch(r"[0-9]+",str(x.get("id","")))]
     if len(rows)>2:partial=True
+    reply_checks=0
     for item in rows[:2]:
         post=str(item["id"])
         try:
@@ -128,7 +129,10 @@ def instagram(ssm,now,read=request):
                 author=comment.get("from") or {};ident=str(comment["id"]);posted=comment["timestamp"]
                 if not author.get("id") or str(author["id"])==IG_ACTOR or author.get("username","").casefold()=="launchlayer.tech" or comment.get("hidden") or comment.get("parent_id") or (comment.get("replies") or {}).get("data") or not re.fullmatch(r"[0-9]+",ident) or not recent(posted,now):
                     continue
-                # Verify no existing replies independently.
+                # Bound reply lookups across both posts.
+                if reply_checks>=6:
+                    partial=True;break
+                reply_checks+=1
                 if get(ident+"/replies",{"fields":"id","limit":1})["data"]:
                     continue
                 row=candidate("Instagram",post,ident,comment["text"],posted)
