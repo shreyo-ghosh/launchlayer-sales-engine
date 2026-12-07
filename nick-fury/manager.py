@@ -98,9 +98,14 @@ def evidence_valid(task,result,done,now):
                 return False
         except (TypeError,ValueError):
             return False
-    if stage=="research" and "report_sha256" in e:
+    if stage=="research":
         report=result.get("report")
-        if not isinstance(report,dict) or digest(report)!=e["report_sha256"] or not report.get("discussions"):
+        if not isinstance(report,dict) or digest(report)!=e.get("report_sha256") or not report.get("discussions"):
+            return False
+        signals=report["discussions"]
+        if not isinstance(signals,list) or not all(isinstance(x,dict) and x.get("type")=="discussion" for x in signals):
+            return False
+        if e["source_urls"]!=[x.get("url") for x in signals] or e["topic"]!=signals[0].get("topic") or e["observed_at"]!=report.get("observed_at"):
             return False
     if stage=="content":
         if e["provider"]!="Gemini" or not valid_hash(e["draft_fingerprint"]) or not isinstance(e["channels"],list) or set(e["channels"])!={"LinkedIn","Instagram","YouTube"}:
