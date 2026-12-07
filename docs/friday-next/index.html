@@ -227,7 +227,25 @@ async function refreshNickFury(){
   const plan=data.plan,summary=plan.summary;
   el('nickFuryState').textContent=plan.day+' · '+summary.complete+'/'+summary.total+' completed · '+summary.overdue+' overdue · updated '+plan.updated;
   tasks.append(node('p',plan.objective,'muted'));
-  for(const t of plan.tasks){const row=node('article','');row.append(node('strong',t.owner+' · '+t.stage),node('p',t.status+' · '+t.start+'–'+t.deadline+' IST'+(t.overdue?' · overdue':'')+(t.blocker?' · '+t.blocker:''),'muted'));tasks.append(row)}
+  for(const t of plan.tasks){const row=node('article','');row.append(node('strong',t.owner+' · '+t.stage),node('p',t.status+' · '+t.start+'–'+t.deadline+' IST'+(t.overdue?' · overdue':'')+(t.blocker?' · '+t.blocker:''),'muted'));tasks.append(row);
+   if(t.stage==='research'){
+    const report=t.result?.report||t.research_report;
+    if(report){
+     const details=node('details','');details.open=true;
+     details.append(node('summary','Black Widow · research evidence'),node('p','Observed '+report.observed_at+' · '+report.window_days+' day window','muted'));
+     for(const [heading,items] of [['Community discussions',report.discussions],['Official technical updates',report.official_updates],['Unqualified buyer candidates',report.buyer_candidates]]){
+      details.append(node('h3',heading+' · '+(items||[]).length));
+      for(const item of items||[]){
+       const entry=node('article','');entry.append(node('strong',item.title),node('p',item.source+' · '+item.posted+(typeof item.points==='number'?' · '+item.points+' points / '+item.comments+' comments':''),'muted'));
+       try{const u=new URL(item.url);if(u.protocol==='https:'&&['news.ycombinator.com','aws.amazon.com','kubernetes.io'].includes(u.hostname)&&!u.username&&!u.password){const link=node('a','Open source');link.href=u.href;link.target='_blank';link.rel='noopener noreferrer';entry.append(link)}}catch{}
+       if(item.qualification)entry.append(node('p',item.qualification,'muted'));details.append(entry)
+      }
+     }
+     const coverage=Object.entries(report.coverage||{});details.append(node('p','Source checks: '+coverage.filter(([,v])=>v==='OK').length+'/'+coverage.length+' available. Competitor and native social trend data are not connected.','muted'),node('p',report.ranking,'muted'));
+     row.append(details)
+    }
+   }
+  }
   if(plan.escalations.length){issues.append(node('h3','Escalations'));for(const e of plan.escalations)issues.append(node('p',e.owner+' · '+e.reason,'muted'))}
  }catch(e){if(access===token){el('nickFuryState').textContent='Manager status unavailable; no execution verified ('+e.message+').';el('nickFuryTasks').replaceChildren();el('nickFuryEscalations').replaceChildren()}}
  finally{button.disabled=false}
