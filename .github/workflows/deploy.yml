@@ -1,0 +1,94 @@
+name: Deploy or roll back verified Lambda package
+run-name: ${{ inputs.operation }} ${{ inputs.function_name }} by @${{ github.actor }}
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        options: [deploy, rollback]
+        required: true
+      function_name:
+        type: choice
+        options: [launchlayer-sales-dev-worker, launchlayer-friday, launchlayer-sales-dev-orchestrator]
+        required: true
+      candidate_sha256:
+        description: SHA-256 hex of reviewed ZIP
+        required: true
+        type: string
+      expected_live_sha256:
+        description: SHA-256 hex of expected current Lambda code
+        required: true
+        type: string
+      object_version:
+        description: Exact private S3 object version ID
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: launchlayer-production-lambda
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && vars.AWS_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
+      FUNCTION: ${{ inputs.function_name }}
+      CANDIDATE: ${{ inputs.candidate_sha256 }}
+      EXPECTED: ${{ inputs.expected_live_sha256 }}
+      VERSION: ${{ inputs.object_version }}
+      AWS_PAGER: ''
+    steps:
+      - name: Validate explicit release inputs
+        env:
+          ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          [[ "$AWS_ACCOUNT" =~ ^[0-9]{12}$ ]]
+          test -n "$ROLE"
+          [[ "$CANDIDATE" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$CANDIDATE" != "$EXPECTED" ]]
+          test -n "$VERSION" && test "$VERSION" != null
+          case "$FUNCTION" in
+            launchlayer-sales-dev-worker|launchlayer-friday|launchlayer-sales-dev-orchestrator) ;;
+            *) exit 1 ;;
+          esac
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-south-1
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          role-duration-seconds: 900
+      - name: Check package and compare-and-swap Lambda code
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          bucket="launchlayer-sales-dev-${AWS_ACCOUNT}-ap-south-1"
+          key="releases/$FUNCTION/$CANDIDATE.zip"
+          size="$(aws s3api head-object --bucket "$bucket" --key "$key" --version-id "$VERSION" --expected-bucket-owner "$AWS_ACCOUNT" --query ContentLength --output text)"
+          [[ "$size" =~ ^[0-9]+$ ]]
+          (( size > 0 && size <= 50000000 ))
+          aws s3api get-object --bucket "$bucket" --key "$key" --version-id "$VERSION" --expected-bucket-owner "$AWS_ACCOUNT" "$tmp/package.zip" >/dev/null
+          printf '%s  %s\n' "$CANDIDATE" "$tmp/package.zip" | sha256sum --check --status
+          expected_b64="$(python3 -c 'import base64,sys; print(base64.b64encode(bytes.fromhex(sys.argv[1])).decode())' "$EXPECTED")"
+          candidate_b64="$(python3 -c 'import base64,sys; print(base64.b64encode(bytes.fromhex(sys.argv[1])).decode())' "$CANDIDATE")"
+          read -r live revision state update < <(aws lambda get-function-configuration --function-name "$FUNCTION" --query '[CodeSha256,RevisionId,State,LastUpdateStatus]' --output text)
+          if [[ "$live" != "$expected_b64" || "$state" != Active || "$update" != Successful ]]; then
+            echo "::error::Live code or function state differs from reviewed baseline"
+            exit 1
+          fi
+          aws lambda update-function-code --function-name "$FUNCTION" --revision-id "$revision" --zip-file "fileb://$tmp/package.zip" --query CodeSha256 --output text
+          aws lambda wait function-updated --function-name "$FUNCTION"
+          read -r live state update < <(aws lambda get-function-configuration --function-name "$FUNCTION" --query '[CodeSha256,State,LastUpdateStatus]' --output text)
+          [[ "$live" == "$candidate_b64" && "$state" == Active && "$update" == Successful ]]
+          echo "Verified deployed checksum. No invocation, IAM change or automatic retry performed."

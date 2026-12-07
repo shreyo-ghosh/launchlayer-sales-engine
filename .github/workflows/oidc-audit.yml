@@ -1,0 +1,62 @@
+name: AWS OIDC and scheduler audit
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/oidc-audit.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: terraform-plan
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check required repository variables
+        env:
+          ROLE: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
+        run: |
+          test -n "$ROLE" && test -n "$ACCOUNT" || {
+            echo "::error::Configure AWS_PLAN_ROLE_ARN and AWS_ACCOUNT_ID first"
+            exit 1
+          }
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ap-south-1
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          role-duration-seconds: 900
+      - name: Verify identity and live worker/orchestrator checksums
+        run: |
+          aws sts get-caller-identity --query Arn --output text
+          for role in worker orchestrator; do
+            aws lambda get-function --function-name "launchlayer-sales-dev-$role" \
+              --query 'Configuration.{Name:FunctionName,CodeSha256:CodeSha256,State:State,LastUpdateStatus:LastUpdateStatus}' --output json
+          done
+      - name: Check current schedule without changing it
+        run: |
+          aws events describe-rule --name launchlayer-sales-dev-micro \
+            --query '{State:State,Schedule:ScheduleExpression}' --output json
+          python3 - <<'PY'
+          import json, subprocess
+          result=json.loads(subprocess.check_output(["aws","events","list-targets-by-rule","--rule","launchlayer-sales-dev-micro","--output","json"]))
+          found=False
+          for target in result["Targets"]:
+              if not target["Arn"].endswith(":launchlayer-sales-dev-orchestrator"):
+                  continue
+              static=target.get("Input","")
+              transformed=target.get("InputTransformer",{}).get("InputTemplate","")
+              print("Orchestrator target present; input type:", "transformer" if transformed else "static" if static else "event")
+              import re
+              configured=bool(re.search(r'"action"\s*:\s*"avengers_review"',static or transformed) and re.search(r'"dry_run"\s*:\s*true',static or transformed))
+              print("Review action and dry_run found:", configured)
+              found |= configured
+          if not found:
+              print("::warning::Existing schedule needs review; no changes made")
+          PY
