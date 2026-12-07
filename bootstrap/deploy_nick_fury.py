@@ -142,7 +142,7 @@ def main():
                 raise SystemExit("STOP: unexpected Captain America change "+item["address"])
             if args.hawkeye and not args.captain_america and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_iam_role_policy.manager","aws_cloudwatch_log_group.hawkeye","aws_iam_role.hawkeye","aws_iam_role_policy.hawkeye","aws_lambda_function.hawkeye","aws_lambda_function_event_invoke_config.hawkeye","aws_iam_role_policy.dispatch_delivery"}:
                 raise SystemExit("STOP: unexpected Hawkeye change "+item["address"])
-            if args.iron_man and not args.hawkeye and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.iron_man","aws_iam_role.iron_man","aws_iam_role_policy.iron_man","aws_lambda_function.iron_man","aws_lambda_function_event_invoke_config.iron_man","aws_iam_role_policy.dispatch_quality"}:
+            if args.iron_man and not (args.hawkeye or args.captain_america) and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.iron_man","aws_iam_role.iron_man","aws_iam_role_policy.iron_man","aws_lambda_function.iron_man","aws_lambda_function_event_invoke_config.iron_man","aws_iam_role_policy.dispatch_quality"}:
                 raise SystemExit("STOP: unexpected Iron Man change "+item["address"])
             if args.spiderman and not (args.iron_man or args.hawkeye or args.captain_america) and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.spiderman","aws_iam_role.spiderman","aws_iam_role_policy.spiderman","aws_lambda_function.spiderman","aws_lambda_function_event_invoke_config.spiderman","aws_iam_role_policy.dispatch_content"}:
                 raise SystemExit("STOP: unexpected Spider-Man change "+item["address"])
@@ -271,7 +271,7 @@ def main():
                 print("PASS: live Gemini drafts accepted by Nick Fury; quality status:",plan["tasks"][3]["status"])
             else:
                 print("CONTENT NOT ACCEPTED:",plan["tasks"][2]["status"],"- no fabricated completion")
-    if args.iron_man and not args.hawkeye:
+    if args.iron_man and not (args.hawkeye or args.captain_america):
         table=session.resource("dynamodb").Table("launchlayer-friday-next")
         day=result["day"]
         if plan["tasks"][2]["status"]!="COMPLETE":
