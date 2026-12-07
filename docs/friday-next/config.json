@@ -1,0 +1,6 @@
+{
+  "domain": "https://launchlayer-friday-197517025619.auth.ap-south-1.amazoncognito.com",
+  "client_id": "6bdf9208s7ck2oefk0uben2qoc",
+  "endpoint": "https://p42hd7ku10.execute-api.ap-south-1.amazonaws.com/chat",
+  "redirect": "https://shreyo-ghosh.github.io/launchlayer-sales-engine/friday-next/"
+}
