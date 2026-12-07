@@ -75,12 +75,14 @@ jobs:
                   raise ValueError()
               with zipfile.ZipFile(io.BytesIO(raw)) as z:
                   print("Application module paths:", ", ".join(sorted(n for n in z.namelist() if n.endswith(".py") and ("/" not in n or n.startswith("engine/")) and len(n)<120)[:80]))
-                  candidates=[n for n in z.namelist() if n.endswith(".py") and ("/" not in n or n.startswith("engine/")) and any(w in n.lower() for w in ("approval","execution","buyer","sales","gmail_review","native_crm","worker"))]
+                  candidates=[n for n in z.namelist() if n.endswith(".py") and ("/" not in n or n.startswith("engine/")) and any(w in n.lower() for w in ("approval","execution","buyer","sales","gmail_review","native_crm","worker","engine.py","acquisition","avengers_review","content_qa","ironman_review","growth","instagram_review","youtube_review"))]
                   for module in sorted(candidates)[:18]:
                       if z.getinfo(module).file_size>500_000:
                           raise ValueError()
                       tree=ast.parse(z.read(module))
                       print(module, "present")
+                      supported = sorted({n.value for n in ast.walk(tree) if isinstance(n,ast.Constant) and isinstance(n.value,str) and n.value in {"buyer_review","avengers_review","sales_status","sales_draft","sales_decision","queue","cancel","execute","send","followup","APPROVED","DRAFT","SENT","RESERVED","UNCERTAIN"}})
+                      if supported: print("  known actions/states:", ",".join(supported))
                       for node in tree.body:
                           if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)) and not node.name.startswith("_"):
                               print("  function",node.name,"parameters",",".join(a.arg for a in node.args.posonlyargs+node.args.args+node.args.kwonlyargs))
