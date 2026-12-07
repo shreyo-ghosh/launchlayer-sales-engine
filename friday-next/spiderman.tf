@@ -3,6 +3,16 @@ variable "spiderman_gemini_confirmed" {
   default = false
 }
 
+locals {
+  spiderman_gemini_policy = jsonencode([
+    { Effect = "Allow", Action = "ssm:GetParameter", Resource = "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/gemini/api-key" }
+  ])
+  spiderman_nova_policy = jsonencode([
+    { Effect = "Allow", Action = "bedrock:InvokeModel", Resource = "arn:aws:bedrock:ap-south-1:${var.account_id}:inference-profile/${local.model}" },
+    { Effect = "Allow", Action = "bedrock:InvokeModel", Resource = sort(tolist(var.bedrock_destinations)), Condition = { ArnEquals = { "bedrock:InferenceProfileArn" = "arn:aws:bedrock:ap-south-1:${var.account_id}:inference-profile/${local.model}" } } }
+  ])
+}
+
 resource "aws_cloudwatch_log_group" "spiderman" {
   name              = "/aws/lambda/${local.name}-spiderman"
   retention_in_days = 7
@@ -24,12 +34,7 @@ resource "aws_iam_role_policy" "spiderman" {
     Statement = concat([
       { Effect = "Allow", Action = ["dynamodb:PutItem"], Resource = aws_dynamodb_table.chat.arn, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["spiderman#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.spiderman.arn}:*" }
-      ], jsondecode(var.spiderman_gemini_confirmed ? jsonencode([
-      { Effect = "Allow", Action = "ssm:GetParameter", Resource = "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/gemini/api-key" }
-      ]) : jsonencode([
-      { Effect = "Allow", Action = "bedrock:InvokeModel", Resource = "arn:aws:bedrock:ap-south-1:${var.account_id}:inference-profile/${local.model}" },
-      { Effect = "Allow", Action = "bedrock:InvokeModel", Resource = sort(tolist(var.bedrock_destinations)), Condition = { ArnEquals = { "bedrock:InferenceProfileArn" = "arn:aws:bedrock:ap-south-1:${var.account_id}:inference-profile/${local.model}" } } }
-    ])))
+    ], jsondecode(var.spiderman_gemini_confirmed ? local.spiderman_gemini_policy : local.spiderman_nova_policy))
   })
 }
 
