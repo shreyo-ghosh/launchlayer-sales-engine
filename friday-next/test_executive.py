@@ -1,4 +1,7 @@
 import json
+import importlib.util
+from pathlib import Path
+import tempfile
 import unittest
 from datetime import datetime,timedelta
 from unittest.mock import patch
@@ -61,6 +64,31 @@ class ExecutiveTests(unittest.TestCase):
     def test_identity_separated_from_workflow(self):
         t=Table();p=t.plan(DAY);p["tasks"][0]["owner"]="wrong";t.store(p)
         with self.assertRaises(ValueError):chat.executive_snapshot(t,NOW)
+
+class ReleaseGuardTests(unittest.TestCase):
+    def setUp(self):
+        path=Path(__file__).resolve().parents[1]/"bootstrap"/"deploy_friday_next.py"
+        spec=importlib.util.spec_from_file_location("friday_release",path)
+        self.release=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.release)
+    def test_temporary_identity_override(self):
+        with tempfile.TemporaryDirectory() as directory,patch.object(self.release,"MODULE",Path(directory)):
+            path=Path(directory)/"executive_release_override.tf"
+            with self.release.preserve_identity():
+                content=path.read_text()
+                self.assertIn("ignore_changes = [provider_details]",content)
+                self.assertIn("ignore_changes = [filename, source_code_hash]",content)
+            self.assertFalse(path.exists())
+    def test_code_only_guard(self):
+        before={"source_code_hash":"old","handler":"chat.handler","architectures":["arm64"],"environment":[{"variables":{"CLIENT_ID":"fixed"}}]}
+        after={**before,"source_code_hash":"new","architectures":None}
+        self.release.assert_code_only({"before":before,"after":after,"after_unknown":{"architectures":True}})
+        with self.assertRaises(SystemExit):
+            self.release.assert_code_only({"before":before,"after":{**after,"handler":"wrong"},"after_unknown":{"architectures":True}})
+        with self.assertRaises(SystemExit):
+            self.release.assert_code_only({"before":before,"after":{**before,"architectures":["x86_64"]},"after_unknown":{}})
+        with self.assertRaises(SystemExit):
+            self.release.assert_code_only({"before":before,"after":{**before,"environment":None},"after_unknown":{"environment":True}})
 
 if __name__=="__main__":
     unittest.main()
