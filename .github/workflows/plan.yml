@@ -26,6 +26,21 @@ jobs:
       - run: python -m pip install boto3
       - run: python -m unittest discover -s friday-next -v
       - run: node --check docs/friday-next/app.js
+      - name: Check restored dashboard inline JavaScript and controls
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          html=Path("friday-next/dashboard.html").read_text()
+          scripts=re.findall(r"<script>(.*?)</script>",html,re.S)
+          assert len(scripts)==1
+          ids=re.findall(r'\bid="([^"]+)"',html)
+          assert len(ids)==len(set(ids))
+          assert "Meet the Avengers" in html and "Mission control" in html
+          assert "Sign in with Google" in html and "Operational snapshot unavailable" in html
+          Path("/tmp/friday-dashboard.js").write_text(scripts[0])
+          PY
+          node --check /tmp/friday-dashboard.js
       - run: terraform -chdir=friday-next fmt -check
       - run: |
           terraform -chdir=friday-next init -backend=false -input=false
