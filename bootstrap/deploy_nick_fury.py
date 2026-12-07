@@ -27,7 +27,12 @@ def main():
     parser.add_argument("--hawkeye",action="store_true",help="Deploy distribution readiness and explicit company-page publishing")
     parser.add_argument("--captain-america",action="store_true",help="Deploy community monitoring and reply review")
     parser.add_argument("--vision",action="store_true",help="Deploy commercial attribution and analytics")
+    parser.add_argument("--buyer-upgrade",action="store_true",help="Upgrade only Black Widow and manager buyer discovery")
     args=parser.parse_args()
+    if args.buyer_upgrade:
+        if any((args.black_widow,args.doctor_strange,args.spiderman,args.iron_man,args.hawkeye,args.captain_america,args.vision)):
+            raise SystemExit("STOP: buyer upgrade must be used alone")
+        args.vision=True
     if (MODULE/"vision.tf").exists() and not args.vision:
         raise SystemExit("STOP: this revision includes Vision; use --vision")
     if (MODULE/"captain_america.tf").exists() and not (args.captain_america or args.vision):
@@ -145,7 +150,10 @@ def main():
             actions=item["change"]["actions"]
             if item["type"] not in allowed or "delete" in actions:
                 raise SystemExit("STOP: unexpected change "+item["address"])
-            if args.vision and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.vision","aws_iam_role.vision","aws_iam_role_policy.vision","aws_lambda_function.vision","aws_lambda_function_event_invoke_config.vision","aws_iam_role_policy.dispatch_attribution"}:
+            if args.buyer_upgrade and actions!=["no-op"] and (actions!=["update"] or item["address"] not in {"aws_lambda_function.manager","aws_iam_role_policy.manager","aws_lambda_function.black_widow","aws_iam_role_policy.black_widow"}):
+                print("SAFE PLAN BLOCKER:",item["address"],actions,flush=True)
+                raise SystemExit("STOP: unexpected buyer upgrade change")
+            if args.vision and not args.buyer_upgrade and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.vision","aws_iam_role.vision","aws_iam_role_policy.vision","aws_lambda_function.vision","aws_lambda_function_event_invoke_config.vision","aws_iam_role_policy.dispatch_attribution"}:
                 raise SystemExit("STOP: unexpected Vision change "+item["address"])
             if args.captain_america and not args.vision and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.captain_america","aws_iam_role.captain_america","aws_iam_role_policy.captain_america","aws_lambda_function.captain_america","aws_lambda_function_event_invoke_config.captain_america","aws_iam_role_policy.dispatch_engagement"}:
                 raise SystemExit("STOP: unexpected Captain America change "+item["address"])
@@ -165,7 +173,7 @@ def main():
             return
         # Explicit --apply authorizes the validated saved plan; no interactive prompt.
         run("apply","-input=false","-no-color",path)
-    print("DEPLOYED: Vision and independent attribution dispatch; other specialists unchanged" if args.vision else "DEPLOYED: Captain America and independent manager engagement dispatch; other specialists unchanged" if args.captain_america else "DEPLOYED: Hawkeye and manager read-only distribution checks; other specialists unchanged" if args.hawkeye else "DEPLOYED: Iron Man and manager quality dispatch; previous specialists unchanged" if args.iron_man else "DEPLOYED: Spider-Man and manager content dispatch; existing specialists unchanged" if args.spiderman else "DEPLOYED: Doctor Strange and manager strategy dispatch; Black Widow and legacy agents unchanged" if args.doctor_strange else "DEPLOYED: Black Widow and Nick Fury research dispatch; legacy agents unchanged" if args.black_widow else "DEPLOYED: Nick Fury only; existing FRIDAY and agents unchanged")
+    print("DEPLOYED: independent buyer discovery; other specialists unchanged" if args.buyer_upgrade else "DEPLOYED: Vision and independent attribution dispatch; other specialists unchanged" if args.vision else "DEPLOYED: Captain America and independent manager engagement dispatch; other specialists unchanged" if args.captain_america else "DEPLOYED: Hawkeye and manager read-only distribution checks; other specialists unchanged" if args.hawkeye else "DEPLOYED: Iron Man and manager quality dispatch; previous specialists unchanged" if args.iron_man else "DEPLOYED: Spider-Man and manager content dispatch; existing specialists unchanged" if args.spiderman else "DEPLOYED: Doctor Strange and manager strategy dispatch; Black Widow and legacy agents unchanged" if args.doctor_strange else "DEPLOYED: Black Widow and Nick Fury research dispatch; legacy agents unchanged" if args.black_widow else "DEPLOYED: Nick Fury only; existing FRIDAY and agents unchanged")
     fn=session.client("lambda")
     response=fn.invoke(FunctionName="launchlayer-nick-fury",InvocationType="RequestResponse",
                        Payload=json.dumps({"action":"nick_fury_tick"}).encode())
@@ -353,6 +361,30 @@ def main():
             else:
                 print("ENGAGEMENT ACCEPTANCE PENDING:",plan["tasks"][6]["status"])
         print("NO EMAILS SENT; NO POSTS OR REPLIES PUBLISHED BY DEPLOYMENT")
+    elif args.buyer_upgrade:
+        table=session.resource("dynamodb").Table("launchlayer-friday-next")
+        day=result["day"]
+        key="nickfury#buyers#"+day
+        # A manual first observation is explicitly read-only at external sources.
+        if not table.get_item(Key={"pk":key},ConsistentRead=True).get("Item"):
+            from botocore.config import Config
+            client=session.client("lambda",config=Config(retries={"total_max_attempts":1},read_timeout=65))
+            response=client.invoke(FunctionName="launchlayer-black-widow",InvocationType="RequestResponse",Payload=json.dumps({"action":"black_widow_buyers","day":day}).encode())
+            if response.get("FunctionError"):
+                raise SystemExit("STOP: buyer discovery invocation failed")
+        end=time.monotonic()+65
+        record={}
+        while time.monotonic()<end:
+            record=json.loads(table.get_item(Key={"pk":key},ConsistentRead=True).get("Item",{}).get("data","{}"))
+            if record.get("status") in ("OBSERVED","BLOCKED"):
+                break
+            time.sleep(2)
+        report=record.get("report",{})
+        coverage=report.get("coverage",{})
+        print("LIVE BUYER DISCOVERY:",json.dumps({"status":record.get("status"),"candidates":len(report.get("candidates",[])),"queries_available":sum(v=="OK" for v in coverage.values()),"queries_total":len(coverage)}))
+        if record.get("status")!="OBSERVED":
+            raise SystemExit("STOP: live buyer discovery not accepted; no outbound actions")
+        print("PASS: independent buyer discovery observation persisted; no emails or posts sent")
     elif args.vision:
         table=session.resource("dynamodb").Table("launchlayer-friday-next")
         day=result["day"]
