@@ -256,6 +256,16 @@ async function refreshNickFury(){
     for(const limit of brief.limitations)details.append(node('p',limit,'muted'));
     row.append(details)
    }
+   if(t.stage==='content'&&Array.isArray(t.result?.drafts)){
+    const details=node('details','');details.open=true;
+    details.append(node('summary','Spider-Man · Gemini campaign content'),node('p',t.result.evidence.model+' · Private drafts — technical review pending','muted'));
+    for(const draft of t.result.drafts){
+     details.append(node('h3',draft.channel+' · '+draft.title),node('p',draft.copy));
+     for(let i=0;i<draft.cards.length;i++){details.append(node('strong','Scene '+(i+1)+' · '+draft.cards[i]),node('p',draft.narration[i]))}
+     details.append(node('strong','Visual brief'),node('p',draft.visual_brief,'muted'));
+    }
+    row.append(details)
+   }
   }
   if(plan.escalations.length){issues.append(node('h3','Escalations'));for(const e of plan.escalations)issues.append(node('p',e.owner+' · '+e.reason,'muted'))}
  }catch(e){if(access===token){el('nickFuryState').textContent='Manager status unavailable; no execution verified ('+e.message+').';el('nickFuryTasks').replaceChildren();el('nickFuryEscalations').replaceChildren()}}
