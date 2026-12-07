@@ -18,7 +18,7 @@ resource "aws_iam_role_policy" "black_widow" {
     Version = "2012-10-17"
     Statement = [
       { Effect = "Allow", Action = "dynamodb:GetItem", Resource = local.workflow, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["nickfury#plan#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
-      { Effect = "Allow", Action = "dynamodb:PutItem", Resource = local.workflow, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["nickfury#result#*#research"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
+      { Effect = "Allow", Action = "dynamodb:PutItem", Resource = local.workflow, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["nickfury#result#*#research", "nickfury#buyers#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.black_widow.arn}:*" }
     ]
   })
@@ -37,7 +37,7 @@ resource "aws_lambda_function" "black_widow" {
   architectures    = ["arm64"]
   handler          = "black_widow.handler"
   memory_size      = 128
-  timeout          = 45
+  timeout          = 50
   filename         = data.archive_file.black_widow.output_path
   source_code_hash = data.archive_file.black_widow.output_base64sha256
   environment {
