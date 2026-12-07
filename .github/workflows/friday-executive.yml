@@ -1,0 +1,47 @@
+name: FRIDAY executive acceptance
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'friday-next/**'
+      - 'bootstrap/deploy_friday_next.py'
+      - 'docs/friday-next/index.html'
+      - '.github/workflows/friday-executive.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.13.3'
+      - run: python -m pip install boto3
+      - run: python -m unittest discover -s friday-next -p 'test_chat.py' -v
+      - run: python -m unittest discover -s friday-next -p 'test_executive.py' -v
+      - run: python -m py_compile bootstrap/deploy_friday_next.py
+      - name: Validate executive interface
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          html=Path("docs/friday-next/index.html").read_text()
+          ids=re.findall(r'\bid="([^"]+)"',html)
+          assert len(ids)==len(set(ids))
+          assert "executive_status" in html and "executivePanel" in html
+          scripts=re.findall(r"<script>(.*?)</script>",html,re.S)
+          assert len(scripts)==1
+          Path("/tmp/friday-executive.js").write_text(scripts[0])
+          PY
+          node --check /tmp/friday-executive.js
+      - run: terraform -chdir=friday-next fmt -check
+      - run: |
+          terraform -chdir=friday-next init -backend=false -input=false
+          terraform -chdir=friday-next validate
