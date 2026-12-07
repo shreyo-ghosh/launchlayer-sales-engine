@@ -61,11 +61,13 @@ def readiness(api):
         item=matches[0] if len(matches)==1 else {}
         health=item.get("tokenStatus")
         connection=item.get("connectionStatus")
-        remaining=quota.get(target)
+        remaining=monthly.get("remaining") if monthly.get("scope")=="account" else quota.get(target)
         active=connection=="active" and health in ("valid","expiring_soon")
         results[channel]={"target":target,"connected":len(matches)==1,"connection_status":connection if connection in ("active","reconnect_required") else "UNKNOWN",
                           "token_status":health if health in ("valid","expiring_soon","expired","unknown") else "unknown",
                           "remaining_monthly":remaining if type(remaining) is int and remaining>=0 else None,
+                          "quota_scope":monthly.get("scope") if monthly.get("scope") in ("account","connection") else "unknown",
+                          "scheduled_remaining":ctx.get("quotas",{}).get("scheduledPosts",{}).get("remaining"),
                           "ready":active and ctx.get("features",{}).get("publishing") is True and type(remaining) is int and remaining>0,
                           "media_status":"TEXT_SUPPORTED" if channel=="LinkedIn" else "RENDERED_VIDEO_REQUIRED"}
     return results
@@ -139,8 +141,13 @@ def publish(table,day,now,api,legacy_disabled,approval_hash):
     copy,fingerprint=reviewed_copy(current_plan(table,day),day)
     if approval_hash!=fingerprint:
         return {"status":"BLOCKED","reason":"approval fingerprint mismatch"}
-    if not readiness(api)["LinkedIn"]["ready"]:
+    ready=readiness(api)["LinkedIn"]
+    if not ready["ready"]:
         return {"status":"BLOCKED","reason":"company-page connection or quota not confirmed"}
+    # Publish Now does not need a slot, but require legacy queue to be empty for cutover.
+    ctx=api("account-context")["context"]
+    if ctx.get("quotas",{}).get("scheduledPosts",{}).get("used")!=0:
+        return {"status":"BLOCKED","reason":"existing scheduled posts must be reconciled before cutover"}
     key=delivery_key(day);expiry=int(now.timestamp())+TTL
     base={"day":day,"channel":"LinkedIn","target":LINKEDIN,"draft_fingerprint":fingerprint,"approved_at":now.isoformat(),"copy_sha256":digest(copy)}
     try:
