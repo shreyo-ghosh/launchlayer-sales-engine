@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import urllib.request
 import urllib.error
 import boto3
@@ -19,7 +20,10 @@ MODULE=Path(__file__).resolve().parent.parent/"nick-fury"
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--apply",action="store_true")
+    parser.add_argument("--black-widow",action="store_true",help="Deploy the Black Widow research handoff")
     args=parser.parse_args()
+    if (MODULE/"black_widow.tf").exists() and not args.black_widow:
+        raise SystemExit("STOP: this revision includes Black Widow; use --black-widow")
     session=boto3.Session(region_name=REGION)
     caller=session.client("sts").get_caller_identity()
     if caller["Account"]!=ACCOUNT or caller["Arn"].endswith(":root"):
@@ -75,14 +79,17 @@ def main():
             actions=item["change"]["actions"]
             if item["type"] not in allowed or "delete" in actions:
                 raise SystemExit("STOP: unexpected change "+item["address"])
+            if args.black_widow and actions!=["no-op"] and item["address"] not in {"aws_lambda_function.manager","aws_cloudwatch_log_group.black_widow","aws_iam_role.black_widow","aws_iam_role_policy.black_widow","aws_lambda_function.black_widow","aws_lambda_function_event_invoke_config.black_widow","aws_iam_role_policy.dispatch_research"}:
+                raise SystemExit("STOP: unexpected Black Widow change "+item["address"])
             print(item["address"],",".join(actions))
         if not args.apply:
             print("PLAN ONLY")
             return
-        if input("Type DEPLOY NICK FURY: ").strip()!="DEPLOY NICK FURY":
+        approval="DEPLOY BLACK WIDOW" if args.black_widow else "DEPLOY NICK FURY"
+        if input("Type "+approval+": ").strip()!=approval:
             raise SystemExit("Cancelled")
         run("apply","-input=false","-no-color",path)
-    print("DEPLOYED: Nick Fury only; existing FRIDAY and agents unchanged")
+    print("DEPLOYED: Black Widow and Nick Fury research dispatch; legacy agents unchanged" if args.black_widow else "DEPLOYED: Nick Fury only; existing FRIDAY and agents unchanged")
     fn=session.client("lambda")
     response=fn.invoke(FunctionName="launchlayer-nick-fury",InvocationType="RequestResponse",
                        Payload=json.dumps({"action":"nick_fury_tick"}).encode())
@@ -107,6 +114,33 @@ def main():
             raise SystemExit("STOP: expected HTTP 401; got "+str(e.code)) from None
     print("PASS: unauthenticated status request rejected")
     print("LIVE MANAGER RESULT:",json.dumps(result))
+    if args.black_widow:
+        table=session.resource("dynamodb").Table("launchlayer-friday-next")
+        key="nickfury#result#"+result["day"]+"#research"
+        if plan["tasks"][0]["status"]=="WAITING":
+            print("RESEARCH NOT DUE: scheduled at 07:15 IST; no live research acceptance yet")
+        else:
+            end=time.monotonic()+65
+            record={}
+            while time.monotonic()<end:
+                item=table.get_item(Key={"pk":key},ConsistentRead=True).get("Item",{})
+                record=json.loads(item.get("data","{}"))
+                if record.get("status") in ("COMPLETE","BLOCKED","FAILED"):
+                    break
+                time.sleep(3)
+            if record.get("status") not in ("COMPLETE","BLOCKED","FAILED"):
+                raise SystemExit("STOP: research result not available; check CloudWatch privately")
+            report=record.get("report",{})
+            print("LIVE RESEARCH RESULT:",json.dumps({"status":record["status"],"discussions":len(report.get("discussions",[])),"official_updates":len(report.get("official_updates",[])),"buyer_candidates":len(report.get("buyer_candidates",[])),"coverage":report.get("coverage",{}),"reason":record.get("reason")}))
+            response=fn.invoke(FunctionName="launchlayer-nick-fury",InvocationType="RequestResponse",Payload=json.dumps({"action":"nick_fury_tick"}).encode())
+            if response.get("FunctionError"):
+                raise SystemExit("STOP: manager reconciliation failed")
+            print("RECONCILED MANAGER:",response["Payload"].read().decode())
+            plan=json.loads(table.get_item(Key={"pk":"nickfury#plan#"+result["day"]},ConsistentRead=True)["Item"]["data"])
+            if record["status"]=="COMPLETE" and plan["tasks"][0]["status"]=="COMPLETE":
+                print("PASS: live research accepted by Nick Fury; strategy status:",plan["tasks"][1]["status"])
+            else:
+                print("RESEARCH NOT ACCEPTED:",plan["tasks"][0]["status"],"- no fabricated completion")
     print("NO EMAILS SENT; NO POSTS PUBLISHED; NO MODEL CALLS")
 
 if __name__=="__main__":
