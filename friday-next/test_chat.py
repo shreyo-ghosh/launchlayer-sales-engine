@@ -65,5 +65,27 @@ class MemoryTests(unittest.TestCase):
     def test_no_tool_execution(self):
         self.assertIn("cannot execute external actions",chat.SYSTEM)
 
+class OperationsTests(unittest.TestCase):
+    def test_direct_sales_answer(self):
+        result = chat.metric_answer("what are my sales figures?", {"sales":"HubSpot · 2 closed won · 1 attributed · INR 50,000.00"})
+        self.assertIn("INR 50,000.00", result)
+        self.assertIn("not a live provider query", result)
+        self.assertIn("cannot confirm revenue", chat.metric_answer("what are my sales figures?", {}))
+        self.assertIsNone(chat.metric_answer("write a sales strategy", {}))
+
+    def test_ledger_aggregates(self):
+        data = {"sales":"HubSpot · 0 closed won", "posts":[{"channel":"LinkedIn","state":"published"},{"channel":"LinkedIn","state":"queued"}],
+                "orders":[{"status":"queued"}], "contact":"not exposed to model"}
+        result = chat.business_context(data)
+        self.assertEqual(result["channels"]["LinkedIn"], {"published":1,"other":1})
+        self.assertEqual(result["queued_orders"],1)
+        self.assertNotIn("contact",result)
+
+    def test_missing_ledger_is_not_zero(self):
+        with self.assertRaises(LookupError):
+            chat.operational_snapshot(FakeTable())
+        with self.assertRaises(ValueError):
+            chat.operational_snapshot(FakeTable({"data":"{}"}))
+
 if __name__ == "__main__":
     unittest.main()
