@@ -132,3 +132,13 @@ def handler(event, context):
     except Exception:
         # Never log credentials, raw claims, prompts, conversations or upstream errors.
         return reply(502,{"error":"FRIDAY is unavailable; no automatic retry"})
+
+
+def signup(event, context):
+    attrs = event.get("request", {}).get("userAttributes", {})
+    if (event.get("triggerSource") != "PreSignUp_ExternalProvider"
+            or not str(event.get("userName", "")).lower().startswith("google_")
+            or attrs.get("email") != MAILBOX
+            or str(attrs.get("email_verified")).lower() != "true"):
+        raise PermissionError("Only the verified business Google account is permitted")
+    return event
