@@ -245,6 +245,17 @@ async function refreshNickFury(){
      row.append(details)
     }
    }
+   if(t.stage==='strategy'&&t.result?.brief){
+    const brief=t.result.brief,details=node('details','');details.open=true;
+    details.append(node('summary','Doctor Strange · campaign strategy'),node('p',brief.selected_signal.title,'muted'));
+    for(const [label,value] of [['Audience',brief.audience],['Offer',brief.offer],['Objective',brief.campaign_objective],['Problem hypothesis',brief.problem_hypothesis],['Creative direction',brief.creative_direction],['Call to action',brief.cta],['Experiment',brief.experiment.hypothesis],['Measurement',brief.measurement.primary]]){
+     details.append(node('strong',label),node('p',value,'muted'))
+    }
+    for(const [channel,direction] of Object.entries(brief.channels)){details.append(node('h3',channel+' · '+direction.format),node('p',direction.direction))}
+    details.append(node('p','Observation windows: '+brief.measurement.windows_hours.join(', ')+' hours. No baseline assumed.','muted'));
+    for(const limit of brief.limitations)details.append(node('p',limit,'muted'));
+    row.append(details)
+   }
   }
   if(plan.escalations.length){issues.append(node('h3','Escalations'));for(const e of plan.escalations)issues.append(node('p',e.owner+' · '+e.reason,'muted'))}
  }catch(e){if(access===token){el('nickFuryState').textContent='Manager status unavailable; no execution verified ('+e.message+').';el('nickFuryTasks').replaceChildren();el('nickFuryEscalations').replaceChildren()}}
