@@ -107,6 +107,17 @@ def evidence_valid(task,result,done,now):
             return False
         if e["source_urls"]!=[x.get("url") for x in signals] or e["topic"]!=signals[0].get("topic") or e["observed_at"]!=report.get("observed_at"):
             return False
+    if stage=="strategy":
+        brief=result.get("brief")
+        if not isinstance(brief,dict) or digest(brief)!=e.get("brief_sha256"):
+            return False
+        research=done["research"]
+        if e.get("research_sha256")!=research["evidence"]["report_sha256"] or brief.get("research_sha256")!=e["research_sha256"]:
+            return False
+        if brief.get("selected_signal") not in research["report"]["discussions"] or brief.get("source_urls")!=[brief["selected_signal"]["url"]]:
+            return False
+        if any(brief.get(k)!=e[k] for k in ("audience","offer","campaign_objective")) or set(brief.get("channels",{}))!={"LinkedIn","Instagram","YouTube"}:
+            return False
     if stage=="content":
         if e["provider"]!="Gemini" or not valid_hash(e["draft_fingerprint"]) or not isinstance(e["channels"],list) or set(e["channels"])!={"LinkedIn","Instagram","YouTube"}:
             return False
@@ -228,13 +239,16 @@ def handler(event,context):
     db=boto3.resource("dynamodb")
     table=db.Table(os.environ["WORKFLOW_TABLE"])
     result=tick(table,db.Table(os.environ["LEGACY_TABLE"]),now)
-    if result.get("status")=="MANAGED" and result.get("next_assignment")=="research" and os.environ.get("BLACK_WIDOW_FUNCTION"):
-        if read_result(table,result["day"],"research") is None:
+    dispatch={"research":("BLACK_WIDOW_FUNCTION","black_widow_research"),"strategy":("DOCTOR_STRANGE_FUNCTION","doctor_strange_strategy")}
+    stage=result.get("next_assignment")
+    if result.get("status")=="MANAGED" and stage in dispatch:
+        env,action=dispatch[stage]
+        if os.environ.get(env) and read_result(table,result["day"],stage) is None:
             try:
-                response=boto3.client("lambda").invoke(FunctionName=os.environ["BLACK_WIDOW_FUNCTION"],InvocationType="Event",
-                    Payload=json.dumps({"action":"black_widow_research","day":result["day"]}).encode())
-                result["research_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
+                response=boto3.client("lambda").invoke(FunctionName=os.environ[env],InvocationType="Event",
+                    Payload=json.dumps({"action":action,"day":result["day"]}).encode())
+                result[stage+"_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
             except Exception:
-                result["research_dispatch"]="FAILED"
+                result[stage+"_dispatch"]="FAILED"
     print(json.dumps(result))
     return result
