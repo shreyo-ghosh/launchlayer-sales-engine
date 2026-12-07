@@ -151,9 +151,14 @@ def handler(event, context):
     try:
         body = json.loads(event.get("body") or "{}")
         action = body.get("action")
-        if action not in ("history","ask","clear","status"):
+        if action not in ("history","ask","clear","status","spiderman_status"):
             return reply(400,{"error":"Unknown action"})
         table = boto3.resource("dynamodb").Table(os.environ["CHAT_TABLE"])
+        if action == "spiderman_status":
+            row = table.get_item(Key={"pk":"spiderman#latest"}, ConsistentRead=True).get("Item",{})
+            if not row.get("data") or int(row.get("expires",0)) <= int(time.time()):
+                return reply(200,{"status":"NOT_RUN","drafts":[]})
+            return reply(200,json.loads(row["data"]))
         if action == "status":
             return reply(200, read_operations(boto3.resource("dynamodb").Table(os.environ["OPERATIONS_TABLE"])))
         now = int(time.time())
