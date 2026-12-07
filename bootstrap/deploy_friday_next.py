@@ -4,6 +4,7 @@ Run only with an authorized non-root AWS administrator. No legacy resource
 changes. Secrets never enter the command line or normal output.
 """
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -48,6 +49,60 @@ def backend_config():
     # Use typed HCL for list-valued settings instead of CLI string coercion.
     return "\n".join((f"bucket = {json.dumps(BUCKET)}",f"key = {json.dumps(STATE_KEY)}",f"region = {json.dumps(REGION)}",
         "encrypt = true","use_lockfile = true",f"allowed_account_ids = [{json.dumps(ACCOUNT)}]"))+"\n"
+
+
+
+@contextmanager
+def preserve_identity():
+    # Release-local override only. Normal infrastructure reconciliation remains
+    # unchanged. Neither Google provider details nor signup code are in scope.
+    path=MODULE/"executive_release_override.tf"
+    with path.open("x",encoding="utf-8") as handle:
+        handle.write('resource "aws_cognito_identity_provider" "google" {\n  lifecycle {\n    ignore_changes = [provider_details]\n  }\n}\nresource "aws_lambda_function" "signup" {\n  lifecycle {\n    ignore_changes = [filename, source_code_hash]\n  }\n}\n')
+    try:
+        yield
+    finally:
+        path.unlink()
+
+
+def function_settings(config):
+    # Exclude revision, code metadata, status and other transient API fields.
+    fields=("FunctionName","Runtime","Role","Handler","Timeout","MemorySize","Architectures",
+        "Environment","VpcConfig","Layers","EphemeralStorage","LoggingConfig","TracingConfig",
+        "KMSKeyArn","DeadLetterConfig","FileSystemConfigs","PackageType","SnapStart","Description")
+    return {k:config.get(k) for k in fields}
+
+
+def known_difference(before,after,unknown):
+    # Computed attributes can be unknown while planning a code update.
+    if unknown is True:
+        return False
+    if isinstance(before,dict) and isinstance(after,dict):
+        return any(known_difference(before.get(k),after.get(k),unknown.get(k,False) if isinstance(unknown,dict) else False) for k in set(before)|set(after))
+    if isinstance(before,list) and isinstance(after,list) and len(before)==len(after):
+        return any(known_difference(a,b,unknown[i] if isinstance(unknown,list) and i<len(unknown) else False) for i,(a,b) in enumerate(zip(before,after)))
+    return before!=after
+
+
+def assert_code_only(change):
+    before=change["before"];after=change["after"];unknown=change.get("after_unknown") or {}
+    package_fields={"filename","source_code_hash"}
+    computed={"last_modified","code_sha256","source_code_size","version","qualified_arn","qualified_invoke_arn","signing_job_arn","signing_profile_version_arn","architectures","ephemeral_storage","logging_config","tracing_config"}
+    # Any known difference outside code and computed metadata is a blocker.
+    # Runtime configuration fields are still compared when their values are known.
+    metadata=computed-{"architectures","ephemeral_storage","logging_config","tracing_config"}
+    for k in sorted(set(before)|set(after)|set(unknown)):
+        if k in package_fields or k in metadata:
+            continue
+        u=unknown.get(k,False)
+        if known_difference(before.get(k),after.get(k),u):
+            raise SystemExit("STOP: unexpected FRIDAY configuration field "+k)
+        if u and k not in computed:
+            # An empty nested unknown map/list is not an unknown value.
+            def has_unknown(v):
+                return v is True or (isinstance(v,dict) and any(has_unknown(x) for x in v.values())) or (isinstance(v,list) and any(has_unknown(x) for x in v))
+            if has_unknown(u):
+                raise SystemExit("STOP: unresolved FRIDAY configuration field "+k)
 
 
 def main():
@@ -117,7 +172,11 @@ def main():
             print(f"SAFE DIAGNOSTIC: operation={cmd[0]} category={category} exit={p.returncode} free_disk_mib={free}",flush=True)
             raise SystemExit("STOP: Terraform "+cmd[0]+" failed; share only the SAFE DIAGNOSTIC line")
         return p.stdout
-    with tempfile.TemporaryDirectory(prefix="friday-private-") as directory:
+    chat_before=fn.get_function_configuration(FunctionName="launchlayer-friday-next")
+    signup_before=fn.get_function_configuration(FunctionName="launchlayer-friday-next-signup")
+    if chat_before.get("Handler")!="chat.handler" or signup_before.get("Handler")!="chat.signup":
+        raise SystemExit("STOP: existing FRIDAY handler identity mismatch")
+    with tempfile.TemporaryDirectory(prefix="friday-private-") as directory, preserve_identity():
         plan = str(Path(directory) / "preview.tfplan")
         backend=Path(directory)/"friday.s3.tfbackend"
         backend.write_text(backend_config())
@@ -144,21 +203,15 @@ def main():
             if isinstance(unknown,dict):
                 fields=sorted(set(fields)|{k for k,v in unknown.items() if v})
             print("PLAN CHANGE:",json.dumps({"resource":item["address"],"actions":actions,"fields":fields}),flush=True)
-        allowed={"aws_lambda_function.chat","aws_lambda_function.signup","aws_iam_role_policy.chat"}
+        allowed={"aws_lambda_function.chat","aws_iam_role_policy.chat"}
         unexpected=[(address,actions) for address,actions in changes if actions!=["no-op"] and (address not in allowed or actions!=["update"])]
         if unexpected:
             print("SAFE PLAN BLOCKERS:",json.dumps([{"resource":a,"actions":v} for a,v in unexpected]),flush=True)
             raise SystemExit("STOP: unexpected plan changes; share only PLAN CHANGE and SAFE PLAN BLOCKERS lines")
-        # Signup shares the chat archive. Permit only code-package changes, not its identity settings.
-        for change in doc.get("resource_changes",[]):
-            if change.get("address")=="aws_lambda_function.signup" and change["change"]["actions"]==["update"]:
-                before,after=change["change"]["before"],change["change"]["after"]
-                for field in ("function_name","role","handler","runtime","architectures","memory_size","timeout","environment","vpc_config","layers"):
-                    if before.get(field)!=after.get(field):
-                        print("SAFE PLAN BLOCKERS: signup configuration field "+field,flush=True)
-                        raise SystemExit("STOP: signup configuration changed")
-        # Cognito identity configuration, standalone content generation and schedules are not in scope.
-        print("PASS: executive plan limited to existing FRIDAY code and chat policy",flush=True)
+        for item in doc.get("resource_changes",[]):
+            if item.get("address")=="aws_lambda_function.chat" and item["change"]["actions"]==["update"]:
+                assert_code_only(item["change"])
+        print("PASS: plan limited to FRIDAY chat code and chat policy; Cognito and signup unchanged",flush=True)
         if not args.apply:
             print("PLAN ONLY. No resources changed.")
             return
@@ -168,6 +221,12 @@ def main():
         # Only explicitly approved public client configuration fields.
         print("PUBLIC_BROWSER_CONFIG="+json.dumps({k:config[k] for k in ("domain","client_id","endpoint","redirect")}))
         current=fn.get_function_configuration(FunctionName="launchlayer-friday-next")
+        if function_settings(current)!=function_settings(chat_before):
+            raise SystemExit("STOP: FRIDAY runtime settings differ after apply; inspect privately")
+        signup_after=fn.get_function_configuration(FunctionName="launchlayer-friday-next-signup")
+        if function_settings(signup_after)!=function_settings(signup_before) or signup_after.get("CodeSha256")!=signup_before.get("CodeSha256"):
+            raise SystemExit("STOP: existing signup changed; inspect privately")
+        print("PASS: FRIDAY runtime settings and existing signup code unchanged")
         if current.get("State")!="Active" or current.get("LastUpdateStatus")!="Successful":
             raise SystemExit("STOP: chat update not confirmed")
         response=fn.invoke(FunctionName="launchlayer-friday-next",InvocationType="RequestResponse",Payload=b'{"action":"friday_executive_preview"}')
