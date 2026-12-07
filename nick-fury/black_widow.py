@@ -169,9 +169,15 @@ def research(now,search=hn,feed=official_feed,dev=dev_articles):
 INTENT_QUERIES=("DevOps consultant","AWS contractor","Kubernetes consultant","Terraform contractor",
                 "FinOps consultant","cloud migration consultant","SRE contractor","DevOps freelancer",
                 "cloud infrastructure agency","AWS subcontractor","Kubernetes freelance","infrastructure consulting")
-REQUEST=re.compile(r"\b(?:we(?:'re| are) (?:looking|seeking|hiring)|i(?:'m| am) (?:looking|seeking)|(?:we|i) need|looking for|seeking|can anyone recommend|request for proposal|want to hire)\b",re.I)
-PAID=re.compile(r"\b(?:paid|contract(?:or|ing)?|consult(?:ant|ing)|freelanc(?:e|er|ing)|subcontract(?:or|ing)?|agency|budget|proposal)\b",re.I)
-SELLER=re.compile(r"\b(?:available for hire|seeking work|looking for work|my services|hire me|looking for a job|seeking a job|i offer|we offer|our services|we provide)\b",re.I)
+BUYER_CLASSIFIER="strict-procurement-v2"
+BUYER_SUFFIX="#v2"
+# Intentionally prefer precision to recall. A generic "looking for" or a
+# technology in a CV is not evidence of a request for an external provider.
+REQUEST=re.compile(r"\b(?:(?:we|i|our team|our company) (?:need|require|want to hire|would like to hire|(?:are|am) (?:looking for|seeking|trying to find))|(?:we're|i'm) (?:looking for|seeking|trying to find)|can anyone recommend|can someone recommend|does anyone know of|request for proposal for)\s+",re.I)
+SERVICE_OBJECT=re.compile(r"\b(?:consultants?|consultanc(?:y|ies)|consulting (?:firm|partner|services)|contractors?|freelancers?|subcontractors?|agenc(?:y|ies)|(?:service|implementation|delivery) partners?)\b",re.I)
+JOB_THREAD=re.compile(r"\b(?:who wants to be hired|who is hiring|who's hiring|who is looking for work|seeking work|job seekers?|job postings?|hiring thread)\b",re.I)
+SELLER=re.compile(r"\b(?:available for hire|available immediately|available to start|seeking work|looking for work|my services|hire me|looking for a job|seeking a job|i offer|we offer|our services|we provide|my (?:cv|resume|résumé|portfolio)|(?:cv|resume|résumé|portfolio)\s*:|(?:looking for|seeking|open to|interested in)\s*:?\s*(?:a |an )?(?:(?:remote|part.time|full.time|senior|staff|lead|junior|mid.level|contract|fractional|paid|b2b|hands.on|technical|backend|full.stack|ai|devops|sre|cloud|platform|java|linux|data|engineering|engineer|developer|product|software|infrastructure|or|and)\s+){0,12}(?:jobs?|roles?|work|internships?|employment|opportunities|positions?)|(?:looking for|seeking|open to)\s*:?\s*(?:a |an )?(?:\w+[ /,-]*){0,8}(?:team to join|somewhere i can|contract work)|(?:not seeking|not looking for)\s+(?:full.time|employment|work)|(?:years? of (?:professional )?experience|graduating \d{4}|willing to relocate|no sponsorship needed|available from|i can start|i take .* tasks|i recently (?:finished|completed)|my accomplishments|eor|employer.of.record))\b",re.I)
+EMPLOYMENT=re.compile(r"\b(?:full.time|part.time|permanent (?:role|position|employee)|internships?|salar(?:y|ies|ied)|join (?:our|the) team|staff engineer|job openings?|job description|employment|candidates? (?:must|should)|apply (?:here|now|for the role))\b",re.I)
 
 class Plain(HTMLParser):
     def __init__(self):
@@ -197,16 +203,32 @@ def intent_candidate(hit,now,kind):
     if not re.fullmatch(r"[0-9]{1,12}",ident) or type(created) is not int or not 0<=now.timestamp()-created<=7*86400:return None
     title=plain(hit.get("title") or hit.get("story_title"))
     text=plain(hit.get("comment_text") if kind=="comment" else hit.get("story_text"))
-    # A buyer request must occur in the candidate's own words, not a parent title.
-    body=text if kind=="comment" else title+" "+text
-    topic=matching_topic(body) or ("cloud infrastructure" if re.search(r"\bcloud migration\b",body,re.I) else None)
-    if not topic or not REQUEST.search(body) or not PAID.search(body) or SELLER.search(body):return None
-    # Only a snippet around an explicit request; never collect email/phone/author.
-    m=REQUEST.search(body);excerpt=redact(body[max(0,m.start()-25):m.start()+350])
+    # Parent thread titles are negative context only; never use them to
+    # manufacture buyer intent or a relevant technical requirement.
+    if kind not in ("story","comment") or JOB_THREAD.search(title):return None
+    body=text if kind=="comment" else title+". "+text
+    if not body.strip() or SELLER.search(body) or EMPLOYMENT.search(body):return None
+    # Require a first-party procurement request and a named service provider
+    # within one short clause. Topic must belong to that same clause.
+    for m in REQUEST.finditer(body):
+        if re.search(r"\b(?:not|no longer|used to|previously|someone said)\b",body[max(0,m.start()-45):m.start()],re.I):continue
+        segment=re.split(r"[.!?;\n]",body[m.end():m.end()+180],maxsplit=1)[0].strip()
+        service=SERVICE_OBJECT.search(segment)
+        if not service or service.start()>100:continue
+        topic=matching_topic(segment) or ("cloud infrastructure" if re.search(r"\bcloud migration\b",segment,re.I) else None)
+        if not topic:continue
+        if re.search(r"\b(?:for hire|to join|role|position|employment|job|internship|not looking|no longer looking|already found|filled|closed|not hiring)\b",segment,re.I):continue
+        # Obvious quotation/repetition or advice about somebody else's request
+        # is not a prospect. Keep only an excerpt of the matched request.
+        if re.search(r"(?:^|[ :])(?:quoted?|example|fictional|hypothetical|someone else)\b",body[max(0,m.start()-45):m.start()],re.I):continue
+        excerpt=redact(m.group(0)+segment)[:350]
+        break
+    else:return None
+
     return {"reference":"hn-"+ident,"title":redact(title)[:180] or "Public request in HN discussion",
             "source":"Hacker News","url":"https://news.ycombinator.com/item?id="+ident,
             "posted":datetime.fromtimestamp(created,timezone.utc).isoformat(),"topic":topic,
-            "request_excerpt":excerpt,"type":"buyer_candidate","state":"REVIEW_REQUIRED",
+            "request_excerpt":excerpt,"classifier":BUYER_CLASSIFIER,"type":"buyer_candidate","state":"REVIEW_REQUIRED",
             "qualification":"Public request signal only. Verify open status, buyer identity, commercial fit and preferred response channel before contacting."}
 
 def discover_buyers(now,search=intent_search):
@@ -227,12 +249,13 @@ def discover_buyers(now,search=intent_search):
             if entry:found[entry["reference"]]=entry
     ranked=sorted(found.values(),key=lambda x:(x["posted"],x["reference"]),reverse=True)[:20]
     return {"observed_at":now.isoformat(),"window_days":7,"coverage":coverage,"candidates":ranked,
-            "scope":"Dynamic HN story bodies and comments; explicit buying-language and paid-service signals. Not verified available contracts, not qualified leads.",
+            "classifier":BUYER_CLASSIFIER,
+            "scope":"HN public procurement requests only; excludes job and seller signals, requires explicit buyer request plus relevant service provider. Not verified available contracts or qualified leads.",
             "queries":len(jobs),"qualified_leads":None,"emails_sent":0}
 
 def buyer_run(table,day,now,collector=discover_buyers,clock=lambda:datetime.now(IST)):
     if day!=now.astimezone(IST).date().isoformat():return {"status":"REJECTED"}
-    key="nickfury#buyers#"+day
+    key="nickfury#buyers#"+day+BUYER_SUFFIX
     expires=int(now.timestamp())+TTL
     try:
         table.put_item(Item={"pk":key,"status":"RUNNING","data":json.dumps({"status":"RUNNING","day":day}),"expires":expires},ConditionExpression="attribute_not_exists(pk)")
