@@ -283,6 +283,22 @@ async function refreshNickFury(){
     }
    }
   }
+  if(plan.hawkeye){
+   const section=node('details','');section.open=true;
+   section.append(node('summary','Hawkeye · distribution readiness'));
+   const report=plan.hawkeye.status;
+   if(report){
+    section.append(node('p',report.status+' · '+report.observed_at,'muted'));
+    if(report.channels)for(const [channel,c] of Object.entries(report.channels)){
+     section.append(node('h3',channel),node('p',c.connection_status+' · token '+c.token_status+' · monthly remaining '+(c.remaining_monthly??'Unknown')+' ('+c.quota_scope+' quota) · '+c.media_status,'muted'))
+    }
+    section.append(node('p',report.legacy_publisher_disabled?'Legacy publisher disabled; explicit owner action and queue checks still required.':'Public submission held: legacy publisher cutover not confirmed.','muted'))
+   }
+   const delivery=plan.hawkeye.linkedin;
+   if(delivery)section.append(node('p','LinkedIn delivery: '+delivery.status+(delivery.provider_post_id?' · '+delivery.provider_post_id:'')));
+   section.append(node('p','No automatic public submission. Instagram and YouTube require actual reviewed media.','muted'));
+   tasks.append(section)
+  }
   if(plan.escalations.length){issues.append(node('h3','Escalations'));for(const e of plan.escalations)issues.append(node('p',e.owner+' · '+e.reason,'muted'))}
  }catch(e){if(access===token){el('nickFuryState').textContent='Manager status unavailable; no execution verified ('+e.message+').';el('nickFuryTasks').replaceChildren();el('nickFuryEscalations').replaceChildren()}}
  finally{button.disabled=false}
