@@ -266,6 +266,22 @@ async function refreshNickFury(){
     }
     row.append(details)
    }
+   if(t.stage==='quality'){
+    const review=t.result?.review||t.quality_review;
+    if(review){
+     const details=node('details','');details.open=true;
+     details.append(node('summary','Iron Man · technical review · '+review.outcome),node('p',review.scope,'muted'));
+     for(const channel of review.channels){
+      details.append(node('h3',channel.channel+' · '+channel.outcome));
+      for(const issue of channel.issues)details.append(node('p','Revision: '+issue));
+      for(const check of channel.checks){
+       details.append(node('p','Draft: '+check.draft_quote),node('p','Evidence: '+check.source_quote,'muted'));
+       try{const u=new URL(check.source_url);if(u.protocol==='https:'&&['docs.aws.amazon.com','kubernetes.io','developer.hashicorp.com'].includes(u.hostname)&&!u.username&&!u.password){const a=node('a','Official documentation');a.href=u.href;a.target='_blank';a.rel='noopener noreferrer';details.append(a)}}catch{}
+      }
+     }
+     details.append(node('p',review.limitations,'muted'));row.append(details)
+    }
+   }
   }
   if(plan.escalations.length){issues.append(node('h3','Escalations'));for(const e of plan.escalations)issues.append(node('p',e.owner+' · '+e.reason,'muted'))}
  }catch(e){if(access===token){el('nickFuryState').textContent='Manager status unavailable; no execution verified ('+e.message+').';el('nickFuryTasks').replaceChildren();el('nickFuryEscalations').replaceChildren()}}
