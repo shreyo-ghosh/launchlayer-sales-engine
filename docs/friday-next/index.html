@@ -236,8 +236,8 @@ async function refreshNickFury(){
      for(const [heading,items] of [['Community discussions',report.discussions],['Official technical updates',report.official_updates],['Unqualified buyer candidates',report.buyer_candidates]]){
       details.append(node('h3',heading+' · '+(items||[]).length));
       for(const item of items||[]){
-       const entry=node('article','');entry.append(node('strong',item.title),node('p',item.source+' · '+item.posted+(typeof item.points==='number'?' · '+item.points+' points / '+item.comments+' comments':''),'muted'));
-       try{const u=new URL(item.url);if(u.protocol==='https:'&&['news.ycombinator.com','aws.amazon.com','kubernetes.io'].includes(u.hostname)&&!u.username&&!u.password){const link=node('a','Open source');link.href=u.href;link.target='_blank';link.rel='noopener noreferrer';entry.append(link)}}catch{}
+       const entry=node('article','');entry.append(node('strong',item.title),node('p',item.source+' · '+item.posted+(typeof item.points==='number'?' · '+item.points+' points / '+item.comments+' comments':typeof item.reactions==='number'?' · '+item.reactions+' reactions / '+item.comments+' comments':''),'muted'));
+       try{const u=new URL(item.url);if(u.protocol==='https:'&&['news.ycombinator.com','aws.amazon.com','kubernetes.io','dev.to'].includes(u.hostname)&&!u.username&&!u.password){const link=node('a','Open source');link.href=u.href;link.target='_blank';link.rel='noopener noreferrer';entry.append(link)}}catch{}
        if(item.qualification)entry.append(node('p',item.qualification,'muted'));details.append(entry)
       }
      }
