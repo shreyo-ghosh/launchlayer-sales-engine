@@ -87,18 +87,19 @@ resource "aws_lambda_function" "manager" {
   source_code_hash = data.archive_file.manager.output_base64sha256
   environment {
     variables = {
-      WORKFLOW_TABLE          = local.table
-      LEGACY_TABLE            = local.legacy
-      CLIENT_ID               = var.client_id
-      ISSUER                  = var.issuer
-      BLACK_WIDOW_FUNCTION    = aws_lambda_function.black_widow.function_name
-      DOCTOR_STRANGE_FUNCTION = aws_lambda_function.doctor_strange.function_name
-      SPIDERMAN_FUNCTION      = aws_lambda_function.spiderman.function_name
-      IRON_MAN_FUNCTION       = aws_lambda_function.iron_man.function_name
-      HAWKEYE_FUNCTION        = aws_lambda_function.hawkeye.function_name
+      WORKFLOW_TABLE           = local.table
+      LEGACY_TABLE             = local.legacy
+      CLIENT_ID                = var.client_id
+      ISSUER                   = var.issuer
+      BLACK_WIDOW_FUNCTION     = aws_lambda_function.black_widow.function_name
+      DOCTOR_STRANGE_FUNCTION  = aws_lambda_function.doctor_strange.function_name
+      SPIDERMAN_FUNCTION       = aws_lambda_function.spiderman.function_name
+      IRON_MAN_FUNCTION        = aws_lambda_function.iron_man.function_name
+      HAWKEYE_FUNCTION         = aws_lambda_function.hawkeye.function_name
+      CAPTAIN_AMERICA_FUNCTION = aws_lambda_function.captain_america.function_name
     }
   }
-  depends_on = [aws_iam_role_policy.manager, aws_iam_role_policy.dispatch_research, aws_lambda_function_event_invoke_config.black_widow, aws_iam_role_policy.dispatch_strategy, aws_lambda_function_event_invoke_config.doctor_strange, aws_iam_role_policy.dispatch_content, aws_lambda_function_event_invoke_config.spiderman, aws_iam_role_policy.dispatch_quality, aws_lambda_function_event_invoke_config.iron_man, aws_iam_role_policy.dispatch_delivery, aws_lambda_function_event_invoke_config.hawkeye]
+  depends_on = [aws_iam_role_policy.manager, aws_iam_role_policy.dispatch_research, aws_lambda_function_event_invoke_config.black_widow, aws_iam_role_policy.dispatch_strategy, aws_lambda_function_event_invoke_config.doctor_strange, aws_iam_role_policy.dispatch_content, aws_lambda_function_event_invoke_config.spiderman, aws_iam_role_policy.dispatch_quality, aws_lambda_function_event_invoke_config.iron_man, aws_iam_role_policy.dispatch_delivery, aws_lambda_function_event_invoke_config.hawkeye, aws_iam_role_policy.dispatch_engagement, aws_lambda_function_event_invoke_config.captain_america]
 }
 resource "aws_lambda_function_event_invoke_config" "manager" {
   function_name                = aws_lambda_function.manager.function_name
