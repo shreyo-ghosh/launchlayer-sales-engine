@@ -28,7 +28,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true",
                         help="Apply the validated isolated plan without interactive confirmation")
-    parser.add_argument("--executive", action="store_true", help="Update only existing FRIDAY chat and policy; never deploy standalone Spider-Man")
+    parser.add_argument("--executive", action="store_true", help="Update existing FRIDAY chat package and policy; never deploy standalone Spider-Man")
     args = parser.parse_args()
     if not args.executive:
         raise SystemExit("STOP: use --executive for this revision; standalone content deployment is superseded")
@@ -96,10 +96,17 @@ def main():
                    for r in doc.get("resource_changes", []) if r.get("mode") == "managed"]
         if any("delete" in actions for _, actions in changes):
             raise SystemExit("STOP: unexpected deletion or replacement")
-        allowed={"aws_lambda_function.chat","aws_iam_role_policy.chat"}
+        allowed={"aws_lambda_function.chat","aws_lambda_function.signup","aws_iam_role_policy.chat"}
         if any(actions!=["no-op"] and (address not in allowed or actions!=["update"]) for address,actions in changes):
-            raise SystemExit("STOP: executive update must modify only existing chat Lambda and its policy")
-        # Cognito, signup Lambda, standalone content generation and schedules are not in scope.
+            raise SystemExit("STOP: executive update must modify only existing chat package and chat policy")
+        # Signup shares the chat archive. Permit only code-package changes, not its identity settings.
+        for change in doc.get("resource_changes",[]):
+            if change.get("address")=="aws_lambda_function.signup" and change["change"]["actions"]==["update"]:
+                before,after=change["change"]["before"],change["change"]["after"]
+                for field in ("function_name","role","handler","runtime","architectures","memory_size","timeout","environment","vpc_config","layers"):
+                    if before.get(field)!=after.get(field):
+                        raise SystemExit("STOP: signup configuration changed")
+        # Cognito identity configuration, standalone content generation and schedules are not in scope.
         print("=== ISOLATED FRIDAY PREVIEW PLAN ===")
         for address, actions in changes:
             print(address, ",".join(actions))
