@@ -1,0 +1,66 @@
+resource "aws_cloudwatch_log_group" "hawkeye" {
+  name              = "/aws/lambda/launchlayer-hawkeye"
+  retention_in_days = 7
+}
+
+resource "aws_iam_role" "hawkeye" {
+  name = "launchlayer-hawkeye"
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "lambda.amazonaws.com" } }]
+  })
+}
+
+resource "aws_iam_role_policy" "hawkeye" {
+  name = "company-page-delivery"
+  role = aws_iam_role.hawkeye.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = "dynamodb:GetItem", Resource = local.workflow, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["nickfury#plan#*", "nickfury#delivery#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
+      { Effect = "Allow", Action = "dynamodb:PutItem", Resource = local.workflow, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["nickfury#delivery#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
+      { Effect = "Allow", Action = "ssm:GetParameter", Resource = "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/publora/secure-key" },
+      { Effect = "Allow", Action = "events:DescribeRule", Resource = "arn:aws:events:ap-south-1:${var.account_id}:rule/launchlayer-friday" },
+      { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.hawkeye.arn}:*" }
+    ]
+  })
+}
+
+data "archive_file" "hawkeye" {
+  type        = "zip"
+  source_file = "${path.module}/hawkeye.py"
+  output_path = "${path.module}/hawkeye.zip"
+}
+
+resource "aws_lambda_function" "hawkeye" {
+  function_name    = "launchlayer-hawkeye"
+  role             = aws_iam_role.hawkeye.arn
+  runtime          = "python3.12"
+  architectures    = ["arm64"]
+  handler          = "hawkeye.handler"
+  memory_size      = 128
+  timeout          = 75
+  filename         = data.archive_file.hawkeye.output_path
+  source_code_hash = data.archive_file.hawkeye.output_base64sha256
+  environment {
+    variables = {
+      WORKFLOW_TABLE = local.table
+    }
+  }
+  depends_on = [aws_iam_role_policy.hawkeye]
+}
+
+resource "aws_lambda_function_event_invoke_config" "hawkeye" {
+  function_name                = aws_lambda_function.hawkeye.function_name
+  maximum_retry_attempts       = 0
+  maximum_event_age_in_seconds = 60
+}
+
+resource "aws_iam_role_policy" "dispatch_delivery" {
+  name = "dispatch-hawkeye-only"
+  role = aws_iam_role.manager.id
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.hawkeye.arn }]
+  })
+}
