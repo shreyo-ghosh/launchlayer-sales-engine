@@ -98,6 +98,23 @@ def evidence_valid(task,result,done,now):
                 return False
         except (TypeError,ValueError):
             return False
+    if stage=="attribution":
+        report=result.get("report")
+        if not isinstance(report,dict) or digest(report)!=e["report_reference"] or report.get("observed_at")!=e["observed_at"] or report.get("metrics")!=e.get("metrics"):
+            return False
+        coverage=report.get("coverage",{})
+        if not isinstance(coverage,dict) or not any(isinstance(x,dict) and x.get("state")=="OBSERVED" for name,x in coverage.items() if name in ("Calendly","HubSpot")):
+            return False
+        metrics=e.get("metrics")
+        if not isinstance(metrics,list) or len(metrics)>6:
+            return False
+        for metric in metrics:
+            if not isinstance(metric,dict) or metric.get("channel") not in ("LinkedIn","Instagram","YouTube") or metric.get("window_hours") not in (24,72,168) or not isinstance(metric.get("reference"),str):
+                return False
+            if not all(metric.get(k) is None or type(metric[k]) is int and 0<=metric[k]<=1000000 for k in ("qualified","bookings","proposals","wins")) or metric.get("qualified") is not None or metric.get("proposals") is not None:
+                return False
+            if metric.get("bookings") is not None and coverage.get("Calendly",{}).get("state")!="OBSERVED" or metric.get("wins") is not None and coverage.get("HubSpot",{}).get("state")!="OBSERVED":
+                return False
     if stage=="engagement":
         report=result.get("report")
         if not isinstance(report,dict) or digest(report)!=e["review_reference"] or report.get("observed_at")!=e["observed_at"] or report.get("replies_sent")!=0 or report.get("qualified_leads") is not None:
@@ -207,6 +224,8 @@ def advance(plan,now,reader):
                         task["quality_coverage"]=result["coverage"]
                     if stage=="engagement" and isinstance(result.get("report"),dict):
                         task["engagement_report"]=result["report"]
+                    if stage=="attribution" and isinstance(result.get("report"),dict):
+                        task["attribution_report"]=result["report"]
                 else:
                     task["status"]="EVIDENCE_REJECTED"
                     task["blocker"]="Missing, malformed or mismatched completion evidence"
@@ -308,6 +327,18 @@ def handler(event,context):
                 result["engagement_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
         except Exception:
             result["engagement_dispatch"]="FAILED"
+    # Attribution runs even when other editorial assignments remain blocked.
+    if result.get("status")=="MANAGED" and os.environ.get("VISION_FUNCTION") and now.strftime("%H:%M")>="17:00":
+        try:
+            day=result["day"]
+            row=table.get_item(Key={"pk":key_for(day)},ConsistentRead=True).get("Item",{})
+            plan=json.loads(row.get("data","{}"))
+            attribution=next((t for t in plan.get("tasks",[]) if t["stage"]=="attribution"),{})
+            if attribution.get("status")=="ASSIGNED" and read_result(table,day,"attribution") is None:
+                response=boto3.client("lambda").invoke(FunctionName=os.environ["VISION_FUNCTION"],InvocationType="Event",Payload=json.dumps({"action":"vision_attribution","day":day}).encode())
+                result["attribution_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
+        except Exception:
+            result["attribution_dispatch"]="FAILED"
     # Independent read-only readiness check; the manager never invokes public submission.
     if result.get("status")=="MANAGED" and os.environ.get("HAWKEYE_FUNCTION") and now.strftime("%H:%M")>="10:00":
         try:
