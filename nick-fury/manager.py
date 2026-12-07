@@ -296,6 +296,14 @@ def handler(event,context):
                         plan.setdefault("hawkeye",{})[kind]=json.loads(delivery["data"])
                 except Exception:
                     pass
+            try:
+                buyer=table.get_item(Key={"pk":"nickfury#buyers#"+day},ConsistentRead=True).get("Item",{})
+                if buyer.get("data"):
+                    value=json.loads(buyer["data"])
+                    if value.get("day")==day and value.get("producer")=="Black Widow" and isinstance(value.get("report"),dict) and digest(value["report"])==value.get("report_sha256"):
+                        plan["buyer_discovery"]=value
+            except Exception:
+                pass
             return api_reply(200,{"status":"MANAGED","plan":plan})
         except Exception:
             return api_reply(502,{"error":"Nick Fury status unavailable"})
@@ -315,6 +323,16 @@ def handler(event,context):
                 result[stage+"_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
             except Exception:
                 result[stage+"_dispatch"]="FAILED"
+    # Buyer discovery is independent of editorial research and never sends messages.
+    if result.get("status")=="MANAGED" and os.environ.get("BLACK_WIDOW_FUNCTION") and now.strftime("%H:%M")>="07:15":
+        try:
+            day=result["day"]
+            row=table.get_item(Key={"pk":"nickfury#buyers#"+day},ConsistentRead=True).get("Item",{})
+            if not row:
+                response=boto3.client("lambda").invoke(FunctionName=os.environ["BLACK_WIDOW_FUNCTION"],InvocationType="Event",Payload=json.dumps({"action":"black_widow_buyers","day":day}).encode())
+                result["buyer_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
+        except Exception:
+            result["buyer_dispatch"]="FAILED"
     # Engagement must not wait behind an unrelated blocked editorial assignment.
     if result.get("status")=="MANAGED" and os.environ.get("CAPTAIN_AMERICA_FUNCTION") and now.strftime("%H:%M")>="13:00":
         try:
