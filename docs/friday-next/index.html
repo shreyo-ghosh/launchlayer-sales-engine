@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.auth.ap-south-1.amazoncognito.com https://*.execute-api.ap-south-1.amazonaws.com; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>FRIDAY • Chat</title><link rel="stylesheet" href="style.css"></head>
+<body><main><header><p>LAUNCHLAYER / PRIVATE WORKSPACE</p><h1>FRIDAY</h1><span>Conversation memory · R5.8 preview</span></header>
+<p id="status" role="status">Checking setup…</p>
+<div class="actions"><button id="login" disabled>Sign in with Google</button><button id="logout" hidden>Sign out</button><button id="clear" hidden>Clear history</button></div>
+<section id="workspace" hidden><div id="messages" aria-live="polite"></div><label for="message">Message FRIDAY</label><textarea id="message" maxlength="3000" rows="3"></textarea><button id="send">Send</button><p class="note">Chat only. No external actions or live agent controls. Recent history is retained for up to 90 days; older turns are replaced as the conversation grows.</p></section>
+<p><a href="../">Return to existing operations dashboard</a></p></main><script src="app.js" defer></script></body></html>
