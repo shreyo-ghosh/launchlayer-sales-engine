@@ -76,7 +76,8 @@ jobs:
           bucket="launchlayer-sales-dev-${AWS_ACCOUNT}-ap-south-1"
           key="releases/$FUNCTION/$CANDIDATE.zip"
           size="$(aws s3api head-object --bucket "$bucket" --key "$key" --version-id "$VERSION" --expected-bucket-owner "$AWS_ACCOUNT" --query ContentLength --output text)"
-          [[ "$size" =~ ^[0-9]+$ ]] && (( size > 0 && size <= 50000000 ))
+          [[ "$size" =~ ^[0-9]+$ ]]
+          (( size > 0 && size <= 50000000 ))
           aws s3api get-object --bucket "$bucket" --key "$key" --version-id "$VERSION" --expected-bucket-owner "$AWS_ACCOUNT" "$tmp/package.zip" >/dev/null
           printf '%s  %s\n' "$CANDIDATE" "$tmp/package.zip" | sha256sum --check --status
           expected_b64="$(python3 -c 'import base64,sys; print(base64.b64encode(bytes.fromhex(sys.argv[1])).decode())' "$EXPECTED")"
