@@ -9,6 +9,7 @@ resource "aws_iam_role" "github_deploy" {
   count                = var.enable_github_deploy ? 1 : 0
   name                 = "launchlayer-sales-dev-github-deploy"
   max_session_duration = 3600
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
