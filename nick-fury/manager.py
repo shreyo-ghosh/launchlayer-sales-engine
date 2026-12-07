@@ -251,11 +251,19 @@ def handler(event,context):
             if body!={"action":"nick_fury_status"}:
                 return api_reply(400,{"error":"Read-only status route"})
             day=now.date().isoformat()
-            row=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]).get_item(
-                Key={"pk":key_for(day)},ConsistentRead=True).get("Item",{})
+            table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
+            row=table.get_item(Key={"pk":key_for(day)},ConsistentRead=True).get("Item",{})
             if not row.get("data"):
                 return api_reply(200,{"status":"NOT_RUN","day":day})
-            return api_reply(200,{"status":"MANAGED","plan":json.loads(row["data"])})
+            plan=json.loads(row["data"])
+            for kind in ("status","linkedin"):
+                try:
+                    delivery=table.get_item(Key={"pk":"nickfury#delivery#"+day+"#"+kind},ConsistentRead=True).get("Item",{})
+                    if delivery.get("data"):
+                        plan.setdefault("hawkeye",{})[kind]=json.loads(delivery["data"])
+                except Exception:
+                    pass
+            return api_reply(200,{"status":"MANAGED","plan":plan})
         except Exception:
             return api_reply(502,{"error":"Nick Fury status unavailable"})
     if event!={"action":"nick_fury_tick"}:
@@ -274,5 +282,21 @@ def handler(event,context):
                 result[stage+"_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
             except Exception:
                 result[stage+"_dispatch"]="FAILED"
+    # Independent read-only readiness check; the manager never invokes public submission.
+    if result.get("status")=="MANAGED" and os.environ.get("HAWKEYE_FUNCTION") and now.strftime("%H:%M")>="10:00":
+        try:
+            day=result["day"]
+            status=table.get_item(Key={"pk":"nickfury#delivery#"+day+"#status"},ConsistentRead=True).get("Item",{})
+            delivery=table.get_item(Key={"pk":"nickfury#delivery#"+day+"#linkedin"},ConsistentRead=True).get("Item",{})
+            action=None
+            if not status.get("data"):
+                action="hawkeye_preflight"
+            elif delivery.get("status")=="SUBMITTED":
+                action="hawkeye_reconcile"
+            if action:
+                response=boto3.client("lambda").invoke(FunctionName=os.environ["HAWKEYE_FUNCTION"],InvocationType="Event",Payload=json.dumps({"action":action,"day":day}).encode())
+                result["hawkeye_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
+        except Exception:
+            result["hawkeye_dispatch"]="FAILED"
     print(json.dumps(result))
     return result
