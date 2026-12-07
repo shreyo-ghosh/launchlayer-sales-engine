@@ -39,6 +39,33 @@ def hn(query,now,buyer=False):
     params=urlencode({"query":query,"tags":"ask_hn" if buyer else "story","numericFilters":filters,"hitsPerPage":20})
     return json.loads(get("https://hn.algolia.com/api/v1/search?"+params))["hits"]
 
+DEV_TAGS={"devops":"DevOps","aws":"AWS","kubernetes":"Kubernetes","terraform":"Terraform","cloud":"cloud infrastructure","ai":"AI infrastructure"}
+
+def dev_articles(tag,now):
+    return json.loads(get("https://dev.to/api/articles?"+urlencode({"tag":tag,"top":7,"per_page":15})))
+
+def parse_dev(row,tag,now):
+    if not isinstance(row,dict):
+        return None
+    title=row.get("title");url=row.get("url");reactions=row.get("public_reactions_count");comments=row.get("comments_count")
+    tags=row.get("tag_list",[])
+    if not isinstance(title,str) or not 5<=len(title)<=240 or not isinstance(url,str) or not isinstance(tags,list) or tag not in tags:
+        return None
+    try:
+        parts=urlsplit(url)
+        posted=datetime.fromisoformat(row["published_timestamp"])
+        if parts.scheme!="https" or parts.hostname!="dev.to" or parts.username or parts.password or posted.utcoffset() is None or not 0<=(now-posted).total_seconds()<=7*86400:
+            return None
+    except (TypeError,ValueError,KeyError):
+        return None
+    if type(reactions) is not int or type(comments) is not int or reactions<5 or comments<1:
+        return None
+    topic=matching_topic(title) or DEV_TAGS[tag]
+    if tag=="ai" and not matching_topic(title):
+        return None
+    return {"title":title,"topic":topic,"source":"DEV Community","url":url,"posted":posted.isoformat(),
+            "type":"discussion","reactions":reactions,"comments":comments,"score":reactions+2*comments}
+
 def official_feed(name,url,now):
     raw=get(url)
     if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
@@ -92,10 +119,11 @@ def parse_hit(h,now,buyer=False):
         return None
     return dict(entry,type="discussion",points=points,comments=comments,score=points+2*comments)
 
-def research(now,search=hn,feed=official_feed):
+def research(now,search=hn,feed=official_feed,dev=dev_articles):
     jobs=[("discussion:"+t,lambda t=t:search(t,now)) for t in TOPICS]
     jobs += [("official:"+n,lambda n=n,u=u:feed(n,u,now)) for n,u in FEEDS.items()]
     jobs += [("buyer:"+t,lambda t=t:search(t,now,True)) for t in ("DevOps","AWS","Kubernetes","Terraform","FinOps")]
+    jobs += [("dev:"+t,lambda t=t:dev(t,now)) for t in DEV_TAGS]
     def fetch(job):
         name,fn=job
         try:
@@ -107,23 +135,31 @@ def research(now,search=hn,feed=official_feed):
             return name,[],False
     with ThreadPoolExecutor(max_workers=8) as pool:
         results=list(pool.map(fetch,jobs))
-    discussions={};updates={};buyers={};coverage={}
+    discussions={};dev_discussions={};updates={};buyers={};coverage={}
     for name,rows,ok in results:
         coverage[name]="OK" if ok else "UNAVAILABLE"
         for row in rows:
             if name.startswith("official:"):
                 updates[row["url"]]=row
                 continue
+            if name.startswith("dev:"):
+                entry=parse_dev(row,name.split(":",1)[1],now)
+                if entry:
+                    dev_discussions[entry["url"]]=entry
+                continue
             buyer=name.startswith("buyer:")
             entry=parse_hit(row,now,buyer)
             if entry:
                 (buyers if buyer else discussions)[entry["url"]]=entry
-    ranked=sorted(discussions.values(),key=lambda x:(x["score"],x["posted"]),reverse=True)[:8]
+    ranked=sorted(discussions.values(),key=lambda x:(x["score"],x["posted"]),reverse=True)[:5]
+    dev_ranked=sorted(dev_discussions.values(),key=lambda x:(x["score"],x["posted"]),reverse=True)[:5]
+    # Keep rankings within each platform; interleave for editorial diversity.
+    ranked=[entry for i in range(max(len(ranked),len(dev_ranked))) for group in (ranked,dev_ranked) if i<len(group) for entry in [group[i]]]
     news=sorted(updates.values(),key=lambda x:x["posted"],reverse=True)[:8]
     candidates=sorted(buyers.values(),key=lambda x:x["posted"],reverse=True)[:10]
     return {"observed_at":now.isoformat(),"window_days":7,"discussions":ranked,"official_updates":news,
             "buyer_candidates":candidates,"coverage":coverage,
-            "ranking":"HN points + 2 × comments; not cross-platform trend evidence",
+            "ranking":"HN points or DEV reactions + 2 × comments, ranked within platform and interleaved; not cross-platform popularity",
             "buyer_scope":"Public Ask HN titles only; no confirmed buyer, budget or available contract",
             "competitor_analysis":"NOT_CONNECTED","linkedin_instagram_youtube_trends":"NOT_CONNECTED"}
 
