@@ -28,7 +28,7 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <p style="margin-bottom:18px">Use only on a private browser profile. Anyone using it can open and control FRIDAY. The access file is never saved by the dashboard.</p>
 <input id="access" type="file" accept=".key"></div><p id="error" role="alert"></p></section>
 <div class="row" style="margin-bottom:12px"><span id="session" role="status"></span><button hidden id="forget">Forget this device</button><button hidden id="googleLogout">Sign out</button></div>
-<div id="workspace" hidden><p class="muted" id="readOnlyBanner">Google SSO · Conversation memory and read-only business records. Operational writes remain on the existing authenticated dashboard until migrated.</p>
+<div id="workspace" hidden><p class="muted" id="readOnlyBanner">Google SSO · Conversation memory and business records. Operational writes remain on the existing authenticated dashboard until migrated.</p>
 <section style="margin-bottom:18px;padding:16px">
 <div class="row"><button class="primary" id="hands" aria-pressed="false">Enable hands-free</button><span class="mono" id="listening" role="status">Microphone off</span><button id="talkNow">Open FRIDAY assistant</button></div>
 <p class="muted">Say “Hey Friday” to begin, “go to sleep” to wait for the wake phrase, or “stop listening” to switch off. Keep this tab visible. Nearby voices can give commands.</p>
@@ -135,12 +135,12 @@ function render(){
  for(const button of el('channels').children){
  const name=button.dataset.network, items=state.posts.filter(p=>p.channel===name);
  button.setAttribute('aria-pressed',String(channel===name));
- button.replaceChildren(document.createTextNode(name),node('small',items.filter(p=>p.state==='published').length+' published · '+items.filter(p=>p.state!=='published').length+' queued'));
+ button.replaceChildren(document.createTextNode(name),node('small',operationsAvailable?items.filter(p=>p.state==='published').length+' published · '+items.filter(p=>p.state!=='published').length+' queued':'Activity unavailable'));
  }
  el('feed').href=links[channel][0];el('analytics').href=links[channel][1];
  const next=posts().filter(p=>p.state!=='published').sort((a,b)=>a.at.localeCompare(b.at))[0];
- el('phase').textContent=next?.delivery_check_due?'Delivery check due':next?.state||'Queue clear';
- el('next').textContent=next?(next.title||'Awaiting provider confirmation'):'No upcoming post';
+ el('phase').textContent=!operationsAvailable?'Unavailable':next?.delivery_check_due?'Delivery check due':next?.state||'Queue clear';
+ el('next').textContent=!operationsAvailable?'Operational data unavailable':next?(next.title||'Awaiting provider confirmation'):'No upcoming post';
  el('slot').textContent=next?date(next.at):'Next slot depends on the daily review.';
  el('agents').replaceChildren();el('owner').replaceChildren();
  for(const [name,role] of state.team){const b=node('button','','agent'),desc=node('span','');desc.append(node('b',name),node('em',role));b.append(node('span',name.split(/[ -]/).map(w=>w[0]).join(''),'avatar'),desc);b.onclick=()=>{selectAgent(name);el('message').focus()};el('agents').append(b);el('owner').add(new Option(name+' · '+role,name))}
@@ -160,9 +160,9 @@ function render(){
   }
   container.dataset.version=JSON.stringify(drafts)
  }
- el('count').textContent='Instructions · '+state.orders.filter(o=>o.status==='queued').length+' queued';el('orders').replaceChildren();
+ el('count').textContent=operationsAvailable?'Instructions · '+state.orders.filter(o=>o.status==='queued').length+' queued':'Instructions · unavailable';el('orders').replaceChildren();
  for(const o of state.orders){let d=node('div','','entry');d.append(node('b',o.agent+' / '+o.channel),node('small',' · '+o.status),node('p',o.message),node('div',date(o.created),'muted'));if(o.outcome)d.append(node('p',o.outcome));if(o.status==='queued'){let cancel=node('button','Cancel');cancel.disabled=true;cancel.onclick=()=>write('cancel',{id:o.id});d.append(cancel)}el('orders').append(d)}
- el('sync').textContent='AWS ledger refreshed '+date(Date.now())+' · External data updates during manager checks.'
+ el('sync').textContent=operationsAvailable?'AWS ledger refreshed '+date(Date.now())+' · External data updates during manager checks.':'Operational snapshot unavailable.'
 }
 
 let access='';
@@ -173,7 +173,7 @@ function saved(){
 function lock(message){
  r56Reset();
  stopAudio();previous='';proposal=null;el('dialogue').textContent='';el('proposal').hidden=true;el('message').value='';
- access='';state=null;
+ access='';state=null;operationsAvailable=false;
  el('workspace').hidden=true;el('login').hidden=false;el('refresh').disabled=true;
  el('player').pause();el('player').removeAttribute('src');el('player').load();
  el('status').textContent='Locked';el('session').textContent='';
@@ -199,7 +199,7 @@ el('forget').onclick=async ()=>{
   el('forget').disabled=false
  }
 };
-let ssoConfig, ssoExpiry=0, chatRevision=0;const ssoKey='friday.next.pkce';
+let ssoConfig, ssoExpiry=0, chatRevision=0, operationsAvailable=false;const ssoKey='friday.next.pkce';
 async function request(action,data={},token=access){
  if(!['status','history','ask'].includes(action))throw Error('This action requires the existing operational dashboard.');
  if(!token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session expired'),{status:401});
@@ -207,7 +207,7 @@ async function request(action,data={},token=access){
  const response=await fetch(ssoConfig.endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store'});
  if(!response.ok)throw Object.assign(Error((await response.json().catch(()=>({}))).error||'Request unavailable.'),{status:response.status});
  const result=await response.json();if(access!==token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session ended'),{status:401});
- if(action==='ask'){chatRevision=result.revision;return {answer:result.messages.at(-1).content};}
+ if(action==='ask'){chatRevision=result.revision;return {answer:result.messages.at(-1).content,messages:result.messages};}
  if(action==='history')chatRevision=result.revision;
  return result
 }
@@ -254,13 +254,20 @@ async function refresh(){
  const token=access;
  try{
   const data=await request('status');if(token!==access)return;
-  state=data;render();el('login').hidden=true;el('workspace').hidden=false;el('refresh').disabled=false;
+  if(!Array.isArray(data.posts)||!Array.isArray(data.team)||!data.team.length||!Array.isArray(data.orders))throw Error('Invalid operational snapshot');
+  operationsAvailable=true;state=data;render();el('login').hidden=true;el('workspace').hidden=false;el('refresh').disabled=false;
+  el('readOnlyBanner').textContent='Google SSO · saved operational ledger and persistent conversation. External writes remain on the existing operational dashboard.';
   el('session').textContent='Google SSO · session ends '+date(ssoExpiry);el('googleLogout').hidden=false
  }catch(err){
   if(token!==access)return;
   if(err.status===401||err.status===403){lock('Sign in again with Google.');return}
   el('status').textContent='Disconnected';el('error').textContent='Check your connection and refresh the page.';el('sync').textContent='Unable to refresh. Data may be stale.';
-  if(!state)access=''
+  if(!state){
+   state={status:'Business data unavailable',team:[['Nick Fury','Orchestration','Coordinate work'],['Black Widow','Buyer research','Find prospects'],['Doctor Strange','Marketing strategy','Shape offers'],['Spider-Man','Content creation','Create drafts'],['Iron Man','Technical review','Verify claims'],['Hawkeye','Publishing','Verify delivery'],['Captain America','Engagement','Qualify responses'],['Vision','Sales attribution','Measure outcomes']],posts:[],orders:[],journal:'Operational snapshot unavailable. No activity or revenue totals verified.',sales:'Unavailable — no sales figures verified',budget:'Unavailable',calendar:'Unavailable'};
+   render();el('login').hidden=true;el('workspace').hidden=false;el('refresh').disabled=false;el('googleLogout').hidden=false;el('session').textContent='Google SSO · chat connected';
+   el('readOnlyBanner').textContent='Chat is available. Operational data is not yet available; empty sections do not establish zero activity.';
+  }
+  operationsAvailable=false;el('status').textContent='Business data unavailable';el('sync').textContent='Operational snapshot unavailable. Refresh to retry.';
  }
 }
 async function write(path,data){
@@ -316,16 +323,13 @@ async function ask(spoken){
  if(proposal&&cmd==='discard'){el('message').value='';el('decline').click();return}
  clearProposal();
  const fields={channel:el('scope').value,agent:el('owner').value};
- if(!spoken&&/^focus (cloud cost|rollback|containers|auto)$/i.test(message)){el('feedback').textContent='Focus changes require the existing operational dashboard.';return;
-
-  await write('queue',{...fields,message:message.toLowerCase()});say(el('feedback').textContent);return
- }
+ if(!spoken&&/^focus (cloud cost|rollback|containers|auto)$/i.test(message)){el('feedback').textContent='Focus changes require the existing operational dashboard.';return}
  busy=true;el('send').disabled=true;el('feedback').textContent='Consulting the team…';
  try{
   const result=await request('ask',{...fields,message,previous});
   if(session!==access)return;
   previous=(previous+'\n'+message.slice(0,120)+' / '+result.answer.slice(0,190)).slice(-500);
-  el('dialogue').textContent='You · '+message+'\n\nFRIDAY · '+result.answer;
+  el('dialogue').textContent=result.messages.map(m=>(m.role==='user'?'You':'FRIDAY')+' · '+m.content).join('\n\n');
   el('message').value='';el('feedback').textContent='No changes made.';
   el('allowance').textContent='Conversation saved · recent messages retained privately';
   let prompt='';
@@ -336,7 +340,7 @@ async function ask(spoken){
   }
   if(id===runId)say(result.answer+' '+prompt)
  }catch(e){
-  if(e.status===401){removeDevice(session);lock('Please sign in again.');return}
+  if(e.status===401||e.status===403){lock('Please sign in again.');return}
   el('feedback').textContent=e.status?e.message:'Connection failed. Please retry.';if(id===runId)say(el('feedback').textContent)
  }finally{busy=false;el('send').disabled=false;resumeMic()}
 }
@@ -463,7 +467,7 @@ async function restore(){
   if(claims.nonce!==saved.nonce||claims.aud!==ssoConfig.client_id||claims.email!=='admin@launchlayer.in'||String(claims.email_verified).toLowerCase()!=='true'||claims.exp*1000<=Date.now())throw Error();
   access=t.id_token;ssoExpiry=claims.exp*1000;stage='memory';const h=await request('history');stage='operations ledger';await refresh();if(!state)throw Error();
   el('dialogue').textContent=h.messages.map(m=>(m.role==='user'?'You':'FRIDAY')+' · '+m.content).join('\n\n');
-  setTimeout(()=>lock('Session expired. Sign in again.'),Math.max(0,ssoExpiry-Date.now()));
+  setTimeout(()=>location.replace(location.pathname),Math.max(0,ssoExpiry-Date.now()));
  }catch{lock('Sign-in or dashboard load failed at '+stage+'. Existing operational dashboard is unchanged.')}
 }
 function clock(){el('clock').textContent=date(Date.now())}clock();setInterval(clock,15000);restore();setInterval(()=>{if(!document.hidden)refresh()},120000)
