@@ -58,6 +58,11 @@ def main():
         TF_VAR_account_id=ACCOUNT, TF_VAR_domain_prefix=DOMAIN,
         TF_VAR_google_client_id=secret["client_id"], TF_VAR_google_client_secret=secret["client_secret"],
         TF_VAR_bedrock_destinations=json.dumps(destinations))
+    # Honor the existing explicit free-tier confirmation; never activate billing.
+    worker = session.client("lambda").get_function_configuration(FunctionName="launchlayer-sales-dev-worker")
+    confirmed = worker.get("Environment", {}).get("Variables", {}).get("GEMINI_FREE_TIER_CONFIRMED") == "true"
+    env["TF_VAR_spiderman_gemini_confirmed"] = "true" if confirmed else "false"
+    print("Spider-Man provider:", "Gemini (existing free-tier confirmation)" if confirmed else "Nova Micro (one bounded call/day)")
     def run(*cmd, accept=(0,)):
         # Terraform plan/state output can contain the OAuth client secret.
         # Never emit raw output, including errors. Report only the operation.
