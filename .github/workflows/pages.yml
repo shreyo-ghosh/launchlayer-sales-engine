@@ -8,6 +8,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 concurrency:
@@ -47,6 +48,18 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: docs
+      - name: Wait for uploaded Pages artifact to become visible
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          for attempt in 1 2 3 4 5 6; do
+            count=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" --jq '[.artifacts[] | select(.name == "github-pages" and .expired == false)] | length' || echo 0)
+            if [ "$count" = 1 ]; then exit 0; fi
+            sleep 10
+          done
+          echo '::error::Pages artifact not visible; deployment not attempted'
+          exit 1
       - name: Deploy static website
         id: deployment
         uses: actions/deploy-pages@v4
@@ -56,6 +69,7 @@ jobs:
           for attempt in 1 2 3 4 5 6; do
             if curl -fsSL --max-time 15 https://shreyo-ghosh.github.io/launchlayer-sales-engine/friday-next/ -o /tmp/friday-page.html &&
                grep -q 'Sign in with Google' /tmp/friday-page.html &&
+               cmp docs/friday-next/index.html /tmp/friday-page.html &&
                curl -fsSL --max-time 15 https://shreyo-ghosh.github.io/launchlayer-sales-engine/friday-next/config.json -o /tmp/friday-config.json &&
                cmp docs/friday-next/config.json /tmp/friday-config.json; then
               echo "PASS: published FRIDAY SSO page and exact public config"
