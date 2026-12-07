@@ -210,6 +210,21 @@ def report_for(plan,tracked,ledger_state,now,collectors):
                 "Only exact tagged campaigns are attributed; untagged or ambiguous conversions are unknown.",
                 "Views, likes, proposals, qualified leads and AWS spend are not measured here. No causal or cross-format performance inference."]}
 
+def build_report(table,legacy,plan,day,now,collectors):
+    try:tracked=campaigns(legacy,now);state="OBSERVED"
+    except Exception:tracked=[];state="UNAVAILABLE"
+    report=report_for(plan,tracked,state,now,collectors)
+    try:
+        item=table.get_item(Key={"pk":"nickfury#delivery#"+day+"#linkedin"},ConsistentRead=True).get("Item",{})
+        delivery=json.loads(item.get("data","{}"))
+        if delivery.get("day")==day and delivery.get("channel")=="LinkedIn" and delivery.get("target")=="linkedin-143744064" and delivery.get("status")=="PUBLISHED" and re.fullmatch(r"urn:li:(?:share|ugcPost):[0-9]+",delivery.get("provider_post_id","")):
+            report["hawkeye_delivery"]={"state":"REPORTED_PUBLISHED","channel":"LinkedIn","provider_post_id":delivery["provider_post_id"],"attribution":"NOT_TAGGED"}
+        else:
+            report["hawkeye_delivery"]={"state":delivery.get("status","NOT_OBSERVED"),"attribution":"NOT_ESTABLISHED"}
+    except Exception:
+        report["hawkeye_delivery"]={"state":"UNAVAILABLE","attribution":"NOT_ESTABLISHED"}
+    return report
+
 def run(table,legacy,day,now,collectors,clock=lambda:datetime.now(IST)):
     if day!=now.astimezone(IST).date().isoformat():
         return {"status":"REJECTED"}
@@ -227,9 +242,7 @@ def run(table,legacy,day,now,collectors,clock=lambda:datetime.now(IST)):
         raise
     result=dict(base,status="BLOCKED")
     try:
-        try:tracked=campaigns(legacy,now);state="OBSERVED"
-        except Exception:tracked=[];state="UNAVAILABLE"
-        report=report_for(plan,tracked,state,now,collectors)
+        report=build_report(table,legacy,plan,day,now,collectors)
         result["report"]=report
         if any(x.get("state")=="OBSERVED" for x in report["coverage"].values()):
             e={"observed_at":report["observed_at"],"report_reference":digest(report),"metrics":report["metrics"]}
@@ -245,11 +258,19 @@ def run(table,legacy,day,now,collectors,clock=lambda:datetime.now(IST)):
 
 def handler(event,context):
     import boto3
-    if not isinstance(event,dict) or set(event)!={"action","day"} or event["action"]!="vision_attribution":
+    if not isinstance(event,dict) or set(event)!={"action","day"} or event["action"] not in ("vision_attribution","vision_preview"):
         return {"status":"REJECTED"}
     db=boto3.resource("dynamodb");ssm=boto3.client("ssm")
-    result=run(db.Table(os.environ["WORKFLOW_TABLE"]),db.Table(os.environ["LEGACY_TABLE"]),event["day"],datetime.now(IST),
-               {"Calendly":lambda now,posts:calendar(ssm,now,posts),"HubSpot":lambda now,posts:crm(ssm,now,posts)})
+    table=db.Table(os.environ["WORKFLOW_TABLE"]);legacy=db.Table(os.environ["LEGACY_TABLE"]);now=datetime.now(IST)
+    collectors={"Calendly":lambda now,posts:calendar(ssm,now,posts),"HubSpot":lambda now,posts:crm(ssm,now,posts)}
+    if event["day"]!=now.date().isoformat():
+        return {"status":"REJECTED"}
+    if event["action"]=="vision_preview":
+        # Read-only smoke test; never marks an assignment complete.
+        plan=json.loads(table.get_item(Key={"pk":"nickfury#plan#"+event["day"]},ConsistentRead=True).get("Item",{}).get("data","{}"))
+        report=build_report(table,legacy,plan,event["day"],now,collectors)
+        return {"status":"PREVIEW","coverage":report["coverage"],"campaigns":len(report["campaigns"]),"matured_observations":len(report["metrics"]),"ledger_state":report["ledger_state"]}
+    result=run(table,legacy,event["day"],now,collectors)
     # Never log provider payloads, identities, amounts or credentials.
     print(json.dumps({"status":result["status"],"day":result.get("day"),"matured_observations":result.get("matured_observations")}))
     return result
