@@ -47,6 +47,15 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <h3>Sales review</h3><p id="sales"></p><p id="calendar"></p><p id="tag" class="muted"></p>
 <h3>AWS budget · ₹500 monthly target</h3><p id="budget"></p><small>Budget alerts do not cap spending.</small>
 <details><summary>Daily review · all channels</summary><pre id="review"></pre></details></section>
+<section id="salesR56"><h2>Avengers · Sales approvals</h2>
+<p class="muted">Master key required. Outbound sending remains disabled.</p>
+<button id="r56Refresh" type="button">Load private sales and buyer reports</button>
+<pre id="r56Report" style="white-space:pre-wrap;max-height:45vh;overflow:auto"></pre>
+<label for="r56Key">Approval record key</label><input id="r56Key" autocomplete="off" placeholder="sales#approval#…">
+<button id="r56Load" type="button">Review exact draft</button>
+<pre id="r56Draft" style="white-space:pre-wrap;overflow:auto"></pre>
+<div class="row"><button id="r56Approve" disabled type="button">Approve reviewed draft</button><button id="r56Reject" disabled type="button">Reject reviewed draft</button></div>
+<p id="r56Feedback" role="status"></p></section>
 <section id="geminiWeek" hidden><div class="bar"><h2>Gemini drafts</h2><small>10–13 Dec 2026</small></div>
 <p class="muted">Private review · These drafts have not been scheduled.</p><div id="geminiDrafts"></div></section>
 <section><h2>Video studio</h2><select id="clips" aria-label="Rendered tutorial"></select>
@@ -159,6 +168,7 @@ function saved(){
  try{return JSON.parse(localStorage.getItem(storageKey))}catch{return null}
 }
 function lock(message){
+ r56Reset();
  stopAudio();previous='';proposal=null;el('dialogue').textContent='';el('proposal').hidden=true;el('message').value='';
  access='';state=null;
  el('workspace').hidden=true;el('login').hidden=false;el('refresh').disabled=true;
@@ -192,6 +202,15 @@ async function request(action,data={},token=access){
  if(!response.ok)throw Object.assign(Error((await response.json().catch(()=>({}))).error||'Request unavailable.'),{status:response.status});
  return response.json()
 }
+let r56Reviewed=null;
+function r56Clear(){r56Reviewed=null;el('r56Draft').textContent='';el('r56Approve').disabled=true;el('r56Reject').disabled=true;}
+function r56Reset(){r56Clear();el('r56Key').value='';el('r56Report').textContent='';el('r56Feedback').textContent='';}
+el('r56Key').oninput=r56Clear;
+el('r56Refresh').onclick=async()=>{const token=access;try{const x=await request('sales_status',{},token);if(access!==token||!token)return;el('r56Report').textContent=JSON.stringify(x.reports,null,2);el('r56Feedback').textContent='Reports loaded. Check timestamps and coverage.'}catch(e){if(access===token)el('r56Feedback').textContent=e.message;}};
+el('r56Load').onclick=async()=>{r56Clear();const token=access,key=el('r56Key').value.trim();try{const x=await request('sales_draft',{key},token);if(access!==token||!token||el('r56Key').value.trim()!==key)return;r56Reviewed=x.draft;el('r56Draft').textContent=JSON.stringify(x.draft,null,2);el('r56Approve').disabled=x.draft.status!=='DRAFT';el('r56Reject').disabled=!['DRAFT','APPROVED'].includes(x.draft.status);el('r56Feedback').textContent='Review exact recipient, subject and body.'}catch(e){if(access===token)el('r56Feedback').textContent=e.message;}};
+async function r56Decide(decision){const row=r56Reviewed,token=access;if(!row||!token)return;if(!confirm(decision+' this exact reviewed draft? No email will be sent.'))return;r56Clear();try{const x=await request('sales_decision',{key:row.pk,fingerprint:row.fingerprint,decision},token);if(access!==token)return;el('r56Draft').textContent=JSON.stringify(x.draft,null,2);el('r56Feedback').textContent='Decision recorded. Sending disabled.'}catch(e){if(access===token)el('r56Feedback').textContent=e.message+' Reload before retrying.';}}
+el('r56Approve').onclick=()=>r56Decide('APPROVE');el('r56Reject').onclick=()=>r56Decide('REJECT');
+
 el('preview').onclick=async ()=>{
  const player=el('player'), status=el('videoStatus');
  player.pause();player.hidden=true;
