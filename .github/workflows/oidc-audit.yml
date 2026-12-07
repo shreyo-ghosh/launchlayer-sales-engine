@@ -60,3 +60,37 @@ jobs:
           if not found:
               print("::warning::Existing schedule needs review; no changes made")
           PY
+      - name: Inspect approval integration contract without publishing source
+        run: |
+          python3 - <<'PY'
+          import ast, base64, hashlib, io, json, subprocess, urllib.request, zipfile
+          info=json.loads(subprocess.check_output(["aws","lambda","get-function","--function-name","launchlayer-sales-dev-worker","--output","json"]))
+          expected="q90D/s/B2T/DQNQmhzILjnfU89lwyDRQP6GZ7m6BauM="
+          if info["Configuration"]["CodeSha256"] != expected:
+              raise SystemExit("Live baseline changed; review before proceeding")
+          try:
+              with urllib.request.urlopen(info["Code"]["Location"],timeout=30) as res:
+                  raw=res.read(50_000_001)
+              if len(raw)>50_000_000 or base64.b64encode(hashlib.sha256(raw).digest()).decode()!=expected:
+                  raise ValueError()
+              with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                  for module in ("sales_approval.py","sales_execution.py","gmail_review.py","native_crm.py"):
+                      if module not in z.namelist():
+                          print(module, "absent")
+                          continue
+                      if z.getinfo(module).file_size>500_000:
+                          raise ValueError()
+                      tree=ast.parse(z.read(module))
+                      print(module, "present")
+                      for node in tree.body:
+                          if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)) and not node.name.startswith("_"):
+                              print("  function",node.name,"parameters",",".join(a.arg for a in node.args.posonlyargs+node.args.args+node.args.kwonlyargs))
+                          if isinstance(node,ast.ClassDef):
+                              print("  class",node.name)
+                              for m in node.body:
+                                  if isinstance(m,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                                      print("    method",m.name,"parameters",",".join(a.arg for a in m.args.posonlyargs+m.args.args+m.args.kwonlyargs))
+              print("Contract inspection only: no code, values, tokens or packages exported")
+          except Exception as exc:
+              raise SystemExit("Contract inspection failed: "+type(exc).__name__) from None
+          PY
