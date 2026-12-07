@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from xml.etree import ElementTree as ET
+from html.parser import HTMLParser
 from botocore.exceptions import ClientError
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -163,6 +164,94 @@ def research(now,search=hn,feed=official_feed,dev=dev_articles):
             "buyer_scope":"Public Ask HN titles only; no confirmed buyer, budget or available contract",
             "competitor_analysis":"NOT_CONNECTED","linkedin_instagram_youtube_trends":"NOT_CONNECTED"}
 
+# Independent buyer search, never waits for editorial trend acceptance.
+# Multiple problem/intent queries, not a fixed company or person watchlist.
+INTENT_QUERIES=("DevOps consultant","AWS contractor","Kubernetes consultant","Terraform contractor",
+                "FinOps consultant","cloud migration consultant","SRE contractor","DevOps freelancer",
+                "cloud infrastructure agency","AWS subcontractor","Kubernetes freelance","infrastructure consulting")
+REQUEST=re.compile(r"\b(?:we(?:'re| are) (?:looking|seeking|hiring)|i(?:'m| am) (?:looking|seeking)|(?:we|i) need|looking for|seeking|can anyone recommend|request for proposal|want to hire)\b",re.I)
+PAID=re.compile(r"\b(?:paid|contract(?:or|ing)?|consult(?:ant|ing)|freelanc(?:e|er|ing)|subcontract(?:or|ing)?|agency|budget|proposal)\b",re.I)
+SELLER=re.compile(r"\b(?:available for hire|seeking work|looking for work|my services|hire me|looking for a job|seeking a job|i offer|we offer|our services|we provide)\b",re.I)
+
+class Plain(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts=[]
+    def handle_data(self,data):self.parts.append(data)
+
+def plain(value):
+    if not isinstance(value,str):return ""
+    p=Plain();p.feed(value[:18000])
+    return " ".join(" ".join(p.parts).split())
+
+def redact(value):
+    return re.sub(r"(?i)\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|https?://\S+|\+?\d[\d ()-]{7,}\d","[redacted]",value)
+
+def intent_search(query,now,kind):
+    params=urlencode({"query":query,"tags":kind,"numericFilters":f"created_at_i>{int(now.timestamp())-7*86400}","hitsPerPage":30})
+    return json.loads(get("https://hn.algolia.com/api/v1/search_by_date?"+params))["hits"]
+
+def intent_candidate(hit,now,kind):
+    if not isinstance(hit,dict):return None
+    ident=str(hit.get("objectID",""));created=hit.get("created_at_i")
+    if not re.fullmatch(r"[0-9]{1,12}",ident) or type(created) is not int or not 0<=now.timestamp()-created<=7*86400:return None
+    title=plain(hit.get("title") or hit.get("story_title"))
+    text=plain(hit.get("comment_text") if kind=="comment" else hit.get("story_text"))
+    # A buyer request must occur in the candidate's own words, not a parent title.
+    body=text if kind=="comment" else title+" "+text
+    topic=matching_topic(body) or ("cloud infrastructure" if re.search(r"\bcloud migration\b",body,re.I) else None)
+    if not topic or not REQUEST.search(body) or not PAID.search(body) or SELLER.search(body):return None
+    # Only a snippet around an explicit request; never collect email/phone/author.
+    m=REQUEST.search(body);excerpt=redact(body[max(0,m.start()-25):m.start()+350])
+    return {"reference":"hn-"+ident,"title":redact(title)[:180] or "Public request in HN discussion",
+            "source":"Hacker News","url":"https://news.ycombinator.com/item?id="+ident,
+            "posted":datetime.fromtimestamp(created,timezone.utc).isoformat(),"topic":topic,
+            "request_excerpt":excerpt,"type":"buyer_candidate","state":"REVIEW_REQUIRED",
+            "qualification":"Public request signal only. Verify open status, buyer identity, commercial fit and preferred response channel before contacting."}
+
+def discover_buyers(now,search=intent_search):
+    jobs=[(q,k) for q in INTENT_QUERIES for k in ("story","comment")]
+    def one(job):
+        q,k=job
+        try:
+            rows=search(q,now,k)
+            if not isinstance(rows,list):raise ValueError()
+            return q,k,rows,"OK"
+        except Exception:return q,k,[],"UNAVAILABLE"
+    with ThreadPoolExecutor(max_workers=8) as pool:results=list(pool.map(one,jobs))
+    coverage={};found={}
+    for q,k,rows,state in results:
+        coverage[k+":"+q]=state
+        for hit in rows[:30]:
+            entry=intent_candidate(hit,now,k)
+            if entry:found[entry["reference"]]=entry
+    ranked=sorted(found.values(),key=lambda x:(x["posted"],x["reference"]),reverse=True)[:20]
+    return {"observed_at":now.isoformat(),"window_days":7,"coverage":coverage,"candidates":ranked,
+            "scope":"Dynamic HN story bodies and comments; explicit buying-language and paid-service signals. Not verified available contracts, not qualified leads.",
+            "queries":len(jobs),"qualified_leads":None,"emails_sent":0}
+
+def buyer_run(table,day,now,collector=discover_buyers,clock=lambda:datetime.now(IST)):
+    if day!=now.astimezone(IST).date().isoformat():return {"status":"REJECTED"}
+    key="nickfury#buyers#"+day
+    expires=int(now.timestamp())+TTL
+    try:
+        table.put_item(Item={"pk":key,"status":"RUNNING","data":json.dumps({"status":"RUNNING","day":day}),"expires":expires},ConditionExpression="attribute_not_exists(pk)")
+    except ClientError as exc:
+        if exc.response["Error"]["Code"]=="ConditionalCheckFailedException":return {"status":"ALREADY_CLAIMED"}
+        raise
+    result={"status":"BLOCKED","day":day,"producer":"Black Widow"}
+    try:
+        report=collector(now)
+        result.update(report=report,report_sha256=digest(report))
+        if any(x=="OK" for x in report["coverage"].values()):result["status"]="OBSERVED"
+        else:result["reason"]="All buyer sources unavailable"
+    except Exception as exc:result["reason"]=type(exc).__name__
+    result["completed_at"]=clock().isoformat()
+    table.put_item(Item={"pk":key,"status":result["status"],"data":json.dumps(result,ensure_ascii=False),"expires":expires},
+        ConditionExpression="#s = :s",ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues={":s":"RUNNING"})
+    report=result.get("report",{})
+    return {"status":result["status"],"day":day,"candidates":len(report.get("candidates",[])),"coverage":report.get("coverage",{})}
+
 def run(table,day,now,researcher=research,clock=lambda:datetime.now(IST)):
     if day!=now.astimezone(IST).date().isoformat():
         return {"status":"REJECTED"}
@@ -204,8 +293,9 @@ def run(table,day,now,researcher=research,clock=lambda:datetime.now(IST)):
 
 def handler(event,context):
     import boto3
-    if not isinstance(event,dict) or set(event)!={"action","day"} or event["action"]!="black_widow_research":
+    if not isinstance(event,dict) or set(event)!={"action","day"} or event["action"] not in ("black_widow_research","black_widow_buyers"):
         return {"status":"REJECTED"}
-    result=run(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),event["day"],datetime.now(IST))
+    table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
+    result=(buyer_run if event["action"]=="black_widow_buyers" else run)(table,event["day"],datetime.now(IST))
     print(json.dumps(result))
     return result
