@@ -1,0 +1,2 @@
+# FRIDAY commercial financial view
+The shared foundation exposes owner-scoped deal stage counts, known values separated by currency, and missing-value counts. Cash and project cost remain unknown until independently reconciled. Use the existing operator receipt manifest report privately; no bank integration or durable invoice ledger is claimed. No new paid service; INR 300 target remains advisory. Dashboard is deployed only after reviewed merge and actual authenticated acceptance.
