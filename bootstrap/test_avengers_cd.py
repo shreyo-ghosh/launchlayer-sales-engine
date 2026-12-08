@@ -33,6 +33,23 @@ class ReleaseTests(unittest.TestCase):
         files={n:b"pass" for n in c.WORKER_FILES}
         with patch.object(c,"git",side_effect=[b"commit\n"]+[b"pass"]*len(files)):
             self.assertTrue(c.known_package(c.WORKER,files))
+    def test_worker_permission_failure_prevents_any_release_write(self):
+        from unittest.mock import MagicMock
+        from contextlib import redirect_stdout
+        session=MagicMock()
+        sts=MagicMock();sts.get_caller_identity.return_value={"Account":c.ACCOUNT}
+        fn=MagicMock();s3=MagicMock()
+        session.client.side_effect=lambda name,**kw:{"sts":sts,"lambda":fn,"s3":s3}[name]
+        s3.get_bucket_versioning.return_value={"Status":"Enabled"}
+        s3.get_public_access_block.return_value={"PublicAccessBlockConfiguration":{k:True for k in ("BlockPublicAcls","IgnorePublicAcls","BlockPublicPolicy","RestrictPublicBuckets")}}
+        def download(client,name):
+            if name==c.WORKER:raise PermissionError("worker denied")
+            contents={n:b"pass" for n in c.paths(name)}
+            return {"RevisionId":"synthetic"},c.build_package(name,contents)
+        with patch.object(sys,"argv",["avengers_cd.py","--operation","deploy"]),patch.object(c,"git",side_effect=[b"mainsha",b""]),patch.object(c,"current_main",return_value="mainsha"),patch.object(c.boto3,"Session",return_value=session),patch.object(c,"download",side_effect=download),patch.object(c,"candidate_sources",side_effect=lambda name:{n:b"pass # changed" for n in c.paths(name)}),patch.object(c,"known_package",return_value=True),patch.object(c,"save") as save,patch.object(c,"update") as update,redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):c.main()
+            save.assert_not_called()
+            update.assert_not_called()
     def test_deterministic_package(self):
         raw=c.package("manager.py",b"pass\n")
         self.assertEqual(raw,c.package("manager.py",b"pass\n"))
