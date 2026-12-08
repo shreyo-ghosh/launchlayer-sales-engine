@@ -293,7 +293,7 @@ def read_operations(db):
 # existing user#* IAM scope is sufficient. No provider credentials or sends.
 SALES_TTL=45*86400
 SALES_LIMIT=30
-SALES_ACTIONS={"sales_read","sales_create","sales_decide","sales_track","sales_score","sales_followup","sales_stop","sales_crm_link"}
+SALES_ACTIONS={"sales_read","sales_create","sales_decide","sales_track","sales_score","sales_followup","sales_stop","sales_crm_link","sales_archive"}
 SALES_WEIGHTS={"buying_intent":30,"service_fit":25,"decision_maker":15,"urgency":15,"commercial_potential":10,"company_verified":5}
 SALES_TERMINAL={"DISQUALIFIED","WON","LOST"}
 SALES_URL=re.compile(r"https://(?:news\.ycombinator\.com/item\?id=[0-9]{1,12}|www\.find-tender\.service\.gov\.uk/Notice/[0-9]{6}-[0-9]{4})")
@@ -447,6 +447,16 @@ def sales_action(table,key,body,now):
         if len(history)>=12:return reply(409,{"error":"Pipeline history full"})
         entry={"stage":stage,"note":note.strip(),"follow_up":due or None,"observed_at":now.isoformat(),"provenance":"OWNER_REPORTED_NOT_INDEPENDENTLY_VERIFIED"}
         item["pipeline"]={**entry,"history":[*history,entry]}
+    elif action=="sales_archive":
+        if set(body)!={"action","revision","id","confirm"} or body.get("confirm") is not True or not isinstance(body.get("id"),str) or not SALES_ID.fullmatch(body["id"]):return reply(400,{"error":"Confirmed exact archive required"})
+        item=next((x for x in items if x["id"]==body["id"]),None)
+        if not item or not (item.get("stop") or item["status"]=="REJECTED" or item.get("pipeline",{}).get("stage") in SALES_TERMINAL):return reply(409,{"error":"Only closed or stopped reviews may be archived"})
+        # Immutable archive, expiry follows original review retention. CAS prevents lost active updates.
+        archive_key=key+"#sales-archive-v1#"+item["id"]+"#"+fingerprint(item)
+        try:table.put_item(Item={"pk":archive_key,"data":json.dumps(item,ensure_ascii=False),"expires":int(now.timestamp())+SALES_TTL},ConditionExpression="attribute_not_exists(pk)")
+        except ClientError as exc:
+            if exc.response["Error"]["Code"]!="ConditionalCheckFailedException":raise
+        items=[x for x in items if x["id"]!=item["id"]]
     elif action in ("sales_score","sales_followup","sales_stop","sales_crm_link"):
         common={"action","revision","id","note","confirm"}
         extras={"sales_score":{"factors"},"sales_followup":{"follow_up"},"sales_stop":{"reason"},"sales_crm_link":{"contact_id","deal_id"}}[action]

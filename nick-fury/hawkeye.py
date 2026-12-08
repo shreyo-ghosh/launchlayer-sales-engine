@@ -76,6 +76,32 @@ def current_plan(table,day):
     row=table.get_item(Key={"pk":"nickfury#plan#"+day},ConsistentRead=True).get("Item",{})
     return json.loads(row.get("data","{}"))
 
+def channel_token(plan,day,channel):
+    """Only an exact, evidence-bound passing text review can be approved."""
+    if plan.get("day")!=day or channel!="LinkedIn":raise ValueError("reviewed LinkedIn text only")
+    tasks={t["stage"]:t for t in plan["tasks"]}
+    c=tasks["content"];q=tasks["quality"];result=c["result"];e=result["evidence"]
+    if c["status"]!="COMPLETE" or result["producer"]!="Spider-Man" or result["assignment_id"]!=day+":content" or e["provider"]!="Gemini" or e["model"]!="gemini-3.1-flash-lite" or digest(e)!=result["evidence_sha256"] or digest(result["drafts"])!=e["draft_fingerprint"]:raise ValueError("content integrity")
+    if q["status"]=="COMPLETE":
+        r=q["result"];review=r["review"];ref=r["evidence"]
+        if r["producer"]!="Iron Man" or r["assignment_id"]!=day+":quality" or digest(ref)!=r["evidence_sha256"]:raise ValueError("review integrity")
+    elif q["status"]=="BLOCKED":
+        review=q["quality_review"];ref=q["quality_feedback"]
+        if ref["assignment_id"]!=day+":quality" or review["outcome"]!="REVISE":raise ValueError("review integrity")
+    else:raise ValueError("review not available")
+    if q["owner"]!="Iron Man" or review["model"]!="apac.amazon.nova-micro-v1:0" or ref["draft_fingerprint"]!=e["draft_fingerprint"] or ref["review_sha256"]!=digest(review):raise ValueError("review integrity")
+    drafts=[d for d in result["drafts"] if d["channel"]==channel]
+    reviews=[v for v in review["channels"] if v["channel"]==channel]
+    if len(drafts)!=1 or len(reviews)!=1:raise ValueError("channel mismatch")
+    d,v=drafts[0],reviews[0]
+    if v["outcome"]!="PASS" or v["issues"] or not v["checks"] or not 1<=len(d["copy"])<=3000:raise ValueError("channel not passed")
+    text=" ".join(" ".join([d["title"],d["copy"],d["visual_brief"],*d["cards"],*d["narration"]]).split())
+    for x in v["checks"]:
+        if not x["draft_quote"] or " ".join(x["draft_quote"].split()) not in text or not x["source_quote"] or x["source_url"] not in review["source_urls"]:raise ValueError("citation mismatch")
+    rev=plan.get("editorial_revision",{})
+    if rev and rev.get("state")!="REVIEWED":raise ValueError("editorial revision pending")
+    return digest({"day":day,"channel":channel,"draft":d,"review":v,"batch":e["draft_fingerprint"]}),d["copy"],e["draft_fingerprint"]
+
 def reviewed_copy(plan,day):
     tasks={t["stage"]:t for t in plan["tasks"]}
     c,q=tasks["content"],tasks["quality"]
@@ -108,7 +134,7 @@ def preflight(table,day,now,api,legacy_disabled):
     report.update(day=day,observed_at=now.isoformat(),legacy_publisher_disabled=legacy_disabled,
                   publication_scope="LinkedIn text only; no rendered media; explicit owner action required")
     try:
-        _,fp=reviewed_copy(current_plan(table,day),day)
+        _,_,fp=channel_token(current_plan(table,day),day,"LinkedIn")
         report["reviewed_draft_fingerprint"]=fp
     except (KeyError,TypeError,ValueError):
         report["reviewed_draft_fingerprint"]=None
@@ -138,8 +164,10 @@ def inspect(api,group,copy):
 def publish(table,day,now,api,legacy_disabled,approval_hash):
     if not legacy_disabled:
         return {"status":"BLOCKED","reason":"legacy publisher must be reconciled before public submission"}
-    copy,fingerprint=reviewed_copy(current_plan(table,day),day)
-    if approval_hash!=fingerprint:
+    plan=current_plan(table,day)
+    token,copy,fingerprint=channel_token(plan,day,"LinkedIn")
+    approval=plan.get("channel_approvals",{}).get("LinkedIn",{})
+    if approval_hash!=token or approval.get("fingerprint")!=token or approval.get("batch")!=fingerprint or approval.get("approved_by")!="admin@launchlayer.in":
         return {"status":"BLOCKED","reason":"approval fingerprint mismatch"}
     ready=readiness(api)["LinkedIn"]
     if not ready["ready"]:
@@ -184,7 +212,11 @@ def reconcile(table,day,now,api):
     result=json.loads(row.get("data","{}"))
     if result.get("status")!="SUBMITTED":
         return {"status":result.get("status","NOT_SUBMITTED")}
-    copy,fp=reviewed_copy(current_plan(table,day),day)
+    plan=current_plan(table,day)
+    try:_,copy,fp=channel_token(plan,day,"LinkedIn")
+    except (KeyError,TypeError,ValueError):
+        # Reconcile an already-submitted legacy delivery without ever resending.
+        copy,fp=reviewed_copy(plan,day)
     if fp!=result.get("draft_fingerprint") or digest(copy)!=result.get("copy_sha256") or not GROUP.fullmatch(result.get("group","")):
         return {"status":"UNCERTAIN","reason":"stored submission mismatch"}
     try:

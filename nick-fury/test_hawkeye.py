@@ -15,6 +15,9 @@ def fixture():
     i.run(table,DAY,START,reviewer,lambda _:SOURCE,lambda:END)
     m.advance(plan,NOW,lambda day,stage:m.read_result(table,day,stage))
     table.rows[m.key_for(DAY)]["data"]=json.dumps(plan)
+    token,_,fp=h.channel_token(plan,DAY,"LinkedIn")
+    plan["channel_approvals"]={"LinkedIn":{"fingerprint":token,"batch":fp,"approved_by":"admin@launchlayer.in","approved_at":NOW.isoformat()}}
+    table.rows[m.key_for(DAY)]["data"]=json.dumps(plan)
     return table,plan
 
 def provider(copy,scheduled=0):
@@ -43,17 +46,17 @@ class HawkeyeTests(unittest.TestCase):
         self.assertEqual([x.args[0] for x in api.call_args_list],["platform-connections","account-context"])
     def test_publication_exact_approval_and_no_duplicate(self):
         table,plan=fixture();copy,fp=h.reviewed_copy(plan,DAY);api=provider(copy)
-        result=h.publish(table,DAY,NOW,api,True,fp)
+        result=h.publish(table,DAY,NOW,api,True,plan['channel_approvals']['LinkedIn']['fingerprint'])
         self.assertEqual(result["status"],"PUBLISHED")
         self.assertEqual(result["campaign"],"ll-li-"+DAY)
         self.assertIn("utm_content=ll-li-"+DAY,copy)
         self.assertEqual(result["published_observed_at"],NOW.isoformat())
-        self.assertEqual(h.publish(table,DAY,NOW,api,True,fp)["status"],"ALREADY_RESERVED")
+        self.assertEqual(h.publish(table,DAY,NOW,api,True,plan['channel_approvals']['LinkedIn']['fingerprint'])["status"],"ALREADY_RESERVED")
         self.assertEqual(sum(x.args[0]=="create-post" for x in api.call_args_list),1)
     def test_approval_and_legacy_block(self):
         for disabled,hash_ok,scheduled in [(False,True,0),(True,False,0),(True,True,3)]:
             table,plan=fixture();copy,fp=h.reviewed_copy(plan,DAY);api=provider(copy,scheduled)
-            self.assertEqual(h.publish(table,DAY,NOW,api,disabled,fp if hash_ok else "wrong")["status"],"BLOCKED")
+            self.assertEqual(h.publish(table,DAY,NOW,api,disabled,plan['channel_approvals']['LinkedIn']['fingerprint'] if hash_ok else "wrong")["status"],"BLOCKED")
             self.assertFalse(any(x.args[0]=="create-post" for x in api.call_args_list))
     def test_uncertain_never_resubmits(self):
         table,plan=fixture();copy,fp=h.reviewed_copy(plan,DAY);api=provider(copy)
@@ -62,9 +65,27 @@ class HawkeyeTests(unittest.TestCase):
             if path=="create-post": raise TimeoutError()
             return original(path,*args)
         api.side_effect=fail
-        self.assertEqual(h.publish(table,DAY,NOW,api,True,fp)["status"],"UNCERTAIN")
-        self.assertEqual(h.publish(table,DAY,NOW,api,True,fp)["status"],"ALREADY_RESERVED")
+        self.assertEqual(h.publish(table,DAY,NOW,api,True,plan['channel_approvals']['LinkedIn']['fingerprint'])["status"],"UNCERTAIN")
+        self.assertEqual(h.publish(table,DAY,NOW,api,True,plan['channel_approvals']['LinkedIn']['fingerprint'])["status"],"ALREADY_RESERVED")
         self.assertEqual(sum(x.args[0]=="create-post" for x in api.call_args_list),1)
+    def test_independent_pass_and_exact_owner_action(self):
+        table,plan=setup()
+        def partial(b,d,s):
+            out=reviewer(b,d,s)
+            out["channels"][1].update(outcome="REVISE",issues=["Clarify technical advice"],checks=[])
+            return out
+        i.run(table,DAY,START,partial,lambda _:SOURCE,lambda:END)
+        m.advance(plan,NOW,lambda day,stage:m.read_result(table,day,stage))
+        table.rows[m.key_for(DAY)]["data"]=json.dumps(plan)
+        token,copy,fp=m.channel_token(plan,DAY,"LinkedIn")
+        self.assertEqual(h.channel_token(plan,DAY,"LinkedIn")[0],token)
+        api=provider(copy);client=Mock()
+        self.assertEqual(h.publish(table,DAY,NOW,api,True,token)["status"],"BLOCKED")
+        body={"action":"nick_fury_approve_channel","day":DAY,"channel":"LinkedIn","fingerprint":token,"confirm":True}
+        self.assertEqual(m.owner_channel_action(table,client,body,NOW)["statusCode"],200)
+        client.invoke.assert_not_called()
+        self.assertEqual(h.publish(table,DAY,NOW,api,True,token)["status"],"PUBLISHED")
+        self.assertEqual(h.publish(table,DAY,NOW,api,True,token)["status"],"ALREADY_RESERVED")
     def test_wrong_provider_payload_not_delivered(self):
         api=provider("different")
         self.assertEqual(h.inspect(api,GROUP,"approved")["status"],"UNCERTAIN")

@@ -164,7 +164,7 @@ def quality_source_retryable(value,day):
             and (value.get("failure_stage")=="source_retrieval" or value.get("reason")=="Review blocked: ValueError")
             and not any(k in value for k in ("recovery","review","evidence","evidence_sha256")))
 
-def run(table,day,now,reviewer,reader=fetch,clock=lambda:datetime.now(IST),prior_failure=None):
+def run(table,day,now,reviewer,reader=fetch,clock=lambda:datetime.now(IST),prior_failure=None,editorial_hash=None):
     if day!=now.astimezone(IST).date().isoformat():
         return {"status":"REJECTED"}
     row=table.get_item(Key={"pk":"nickfury#plan#"+day},ConsistentRead=True).get("Item",{})
@@ -187,6 +187,18 @@ def run(table,day,now,reviewer,reader=fetch,clock=lambda:datetime.now(IST),prior
         except (ValueError,TypeError,KeyError):return {"status":"RECOVERY_REJECTED"}
         base["recovery"]={"attempt":1,"kind":"source_only","previous_failure":previous,"previous_sha256":digest(previous),"requested_at":now.isoformat()}
         condition={"ConditionExpression":"#s=:blocked AND #d=:prior","ExpressionAttributeNames":{"#s":"status","#d":"data"},"ExpressionAttributeValues":{":blocked":"BLOCKED",":prior":prior_failure}}
+    editorial=None
+    if editorial_hash is not None:
+        try:
+            editorial=plan["editorial_revision"]
+            previous=json.loads(editorial["previous_quality"])
+            content=next(t for t in plan["tasks"] if t["stage"]=="content")["result"]
+            if recovering or editorial["state"]!="REVIEWING" or editorial["attempt"]!=1 or editorial["review_sha256"]!=editorial_hash or previous["status"]!="BLOCKED" or digest(previous["review"])!=editorial_hash or content["editorial_revision"]["review_sha256"]!=editorial_hash or plan.get("channel_approvals"):
+                raise ValueError("invalid revision")
+            accepted(plan,day)
+            base["editorial_revision"]={"attempt":1,"review_sha256":editorial_hash,"previous_quality_sha256":digest(previous)}
+            condition={"ConditionExpression":"#s=:blocked AND #d=:prior","ExpressionAttributeNames":{"#s":"status","#d":"data"},"ExpressionAttributeValues":{":blocked":"BLOCKED",":prior":editorial["previous_quality"]}}
+        except (KeyError,TypeError,ValueError):return {"status":"RECOVERY_REJECTED"}
     running=json.dumps(dict(base,status="RUNNING"))
     try:
         table.put_item(Item={"pk":key,"data":running,"status":"RUNNING","expires":expiry},**condition)
@@ -225,7 +237,7 @@ def run(table,day,now,reviewer,reader=fetch,clock=lambda:datetime.now(IST),prior
         if isinstance(exc,ClientError):result["provider_error_code"]=str(exc.response.get("Error",{}).get("Code","Unknown"))[:100]
     result["completed_at"]=clock().isoformat()
     finish={"ConditionExpression":"#s = :s","ExpressionAttributeNames":{"#s":"status"},"ExpressionAttributeValues":{":s":"RUNNING"}}
-    if recovering:
+    if recovering or editorial:
         finish={"ConditionExpression":"#s=:running AND #d=:claimed","ExpressionAttributeNames":{"#s":"status","#d":"data"},"ExpressionAttributeValues":{":running":"RUNNING",":claimed":running}}
     table.put_item(Item={"pk":key,"status":result["status"],"data":json.dumps(result,ensure_ascii=False),"expires":expiry},**finish)
     return {"status":result["status"],"day":day,"outcome":result.get("review",{}).get("outcome"),"reason":result.get("reason")}
@@ -233,10 +245,11 @@ def run(table,day,now,reviewer,reader=fetch,clock=lambda:datetime.now(IST),prior
 def handler(event,context):
     import boto3
     recovering=isinstance(event,dict) and set(event)=={"action","day","prior_failure"} and event["action"]=="iron_man_source_recover"
-    if not recovering and (not isinstance(event,dict) or set(event)!={"action","day"} or event["action"]!="iron_man_quality"):
+    editorial=isinstance(event,dict) and set(event)=={"action","day","review_sha256"} and event["action"]=="iron_man_editorial_revision"
+    if not recovering and not editorial and (not isinstance(event,dict) or set(event)!={"action","day"} or event["action"]!="iron_man_quality"):
         return {"status":"REJECTED"}
     client=boto3.client("bedrock-runtime",config=Config(retries={"total_max_attempts":1},connect_timeout=3,read_timeout=45))
     result=run(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),event["day"],datetime.now(IST),
-               lambda brief,drafts,sources:reason(client,brief,drafts,sources),prior_failure=event["prior_failure"] if recovering else None)
+               lambda brief,drafts,sources:reason(client,brief,drafts,sources),prior_failure=event["prior_failure"] if recovering else None,editorial_hash=event["review_sha256"] if editorial else None)
     print(json.dumps(result))
     return result

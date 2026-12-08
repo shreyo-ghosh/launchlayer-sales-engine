@@ -298,6 +298,54 @@ def diagnostics(table,now):
                 out.append({"day":day,"agent":owner,"status":"UNAVAILABLE"})
     return out
 
+def channel_token(plan,day,channel):
+    """Only an exact, evidence-bound passing text review can be approved."""
+    if plan.get("day")!=day or channel!="LinkedIn":raise ValueError("reviewed LinkedIn text only")
+    tasks={t["stage"]:t for t in plan["tasks"]}
+    c=tasks["content"];q=tasks["quality"];result=c["result"];e=result["evidence"]
+    if c["status"]!="COMPLETE" or result["producer"]!="Spider-Man" or result["assignment_id"]!=day+":content" or e["provider"]!="Gemini" or e["model"]!="gemini-3.1-flash-lite" or digest(e)!=result["evidence_sha256"] or digest(result["drafts"])!=e["draft_fingerprint"]:raise ValueError("content integrity")
+    if q["status"]=="COMPLETE":
+        r=q["result"];review=r["review"];ref=r["evidence"]
+        if r["producer"]!="Iron Man" or r["assignment_id"]!=day+":quality" or digest(ref)!=r["evidence_sha256"]:raise ValueError("review integrity")
+    elif q["status"]=="BLOCKED":
+        review=q["quality_review"];ref=q["quality_feedback"]
+        if ref["assignment_id"]!=day+":quality" or review["outcome"]!="REVISE":raise ValueError("review integrity")
+    else:raise ValueError("review not available")
+    if q["owner"]!="Iron Man" or review["model"]!="apac.amazon.nova-micro-v1:0" or ref["draft_fingerprint"]!=e["draft_fingerprint"] or ref["review_sha256"]!=digest(review):raise ValueError("review integrity")
+    drafts=[d for d in result["drafts"] if d["channel"]==channel]
+    reviews=[v for v in review["channels"] if v["channel"]==channel]
+    if len(drafts)!=1 or len(reviews)!=1:raise ValueError("channel mismatch")
+    d,v=drafts[0],reviews[0]
+    if v["outcome"]!="PASS" or v["issues"] or not v["checks"] or not 1<=len(d["copy"])<=3000:raise ValueError("channel not passed")
+    text=" ".join(" ".join([d["title"],d["copy"],d["visual_brief"],*d["cards"],*d["narration"]]).split())
+    for x in v["checks"]:
+        if not x["draft_quote"] or " ".join(x["draft_quote"].split()) not in text or not x["source_quote"] or x["source_url"] not in review["source_urls"]:raise ValueError("citation mismatch")
+    rev=plan.get("editorial_revision",{})
+    if rev and rev.get("state")!="REVIEWED":raise ValueError("editorial revision pending")
+    return digest({"day":day,"channel":channel,"draft":d,"review":v,"batch":e["draft_fingerprint"]}),d["copy"],e["draft_fingerprint"]
+
+def owner_channel_action(table,client,body,now):
+    day=now.date().isoformat();action=body.get("action")
+    if set(body)!={"action","day","channel","fingerprint","confirm"} or body.get("day")!=day or body.get("channel")!="LinkedIn" or body.get("confirm") is not True or not valid_hash(body.get("fingerprint")):
+        return api_reply(400,{"error":"Exact current-day LinkedIn fingerprint and explicit confirmation required"})
+    row=table.get_item(Key={"pk":key_for(day)},ConsistentRead=True).get("Item",{})
+    try:
+        plan=json.loads(row["data"]);token,_,fp=channel_token(plan,day,"LinkedIn")
+        if token!=body["fingerprint"]:raise ValueError("stale")
+        approvals=plan.setdefault("channel_approvals",{})
+        approval=approvals.get("LinkedIn")
+        if action=="nick_fury_approve_channel":
+            if approval and approval.get("fingerprint")!=token:raise ValueError("previous approval exists")
+            if not approval:
+                approvals["LinkedIn"]={"fingerprint":token,"batch":fp,"approved_by":"admin@launchlayer.in","approved_at":stamp(now)}
+                table.put_item(Item={**row,"rev":int(row["rev"])+1,"data":json.dumps(plan,ensure_ascii=False)},ConditionExpression="rev = :r",ExpressionAttributeValues={":r":int(row["rev"])})
+            return api_reply(200,{"status":"APPROVED","fingerprint":token,"published":False})
+        if action!="nick_fury_publish_channel" or not approval or approval.get("fingerprint")!=token or approval.get("batch")!=fp:raise ValueError("approval required")
+        # Explicit separate owner action; no scheduled publishing.
+        response=client.invoke(FunctionName=os.environ["HAWKEYE_FUNCTION"],InvocationType="Event",Payload=json.dumps({"action":"hawkeye_publish_linkedin","day":day,"draft_fingerprint":token}).encode())
+        return api_reply(202 if response.get("StatusCode")==202 else 502,{"status":"SUBMITTED_FOR_EXECUTION" if response.get("StatusCode")==202 else "UNCONFIRMED","published":False})
+    except (KeyError,TypeError,ValueError,ClientError):return api_reply(409,{"error":"Current reviewed channel or approval unavailable; refresh"})
+
 def channel_readiness(plan):
     """Read-only channel projection. Never grants approval or authorizes publication."""
     tasks={t["stage"]:t for t in plan.get("tasks",[])}
@@ -323,17 +371,72 @@ def channel_readiness(plan):
         and delivery.get("draft_fingerprint")==e.get("draft_fingerprint") and isinstance(delivery.get("provider_post_id"),str)
         and delivery["provider_post_id"].startswith(("urn:li:share:","urn:li:ugcPost:"))):
         channels["LinkedIn"]["publication"]="PROVIDER_REPORTED"
-    return {"channels":channels,"scope":"Diagnostic only. Independent channel approval and dispatch not yet enabled."}
+    try:
+        token,_,_=channel_token(plan,plan["day"],"LinkedIn")
+        channels["LinkedIn"]["fingerprint"]=token
+        channels["LinkedIn"]["approval"]="APPROVED" if plan.get("channel_approvals",{}).get("LinkedIn",{}).get("fingerprint")==token else "AWAITING_OWNER"
+    except (KeyError,TypeError,ValueError):pass
+    return {"channels":channels,"scope":"LinkedIn text can be approved and submitted independently. Other channels require reviewed final media."}
+
+def revision_request(table,body,now):
+    day=now.date().isoformat()
+    if set(body)!={"action","day","review_sha256","confirm_free_tier"} or body.get("day")!=day or body.get("confirm_free_tier") is not True or not valid_hash(body.get("review_sha256")):
+        return api_reply(400,{"error":"Exact review and free-tier confirmation required"})
+    row=table.get_item(Key={"pk":key_for(day)},ConsistentRead=True).get("Item",{})
+    try:
+        plan=json.loads(row["data"]);tasks={t["stage"]:t for t in plan["tasks"]}
+        if plan.get("editorial_revision") or plan.get("channel_approvals") or revision_readiness(plan)["state"]!="REVISION_REQUIRED" or body["review_sha256"]!=tasks["quality"]["quality_feedback"]["review_sha256"]:
+            raise ValueError("revision unavailable")
+        if any(read_result(table,day,x) is not None for x in ("approval","publication")) or table.get_item(Key={"pk":"nickfury#delivery#"+day+"#linkedin"},ConsistentRead=True).get("Item"):raise ValueError("downstream exists")
+        cr=table.get_item(Key={"pk":"nickfury#result#"+day+"#content"},ConsistentRead=True)["Item"]
+        qr=table.get_item(Key={"pk":"nickfury#result#"+day+"#quality"},ConsistentRead=True)["Item"]
+        old=json.loads(cr["data"]);review=json.loads(qr["data"])
+        if cr["status"]!="COMPLETE" or qr["status"]!="BLOCKED" or old!=tasks["content"]["result"] or review.get("review")!=tasks["quality"]["quality_review"] or review.get("review_reference",{}).get("review_sha256")!=body["review_sha256"] or len(cr["data"])+len(qr["data"])>50000:
+            raise ValueError("original evidence changed")
+        plan["editorial_revision"]={"state":"GENERATING","attempt":1,"requested_at":stamp(now),"requested_by":"admin@launchlayer.in","previous_content":cr["data"],"previous_quality":qr["data"],"review_sha256":body["review_sha256"]}
+        for stage in ("content","quality","approval","publication"):
+            t=tasks[stage]
+            for k in ("result","quality_review","quality_feedback","quality_coverage","assigned_at"):t.pop(k,None)
+            t["status"]="ASSIGNED" if stage=="content" else "BLOCKED"
+        tasks["content"]["assigned_at"]=stamp(now)
+        table.put_item(Item={**row,"rev":int(row["rev"])+1,"data":json.dumps(plan,ensure_ascii=False)},ConditionExpression="rev = :r",ExpressionAttributeValues={":r":int(row["rev"])})
+        return api_reply(202,{"status":"REVISION_QUEUED","publication_authorized":False})
+    except (KeyError,TypeError,ValueError,ClientError):return api_reply(409,{"error":"Revision unavailable; refresh exact current-day evidence"})
+
+def revision_reader(plan,table):
+    rev=plan.get("editorial_revision",{})
+    def read(day,stage):
+        result=read_result(table,day,stage)
+        if rev and stage in ("content","quality") and result is not None:
+            old=json.loads(rev["previous_content" if stage=="content" else "previous_quality"])
+            if result==old:return None
+            if result.get("editorial_revision",{}).get("review_sha256")!=rev["review_sha256"]:return {"status":"INVALID"}
+        return result
+    return read
+
+def revision_dispatch(table,client,day):
+    plan=json.loads(table.get_item(Key={"pk":key_for(day)},ConsistentRead=True).get("Item",{}).get("data","{}"))
+    rev=plan.get("editorial_revision",{})
+    if not rev:return None
+    tasks={t["stage"]:t for t in plan["tasks"]}
+    if rev["state"]=="GENERATING" and tasks["content"]["status"]=="ASSIGNED" and read_result(table,day,"content")==json.loads(rev["previous_content"]):
+        env,action="SPIDERMAN_FUNCTION","spiderman_editorial_revision"
+    elif rev["state"]=="REVIEWING" and tasks["quality"]["status"]=="ASSIGNED" and read_result(table,day,"quality")==json.loads(rev["previous_quality"]):
+        env,action="IRON_MAN_FUNCTION","iron_man_editorial_revision"
+    else:return None
+    response=client.invoke(FunctionName=os.environ[env],InvocationType="Event",Payload=json.dumps({"action":action,"day":day,"review_sha256":rev["review_sha256"]}).encode())
+    return "ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
 
 def revision_readiness(plan):
     tasks={t["stage"]:t for t in plan.get("tasks",[])}
     q=tasks.get("quality",{});ref=q.get("quality_feedback",{})
     review=q.get("quality_review",{})
-    ready=(q.get("status")=="BLOCKED" and bool(ref) and ref.get("review_sha256")==digest(review)
+    ready=(not plan.get("editorial_revision") and not plan.get("channel_approvals") and q.get("status")=="BLOCKED" and bool(ref) and ref.get("review_sha256")==digest(review)
            and review.get("outcome")=="REVISE" and any(x.get("outcome")=="REVISE" for x in review.get("channels",[]))
            and not any(tasks.get(s,{}).get("status")=="COMPLETE" for s in ("approval","publication")))
-    return {"state":"REVISION_REQUIRED" if ready else "NOT_ELIGIBLE_OR_UNVERIFIED",
-            "automatic_revision_enabled":False,"scope":"Same-day revision execution pending; no model call or approval change."}
+    return {"state":"REVISION_REQUIRED" if ready else plan.get("editorial_revision",{}).get("state","NOT_ELIGIBLE_OR_UNVERIFIED"),
+            "review_sha256":ref.get("review_sha256") if ready else None,
+            "automatic_revision_enabled":False,"scope":"One owner-confirmed same-day revision; no approval or publication carried forward."}
 
 def editorial_calendar(now):
     """Proposed weekly cadence; not provider reservations or publication permission."""
@@ -437,7 +540,13 @@ def tick(table,legacy,now):
     row=table.get_item(Key={"pk":key},ConsistentRead=True).get("Item",{})
     revision=int(row.get("rev",0))
     plan=json.loads(row["data"]) if row.get("data") else make_plan(now,load_snapshot(legacy))
-    plan=advance(plan,now,lambda d,s:read_result(table,d,s))
+    plan=advance(plan,now,revision_reader(plan,table))
+    rev=plan.get("editorial_revision")
+    if rev:
+        tasks={t["stage"]:t for t in plan["tasks"]}
+        if tasks["content"]["status"]=="COMPLETE":rev["state"]="REVIEWING"
+        if tasks["quality"]["status"]=="COMPLETE":rev["state"]="REVIEWED"
+        if tasks["content"]["status"] in ("BLOCKED","FAILED","EVIDENCE_REJECTED") or (rev["state"]=="REVIEWING" and tasks["quality"]["status"] in ("BLOCKED","FAILED","EVIDENCE_REJECTED")):rev["state"]="EXHAUSTED"
     try:plan["previous_day_social"]=social_strategy_evidence(table,day)
     except Exception:plan["previous_day_social"]=None
     try:plan["buyer_summary"]=buyer_summary(table,day)
@@ -550,6 +659,11 @@ def handler(event,context):
                 from botocore.config import Config
                 table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
                 return request_content_recovery(table,boto3.client("lambda",config=Config(connect_timeout=2,read_timeout=4,retries={"total_max_attempts":1})),body,now)
+            if isinstance(body,dict) and body.get("action")=="nick_fury_editorial_revision":
+                return revision_request(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),body,now)
+            if isinstance(body,dict) and body.get("action") in ("nick_fury_approve_channel","nick_fury_publish_channel"):
+                from botocore.config import Config
+                return owner_channel_action(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),boto3.client("lambda",config=Config(connect_timeout=2,read_timeout=4,retries={"total_max_attempts":1})),body,now)
             if body!={"action":"nick_fury_status"}:
                 return api_reply(400,{"error":"Read-only status route"})
             day=now.date().isoformat()
@@ -600,6 +714,11 @@ def handler(event,context):
                 result[stage+"_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
             except Exception:
                 result[stage+"_dispatch"]="FAILED"
+    if result.get("status")=="MANAGED":
+        try:
+            dispatched=revision_dispatch(table,boto3.client("lambda"),result["day"])
+            if dispatched:result["editorial_revision_dispatch"]=dispatched
+        except Exception:result["editorial_revision_dispatch"]="FAILED"
     # Recover only a pre-model source failure, once, through existing dispatch.
     if result.get("status")=="MANAGED" and os.environ.get("IRON_MAN_FUNCTION") and stage!="quality":
         try:

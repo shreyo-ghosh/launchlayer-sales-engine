@@ -80,3 +80,13 @@ class SalesTests(unittest.TestCase):
         del self.t.rows[KEY+"#sales-review-v1"]
         self.assertEqual(self.call("sales_create",revision=0,payload={**p,"source":"https://news.ycombinator.com/item?id=456"})[0],409)
         self.assertEqual(self.call("sales_create",revision=0,payload={**P,"body":"New text"})[0],409)
+
+    def test_archive_only_terminal(self):
+        _,r=self.call("sales_create",revision=0,payload=P)
+        ident=r["items"][0]["id"]
+        self.assertEqual(self.call("sales_archive",revision=1,id=ident,confirm=True)[0],409)
+        self.assertEqual(self.call("sales_decide",revision=1,id=ident,decision="REJECT",confirm=True)[0],200)
+        code,r=self.call("sales_archive",revision=2,id=ident,confirm=True)
+        self.assertEqual(code,200)
+        self.assertEqual(r["items"],[])
+        self.assertTrue(any("#sales-archive-v1#" in k for k in self.t.rows))

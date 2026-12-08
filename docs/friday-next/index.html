@@ -215,7 +215,7 @@ el('forget').onclick=async ()=>{
 };
 let ssoConfig, ssoExpiry=0, chatRevision=0, operationsAvailable=false;const ssoKey='friday.next.pkce';
 async function request(action,data={},token=access){
- if(!['status','history','ask','spiderman_status','executive_status','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link'].includes(action))throw Error('This action requires the existing operational dashboard.');
+ if(!['status','history','ask','spiderman_status','executive_status','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive'].includes(action))throw Error('This action requires the existing operational dashboard.');
  if(!token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session expired'),{status:401});
  const body=action==='ask'?{action,message:data.message,revision:chatRevision}:action.startsWith('sales_')?{...data,action}:{action};
  const response=await fetch(ssoConfig.endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store'});
@@ -241,7 +241,9 @@ function renderSalesReview(report){
  for(const item of [...(report.items||[])].sort((a,b)=>Number(due.has(b.id))-Number(due.has(a.id))||(b.qualification?.score||0)-(a.qualification?.score||0))){
   const p=item.payload,card=node('article','');
   card.append(node('strong',p.subject+' · '+item.status),node('p',p.channel+' · '+(p.recipient||'No email recipient')+' · '+item.created_at,'muted'),node('p',p.source),node('pre',p.body));
-  if(item.stop){card.append(node('p','Stopped in this private review ledger: '+item.stop.reason+' · '+item.stop.note,'muted'));list.append(card);continue}
+  const archive=()=>{const btn=node('button','Archive closed review');btn.type='button';btn.onclick=async()=>{if(window.confirm('Archive exact closed review? Suppression remains.'))await salesCall('sales_archive',{revision:salesRevision,id:item.id,confirm:true})};card.append(btn)};
+  if(item.stop){card.append(node('p','Stopped in this private review ledger: '+item.stop.reason+' · '+item.stop.note,'muted'));archive();list.append(card);continue}
+  if(item.status==='REJECTED'||['WON','LOST','DISQUALIFIED'].includes(item.pipeline?.stage))archive();
   if(due.has(item.id))card.append(node('strong','FOLLOW-UP DUE'));
   if(item.status==='DRAFT'){
    for(const decision of ['APPROVE','REJECT']){
@@ -490,6 +492,25 @@ async function refreshNickFury(){
   if(data.status!=='MANAGED'||!data.plan){el('nickFuryState').textContent='No daily manager run recorded.';return}
   const plan=data.plan,summary=plan.summary;
   renderContentRecovery(plan.content_recovery);
+  async function exactMissionAction(body,message){
+   if(access!==token||Date.now()>=ssoExpiry||!window.confirm(message))return;
+   const r=await fetch(endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store'});
+   if(access!==token)return;
+   if(!r.ok){window.alert('Action not confirmed. Refresh before retrying.');return}
+   window.alert('Request accepted. Refresh to see evidence; submission is not publication confirmation.');
+   await refreshNickFury()
+  }
+  const li=plan.channel_readiness?.channels?.LinkedIn;
+  if(li?.fingerprint&&li.publication!=='PROVIDER_REPORTED'){
+   const box=node('article','');box.append(node('strong','LinkedIn · independent text approval'),node('p','Review the exact LinkedIn draft below before approving. Instagram and YouTube remain held.','muted'));
+   const action=li.approval==='APPROVED'?'nick_fury_publish_channel':'nick_fury_approve_channel';
+   const btn=node('button',li.approval==='APPROVED'?'Submit approved LinkedIn text':'Approve exact LinkedIn text');btn.type='button';
+   btn.onclick=async()=>{btn.disabled=true;try{await exactMissionAction({action,day:plan.day,channel:'LinkedIn',fingerprint:li.fingerprint,confirm:true},action==='nick_fury_publish_channel'?'Publish this exact previously approved LinkedIn company-page text now?':'Approve this exact reviewed LinkedIn text? No post will be submitted.') }catch{window.alert('Action unconfirmed; refresh.')}finally{btn.disabled=false}};box.append(btn);tasks.append(box)
+  }
+  const rev=plan.revision_readiness;
+  if(rev?.state==='REVISION_REQUIRED'&&rev.review_sha256){
+   const btn=node('button','Queue one same-day editorial revision');btn.type='button';btn.onclick=async()=>{btn.disabled=true;try{await exactMissionAction({action:'nick_fury_editorial_revision',day:plan.day,review_sha256:rev.review_sha256,confirm_free_tier:true},'Confirm available Gemini free quota and request one new draft generation plus fresh technical review. No publication is authorized.') }catch{window.alert('Action unconfirmed; refresh.')}finally{btn.disabled=false}};tasks.append(btn)
+  }
   if(plan.channel_readiness){
    const diagnostic=node('details','');diagnostic.open=true;diagnostic.append(node('summary','Per-channel readiness · diagnostic only'),node('p',plan.channel_readiness.scope,'muted'));
    for(const [ch,x] of Object.entries(plan.channel_readiness.channels||{}))diagnostic.append(node('p',ch+' · review '+x.technical_review+' · '+x.approval+' · '+x.publication));

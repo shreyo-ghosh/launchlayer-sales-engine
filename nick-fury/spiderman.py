@@ -184,7 +184,7 @@ def validation_repairable(value,day):
     prior=value.get("recovery")
     return isinstance(prior,dict) and prior.get("attempt")==1 and retryable_failure(prior.get("previous_failure"),day) and prior.get("previous_sha256")==digest(prior["previous_failure"])
 
-def run(table,day,now,generator,confirmed,clock=lambda:datetime.now(IST),prior_failure=None):
+def run(table,day,now,generator,confirmed,clock=lambda:datetime.now(IST),prior_failure=None,editorial_hash=None):
     if day!=now.astimezone(IST).date().isoformat():
         return {"status":"REJECTED"}
     row=table.get_item(Key={"pk":"nickfury#plan#"+day},ConsistentRead=True).get("Item",{})
@@ -215,6 +215,18 @@ def run(table,day,now,generator,confirmed,clock=lambda:datetime.now(IST),prior_f
             base["recovery"]={"attempt":1,"authorized_by":"admin@launchlayer.in","requested_at":now.isoformat(),
                               "previous_failure":previous,"previous_sha256":digest(previous)}
         condition={"ConditionExpression":"#s=:blocked AND #d=:prior","ExpressionAttributeNames":{"#s":"status","#d":"data"},"ExpressionAttributeValues":{":blocked":"BLOCKED",":prior":prior_failure}}
+    editorial=None
+    if editorial_hash is not None:
+        try:
+            editorial=plan["editorial_revision"]
+            previous=json.loads(editorial["previous_content"])
+            rejected=json.loads(editorial["previous_quality"])
+            if not confirmed or recovering or editorial["state"]!="GENERATING" or editorial["attempt"]!=1 or editorial["review_sha256"]!=editorial_hash or plan.get("channel_approvals") or previous["status"]!="COMPLETE" or rejected["status"]!="BLOCKED" or rejected["review"]["outcome"]!="REVISE" or digest(rejected["review"])!=editorial_hash or rejected["review_reference"]["draft_fingerprint"]!=previous["evidence"]["draft_fingerprint"]:
+                raise ValueError("invalid revision")
+            accepted_brief(plan,day,now)
+            base["editorial_revision"]={"attempt":1,"review_sha256":editorial_hash,"previous_content_sha256":digest(previous)}
+            condition={"ConditionExpression":"#s=:complete AND #d=:prior","ExpressionAttributeNames":{"#s":"status","#d":"data"},"ExpressionAttributeValues":{":complete":"COMPLETE",":prior":editorial["previous_content"]}}
+        except (KeyError,TypeError,ValueError):return {"status":"RECOVERY_REJECTED"}
     running=json.dumps(dict(base,status="RUNNING"))
     try:
         table.put_item(Item={"pk":key,"data":running,"status":"RUNNING","expires":expiry},**condition)
@@ -230,6 +242,8 @@ def run(table,day,now,generator,confirmed,clock=lambda:datetime.now(IST),prior_f
         failure_stage="accepted_brief"
         brief=accepted_brief(plan,day,now)
         feedback=editorial_feedback(table,day,brief["selected_signal"]["topic"])
+        if editorial:
+            feedback=[{"channel":x["channel"],"issues":x["issues"],"review_day":day} for x in rejected["review"]["channels"] if x["outcome"]=="REVISE"]
         prompt=prompt_for(brief,feedback)
         if feedback:result["prior_editorial_feedback"]={"day":feedback[0]["review_day"],"channels":[x["channel"] for x in feedback],"sha256":digest(feedback)}
         failure_stage="gemini_request"
@@ -256,7 +270,7 @@ def run(table,day,now,generator,confirmed,clock=lambda:datetime.now(IST),prior_f
             result["http_status"]=exc.code
     result["completed_at"]=clock().isoformat()
     finish={"ConditionExpression":"#s = :s","ExpressionAttributeNames":{"#s":"status"},"ExpressionAttributeValues":{":s":"RUNNING"}}
-    if recovering:
+    if recovering or editorial:
         finish={"ConditionExpression":"#s=:running AND #d=:claimed","ExpressionAttributeNames":{"#s":"status","#d":"data"},"ExpressionAttributeValues":{":running":"RUNNING",":claimed":running}}
     table.put_item(Item={"pk":key,"status":result["status"],"data":json.dumps(result,ensure_ascii=False),"expires":expiry},**finish)
     return {"status":result["status"],"day":day,"draft_count":len(result.get("drafts",[])),"provider":"Gemini","model":MODEL,"failure_stage":result.get("failure_stage"),"http_status":result.get("http_status")}
@@ -284,6 +298,8 @@ def connection_probe(ssm,confirmed,now,opener=None):
 
 def handler(event,context):
     import boto3
+    if isinstance(event,dict) and set(event)=={"action","day","review_sha256"} and event["action"]=="spiderman_editorial_revision":
+        return run(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),event["day"],datetime.now(IST),lambda prompt:generate(boto3.client("ssm"),prompt),os.environ.get("GEMINI_FREE_TIER_CONFIRMED")=="true",editorial_hash=event["review_sha256"])
     if isinstance(event,dict) and set(event)=={"action","day","prior_failure"} and event["action"]=="spiderman_recover":
         result=run(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),event["day"],datetime.now(IST),
             lambda prompt:generate(boto3.client("ssm"),prompt),os.environ.get("GEMINI_FREE_TIER_CONFIRMED")=="true",prior_failure=event["prior_failure"])
