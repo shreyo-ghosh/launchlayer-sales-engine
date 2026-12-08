@@ -50,6 +50,37 @@ def intake(table,owner,report,now):
         except (ValueError,TypeError,KeyError):held+=1
     return {"state":"REVIEW_ONLY","staged":staged,"held":held,"qualified_leads":None}
 
+def prepare_contacts(crm,table,ledger,mailbox,owner,now,limit=5):
+    data,rev=crm.read()
+    if not rev:return {"state":"NOT_MIGRATED","staged":0}
+    staged=0;held=0
+    for cid,c in sorted(data["contacts"].items()):
+        if staged>=limit:break
+        email=c.get("email")
+        if not email or c.get("permission")!="EXPLICIT_EMAIL_PERMISSION":continue
+        try:
+            if not crm.eligible(email,cid,crm.sub):raise PermissionError("native permission stale")
+            if any(a["contact_id"]==cid for a in data["activities"].values()):continue
+            company=data["companies"][c["company_id"]]
+            if not company.get("name"):raise ValueError("company missing")
+            consent=ledger.get_item(Key={"pk":e.CONSENT+e.hash_text(email)},ConsistentRead=True).get("Item",{})
+            if (consent.get("state")!="EXPLICIT_EMAIL_PERMISSION" or consent.get("verified_by")!=o.MAILBOX or consent.get("email")!=email or consent.get("contact_id")!=cid or consent.get("subscription_id")!=crm.sub or consent.get("evidence_sha256")!=c.get("evidence_sha256") or not e.fresh(consent.get("verified_at"),e.MAX_CONSENT_AGE,lambda:now)):raise PermissionError("matching permission required")
+            for target in (email,email.rsplit("@",1)[1]):
+                if ledger.get_item(Key={"pk":e.SUPPRESS+e.hash_text(target)},ConsistentRead=True).get("Item"):raise PermissionError("suppressed")
+            if ledger.get_item(Key={"pk":e.RECIPIENT+e.hash_text(email)},ConsistentRead=True).get("Item"):raise PermissionError("already claimed")
+            source="nativecrm:contact:"+cid
+            # Do not copy untrusted CRM text into headers or claim a current need.
+            company_name=" ".join(str(company["name"]).split())[:100]
+            subject="LaunchLayer · specialist Cloud and DevOps support"
+            body="Hello,\n\nI'm reaching out from LaunchLayer regarding potential specialist Cloud and DevOps delivery for "+company_name+". We can scope a focused AWS infrastructure, Terraform, CI/CD or FinOps assessment where useful. Would you be open to discussing a specific requirement? If this is not relevant, please let me know and I won't follow up."
+            p=d.make_draft(source,email,subject,body)
+            if d.friday.sales_suppressed(table,owner,p) or mailbox.clear_history(email) is not True:raise PermissionError("prior contact or suppression")
+            result=d.stage(table,owner,source,email,subject,body,clock=lambda:now)
+            if result["status"]=="AWAITING_OWNER":staged+=1
+            elif result["status"]!="ALREADY_STAGED":held+=1
+        except Exception:held+=1
+    return {"state":"REVIEW_ONLY","staged":staged,"held":held}
+
 def followups(crm,mailbox,now):
     # Fresh exact inbound checks and whole-history reconciliation precede review.
     data,rev=crm.read()
@@ -81,6 +112,9 @@ def tick(table,ledger,ssm,owner,*,confirm_sync=False,execute_approved=False,cloc
         sync=crm.sync_mail(mailbox,confirm=confirm_sync)
         follow=followups(crm,mailbox,now) if confirm_sync and not sync["held"] else {"state":"HOLD_INCOMPLETE_SYNC","drafts":[]}
     except Exception:sync={"state":"UNAVAILABLE"};follow={"state":"HOLD_INCOMPLETE_SYNC","drafts":[]}
+    try:
+        prepared=prepare_contacts(crm,table,ledger,mailbox,owner,now) if confirm_sync and sync.get("state")=="RECORDED" and not sync.get("held") else {"state":"HOLD_INCOMPLETE_SYNC","staged":0}
+    except Exception:prepared={"state":"UNAVAILABLE","staged":0}
     sent=0;held=0;uncertain=0
     if execute_approved is True and sync.get("state")=="RECORDED" and not sync.get("held"):
         items,_=d.friday.sales_read(table,owner,now)
@@ -91,7 +125,7 @@ def tick(table,ledger,ssm,owner,*,confirm_sync=False,execute_approved=False,cloc
                 elif r.get("status")=="RECONCILIATION_REQUIRED":uncertain+=1
                 else:held+=1
             except Exception:held+=1
-    return {"state":"OBSERVED","day":day,"discovery":review,"sync":sync,"followups":follow,"sent":sent,"send_held":held,"uncertain":uncertain,"owner_approval_required":True,"crm":crm.summary()}
+    return {"state":"OBSERVED","day":day,"discovery":review,"first_contact_drafts":prepared,"sync":sync,"followups":follow,"sent":sent,"send_held":held,"uncertain":uncertain,"owner_approval_required":True,"crm":crm.summary()}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--owner",required=True)

@@ -321,7 +321,8 @@ def sales_payload(raw):
     if not all(isinstance(v,str) for v in p.values()):
         raise ValueError("draft fields must be text")
     linkedin=bool(SALES_LINKEDIN.fullmatch(p["source"]))
-    if (not SALES_URL.fullmatch(p["source"]) and not linkedin) or p["channel"] not in ("PUBLIC_RESPONSE","TENDER_REVIEW","EMAIL_DRAFT") or linkedin and p["channel"]!="PUBLIC_RESPONSE":
+    native=p["channel"]=="EMAIL_DRAFT" and p["source"]=="nativecrm:contact:"+hashlib.sha256(("contact:"+p["recipient"]).encode()).hexdigest()
+    if (not SALES_URL.fullmatch(p["source"]) and not linkedin and not native) or p["channel"] not in ("PUBLIC_RESPONSE","TENDER_REVIEW","EMAIL_DRAFT") or linkedin and p["channel"]!="PUBLIC_RESPONSE":
         raise ValueError("unsupported source or channel")
     if p["source"].startswith("https://www.find-tender.") and p["channel"]!="TENDER_REVIEW":
         raise ValueError("tender must use official submission process")

@@ -37,3 +37,9 @@ class NativeActivationTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.call("native_crm_deal_stage",revision=r["revision"],confirm=True,id=d["id"],stage="WON",note="Not a valid transition")
         self.assertEqual(self.call("native_crm_deal_stage",revision=r["revision"],confirm=True,id=d["id"],stage="DISCOVERY",note="Owner confirmed discovery call")[0],200)
         self.assertEqual(c.native_crm_status(self.t,"user#synthetic")["cash_received"],None)
+    def test_native_source_is_exactly_bound_to_email(self):
+        email="buyer@example.com";source="nativecrm:contact:"+c.crm_ident("contact",email)
+        p={"source":source,"channel":"EMAIL_DRAFT","recipient":email,"subject":"AWS","body":"Copy"}
+        self.assertEqual(c.sales_payload(p),p)
+        with self.assertRaises(ValueError):c.sales_payload({**p,"recipient":"other@example.com"})
+        with self.assertRaises(ValueError):c.sales_payload({**p,"channel":"PUBLIC_RESPONSE","recipient":""})

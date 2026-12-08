@@ -32,3 +32,16 @@ class NativeTickTests(unittest.TestCase):
             cls.return_value.sync_mail.return_value={"state":"RECORDED","held":1}
             t.tick(Mock(),Mock(),Mock(),OWNER,confirm_sync=True,execute_approved=True,clock=lambda:NOW)
             execute.assert_not_called()
+    def test_native_contact_draft_requires_matching_consent(self):
+        email="buyer@example.com";cid=t.n.ident("contact",email);company="c"
+        crm=Mock();crm.sub=t.n.SUB;crm.read.return_value=({"contacts":{cid:{"email":email,"permission":"EXPLICIT_EMAIL_PERMISSION","company_id":company,"evidence_sha256":"a"*64}},"companies":{company:{"name":"Example"}},"activities":{}},1)
+        crm.eligible.return_value=True
+        ledger=Mock();ledger.get_item.side_effect=lambda Key,**kw:{"Item":{"state":"EXPLICIT_EMAIL_PERMISSION","verified_by":t.o.MAILBOX,"email":email,"contact_id":cid,"subscription_id":t.n.SUB,"evidence_sha256":"a"*64,"verified_at":NOW.isoformat()}} if Key["pk"].startswith(t.e.CONSENT) else {}
+        mail=Mock();mail.clear_history.return_value=True
+        with patch.object(t.d.friday,"sales_suppressed",return_value=False),patch.object(t.d,"stage",return_value={"status":"AWAITING_OWNER"}) as stage:
+            r=t.prepare_contacts(crm,Mock(),ledger,mail,OWNER,NOW)
+            self.assertEqual(r["staged"],1)
+            self.assertEqual(stage.call_args.args[2],"nativecrm:contact:"+cid)
+            mail.clear_history.return_value=False
+            self.assertEqual(t.prepare_contacts(crm,Mock(),ledger,mail,OWNER,NOW)["staged"],0)
+            self.assertEqual(stage.call_count,1)
