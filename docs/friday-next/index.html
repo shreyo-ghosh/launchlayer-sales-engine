@@ -388,6 +388,95 @@ el('contentRecoveryRetry').onclick=async()=>{
  finally{contentRecoveryBusy=false}
 };
 
+// Private deterministic previews. No provider request, upload, or model call.
+function mediaPages(draft){
+ const title=String(draft.title||'').trim();
+ if(!title||title.length>120)throw Error('Invalid draft title');
+ if(draft.channel==='LinkedIn'){
+  const copy=String(draft.copy||'').replace(/\n\nBook a delivery review: https:\/\/calendly\.com\/launchlayer-techh\/30min\?utm_source=linkedin&utm_medium=organic_social&utm_campaign=delivery_review&utm_content=ll-li-\d{4}-\d{2}-\d{2}/,'');
+  const words=copy.trim().split(/\s+/);
+  if(!copy.trim()||words.length>250)throw Error('Unsupported carousel length');
+  const pages=[title];
+  for(let at=0;at<words.length;at+=32)pages.push(words.slice(at,at+32).join(' '));
+  return pages
+ }
+ if(!['Instagram','YouTube'].includes(draft.channel)||!Array.isArray(draft.cards)||draft.cards.length!==4||draft.cards.some(x=>typeof x!=='string'||!x.trim()||x.length>140))throw Error('Four valid scene cards required');
+ return draft.cards.slice()
+}
+function mediaCanvas(draft,words,index,total){
+ const vertical=draft.channel!=='LinkedIn',canvas=document.createElement('canvas');
+ canvas.width=1080;canvas.height=vertical?1920:1080;
+ const ctx=canvas.getContext('2d');if(!ctx)throw Error('Canvas unavailable');
+ const w=canvas.width,h=canvas.height;
+ ctx.fillStyle='#071623';ctx.fillRect(0,0,w,h);
+ ctx.fillStyle='#173249';for(let x=0;x<w;x+=54)for(let y=0;y<h;y+=54)ctx.fillRect(x,y,3,3);
+ ctx.fillStyle='#0a2033';ctx.fillRect(64,112,w-128,h-224);
+ ctx.fillStyle='#73f4d3';ctx.font='bold 34px system-ui';ctx.fillText('LAUNCHLAYER / FIELD NOTES',108,188);
+ ctx.fillStyle='#a2bacc';ctx.font='30px system-ui';ctx.fillText(draft.channel.toUpperCase()+'  ·  '+String(index+1).padStart(2,'0')+' / '+total,108,246);
+ let lines=[],size=0;
+ for(size=vertical?82:68;size>=32;size-=4){
+  ctx.font='bold '+size+'px system-ui';lines=[''];
+  for(const word of words.split(/\s+/)){
+   const last=lines.length-1,trial=(lines[last]+' '+word).trim();
+   if(ctx.measureText(trial).width>864&&lines[last])lines.push(word);else lines[last]=trial
+  }
+  if(lines.every(x=>ctx.measureText(x).width<=864)&&lines.length*(size+20)<=h-500)break
+ }
+ if(size<32)throw Error('Text exceeds safe media layout');
+ ctx.fillStyle='#f3fbff';const lineHeight=size+20;
+ const top=Math.max(338,Math.floor((h-lines.length*lineHeight)/2)+size);
+ lines.forEach((line,j)=>ctx.fillText(line,108,top+j*lineHeight));
+ ctx.fillStyle='#73f4d3';ctx.fillRect(108,h-190,864*(index+1)/total,8);
+ ctx.fillStyle='#a2bacc';ctx.font='26px system-ui';ctx.fillText('launchlayer.in',108,h-144);
+ return canvas
+}
+function localMediaDownload(blob,filename){
+ if(!blob||!blob.size)throw Error('Empty media');
+ const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)
+}
+function mediaControls(draft,day,quality){
+ const wrap=node('details','');wrap.append(node('summary','Private media studio — '+draft.channel),node('p','Local branded previews from exact draft text. Rendered media has not been reviewed or approved; no publication is performed. Text review: '+quality,'muted'));
+ const status=node('p',''),render=node('button','Render private '+(draft.channel==='LinkedIn'?'carousel':'scene cards'));render.type='button';wrap.append(render,status);
+ const gallery=node('div','');wrap.append(gallery);
+ render.onclick=()=>{
+  if(!access||Date.now()>=ssoExpiry)return;gallery.replaceChildren();
+  try{
+   const pages=mediaPages(draft);
+   pages.forEach((page,index)=>{
+    const canvas=mediaCanvas(draft,page,index,pages.length);canvas.style.width='min(100%, 360px)';canvas.style.display='block';
+    const item=node('article','');item.append(canvas);
+    const btn=node('button','Download PNG '+(index+1));btn.type='button';btn.onclick=()=>{if(!access||Date.now()>=ssoExpiry)return;canvas.toBlob(blob=>{try{localMediaDownload(blob,'launchlayer-'+day+'-'+draft.channel.toLowerCase()+'-'+(index+1)+'-preview.png')}catch(e){status.textContent=e.message}},'image/png')};item.append(btn);gallery.append(item)
+   });
+   status.textContent=pages.length+' PNG previews rendered locally. Review exact caption, all scenes and branding before use.';
+   if(draft.channel!=='LinkedIn'){
+    const video=node('button','Render silent 24-second WebM preview');video.type='button';gallery.append(video);
+    video.onclick=async()=>{
+     if(!access||Date.now()>=ssoExpiry||video.disabled)return;
+     const token=access;let stream,recorder;video.disabled=true;
+     try{
+      if(typeof MediaRecorder==='undefined'||!HTMLCanvasElement.prototype.captureStream)throw Error('Local video rendering is not supported by this browser');
+      const mime=['video/webm;codecs=vp8','video/webm'].find(x=>MediaRecorder.isTypeSupported(x));if(!mime)throw Error('WebM encoder unavailable');
+      const frames=pages.map((p,j)=>mediaCanvas(draft,p,j,pages.length));
+      const canvas=frames[0],ctx=canvas.getContext('2d');stream=canvas.captureStream(15);recorder=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:1200000});
+      const chunks=[];const finished=new Promise((resolve,reject)=>{recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recorder.onstop=()=>resolve(new Blob(chunks,{type:mime}));recorder.onerror=()=>reject(Error('Local encoder failed'))});
+      recorder.start(1000);status.textContent='Rendering private silent video; keep this tab open.';
+      for(const frame of frames){
+       if(access!==token||Date.now()>=ssoExpiry)throw Error('Session changed');
+       if(frame!==canvas)ctx.drawImage(frame,0,0);
+       await new Promise(resolve=>setTimeout(resolve,6000))
+      }
+      recorder.stop();const blob=await finished;
+      if(access!==token||Date.now()>=ssoExpiry)throw Error('Session changed');
+      localMediaDownload(blob,'launchlayer-'+day+'-'+draft.channel.toLowerCase()+'-silent-preview.webm');
+      status.textContent='Silent WebM preview exported. Narration, audio, MP4 conversion and final asset review remain required.';
+     }catch(e){status.textContent=e.message}
+     finally{if(recorder&&recorder.state!=='inactive')recorder.stop();if(stream)stream.getTracks().forEach(t=>t.stop());video.disabled=false}
+    }
+   }
+  }catch(e){gallery.replaceChildren();status.textContent=e.message}
+ };
+ return wrap
+}
 async function refreshNickFury(){
  const token=access;if(!token||Date.now()>=ssoExpiry)return;
  const button=el('nickFuryRefresh');button.disabled=true;el('nickFuryState').textContent='Loading private mission report…';
@@ -438,7 +527,11 @@ async function refreshNickFury(){
      details.append(node('h3',draft.channel+' · '+draft.title),node('p',draft.copy));
      for(let i=0;i<draft.cards.length;i++){details.append(node('strong','Scene '+(i+1)+' · '+draft.cards[i]),node('p',draft.narration[i]))}
      details.append(node('strong','Visual brief'),node('p',draft.visual_brief,'muted'));
+     const qt=plan.tasks.find(x=>x.stage==='quality'),review=qt?.result?.review||qt?.quality_review;
+     const q=review?.channels?.find(x=>x.channel===draft.channel)?.outcome||'NOT_REVIEWED';
+     details.append(mediaControls(draft,plan.day,q))
     }
+    if(t.result.prior_editorial_feedback)details.append(node('p','Prior-day editorial feedback applied: '+t.result.prior_editorial_feedback.day+' · '+t.result.prior_editorial_feedback.channels.join(', '),'muted'));
     row.append(details)
    }
    if(t.stage==='quality'){
@@ -458,7 +551,12 @@ async function refreshNickFury(){
     }
    }
   }
-  if(Array.isArray(plan.diagnostics)){const diag=node('details','');diag.open=true;diag.append(node('summary','Historical content and attribution diagnostics'));for(const d of plan.diagnostics)diag.append(node('p',d.day+' · '+d.agent+' · '+d.status+(d.failure_stage?' · '+d.failure_stage:'')+(d.http_status?' · HTTP '+d.http_status:'')+(d.reason?' · '+d.reason:''),'muted'));tasks.append(diag)}
+  if(Array.isArray(plan.diagnostics)){const diag=node('details','');diag.open=true;diag.append(node('summary','Agent execution diagnostics · current day and recent history'));for(const d of plan.diagnostics)diag.append(node('p',d.day+' · '+d.agent+' · '+d.status+(d.failure_stage?' · '+d.failure_stage:'')+(d.http_status?' · HTTP '+d.http_status:'')+(d.reason?' · '+d.reason:''),'muted'));tasks.append(diag)}
+  if(plan.editorial_calendar?.state==='PROPOSED'){
+   const calendar=node('details','');calendar.open=true;calendar.append(node('summary','Doctor Strange · proposed seven-day publishing calendar'),node('p',plan.editorial_calendar.scope,'muted'));
+   for(const entry of plan.editorial_calendar.days||[])calendar.append(node('p',entry.day+' · '+entry.formats.join(' / ')));
+   tasks.append(calendar)
+  }
   if(plan.social_analytics){
    const social=plan.social_analytics,section=node('details','');section.open=true;
    section.append(node('summary','Native social analytics · four daily checkpoints'),node('p',social.day+' · '+social.observed+'/4 checkpoints observed · 07:00, 11:00, 15:00, 19:30 IST','muted'));

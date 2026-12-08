@@ -238,6 +238,13 @@ def advance(plan,now,reader):
                         task["research_report"]=result["report"]
                     if stage=="quality" and isinstance(result.get("review"),dict):
                         task["quality_review"]=result["review"]
+                        ref=result.get("review_reference",{})
+                        if (result.get("status")=="BLOCKED" and result["review"].get("outcome")=="REVISE"
+                            and isinstance(ref,dict) and ref.get("review_sha256")==digest(result["review"])
+                            and ref.get("draft_fingerprint")==done.get("content",{}).get("evidence",{}).get("draft_fingerprint")
+                            and ref.get("topic")==done.get("strategy",{}).get("brief",{}).get("selected_signal",{}).get("topic")):
+                            task["quality_feedback"]={**ref,"assignment_id":task["assignment_id"]}
+                        else:task.pop("quality_feedback",None)
                     if stage=="quality" and isinstance(result.get("coverage"),dict):
                         task["quality_coverage"]=result["coverage"]
                     if stage=="engagement" and isinstance(result.get("report"),dict):
@@ -275,7 +282,8 @@ def diagnostics(table,now):
     out=[]
     for offset in range(3):
         day=(now.astimezone(IST).date()-timedelta(days=offset)).isoformat()
-        for stage,owner in (("content","Spider-Man"),("attribution","Vision")):
+        stages=(("research","Black Widow"),("strategy","Doctor Strange"),("content","Spider-Man"),("quality","Iron Man"),("engagement","Captain America"),("attribution","Vision")) if offset==0 else (("content","Spider-Man"),("quality","Iron Man"),("attribution","Vision"))
+        for stage,owner in stages:
             try:
                 value=read_result(table,day,stage)
                 if not isinstance(value,dict) or value.get("producer")!=owner or value.get("assignment_id")!=day+":"+stage or value.get("stage")!=stage:
@@ -283,10 +291,20 @@ def diagnostics(table,now):
                 code=value.get("http_status")
                 out.append({"day":day,"agent":owner,"status":value.get("status"),
                             "reason":str(value.get("reason",""))[:200],"failure_stage":value.get("failure_stage"),
+                            "completed_at":value.get("completed_at"),
+                            "review_outcome":value.get("review",{}).get("outcome") if isinstance(value.get("review"),dict) else None,
                             "http_status":code if type(code) is int and 400<=code<=599 else None})
             except Exception:
                 out.append({"day":day,"agent":owner,"status":"UNAVAILABLE"})
     return out
+
+def editorial_calendar(now):
+    """Proposed weekly cadence; not provider reservations or publication permission."""
+    start=now.astimezone(IST).date()
+    slots={0:("LinkedIn post","Instagram Reel"),1:("YouTube Short",),2:("LinkedIn post","YouTube Short"),
+           3:("Instagram Reel",),4:("LinkedIn post","YouTube Short"),5:("Instagram Reel","YouTube long-form"),6:("LinkedIn post",)}
+    return {"state":"PROPOSED","days":[{"day":(start+timedelta(days=n)).isoformat(),"formats":list(slots[(start+timedelta(days=n)).weekday()])} for n in range(7)],
+            "scope":"Planning only. No slots reserved, content approved, or posts scheduled."}
 
 ANALYTICS_SLOTS=("0700","1100","1500","1930")
 SOCIAL_CHANNELS=("LinkedIn","Instagram","YouTube")
@@ -519,6 +537,7 @@ def handler(event,context):
             except Exception:
                 pass
             plan["diagnostics"]=diagnostics(table,now)
+            plan["editorial_calendar"]=editorial_calendar(now)
             try:plan["content_recovery"]=content_recovery_state(table,plan,day)[0]
             except Exception:plan["content_recovery"]={"state":"UNAVAILABLE"}
             plan["social_analytics"]=social_day(table,day)

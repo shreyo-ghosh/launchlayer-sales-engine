@@ -210,6 +210,9 @@ def run(table,day,now,reviewer,reader=fetch,clock=lambda:datetime.now(IST),prior
         failure_stage="review_validation"
         review=validate_review(output,drafts,sources)
         result["review"]=review
+        # Bind even rejected reviews to the exact reviewed input for future feedback.
+        result["review_reference"]={"draft_fingerprint":fingerprint,"review_sha256":digest(review),
+                                    "topic":brief["selected_signal"]["topic"]}
         if review["outcome"]=="PASS":
             e={"draft_fingerprint":fingerprint,"review_outcome":"PASS","source_urls":review["source_urls"],"review_sha256":digest(review)}
             result.update(status="COMPLETE",evidence=e,evidence_sha256=digest(e))

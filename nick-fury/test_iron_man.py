@@ -1,6 +1,6 @@
 import json
 import unittest
-from datetime import datetime
+from datetime import datetime,timedelta
 from unittest.mock import Mock
 from urllib.request import Request
 from urllib.error import HTTPError
@@ -44,6 +44,25 @@ class IronManTests(unittest.TestCase):
         self.assertEqual(i.run(table,DAY,START,revise,lambda _:SOURCE,lambda:END)["status"],"BLOCKED")
         m.advance(plan,END,lambda day,stage:m.read_result(table,day,stage))
         self.assertEqual(plan["tasks"][3]["quality_review"]["outcome"],"REVISE")
+        next_day=(START+timedelta(days=1)).date().isoformat()
+        table.rows[m.key_for(DAY)]["data"]=json.dumps(plan)
+        topic=plan["tasks"][1]["result"]["brief"]["selected_signal"]["topic"]
+        feedback=s.editorial_feedback(table,next_day,topic)
+        self.assertEqual(feedback[0]["issues"],["Clarify technical advice"])
+        self.assertIn("prior_editorial_findings",s.prompt_for(plan["tasks"][1]["result"]["brief"],feedback))
+        self.assertEqual(s.editorial_feedback(table,next_day,"unrelated"),[])
+        plan["tasks"][3]["quality_review"]["channels"][0]["issues"]=["Tampered finding"]
+        table.rows[m.key_for(DAY)]["data"]=json.dumps(plan)
+        self.assertEqual(s.editorial_feedback(table,next_day,topic),[])
+    def test_calendar_and_diagnostics(self):
+        calendar=m.editorial_calendar(START)
+        self.assertEqual(len(calendar["days"]),7)
+        self.assertEqual(calendar["state"],"PROPOSED")
+        self.assertEqual(sum(len(x["formats"]) for x in calendar["days"]),11)
+        table,plan=setup()
+        rows=m.diagnostics(table,START)
+        self.assertTrue(any(x["agent"]=="Iron Man" and x["day"]==DAY for x in rows))
+        self.assertTrue(any(x["agent"]=="Black Widow" and x["day"]==DAY for x in rows))
     def test_fake_quote_rejected(self):
         table,plan=setup()
         def fake(b,d,s):
