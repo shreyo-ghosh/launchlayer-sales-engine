@@ -47,3 +47,24 @@ class NativeTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.crm.record_confirmed({**row,"subject":"Changed"})
     def test_unknown_migration_not_zero(self):
         self.assertEqual(self.crm.summary(),{"state":"NOT_MIGRATED"})
+    def test_permission_attestation_requires_confirmation_and_atomic_suppression(self):
+        self.crm.import_manifest(manifest(),confirm=True)
+        ledger=Mock();ledger.name="launchlayer-sales-dev-ledger"
+        with self.assertRaises(PermissionError):self.crm.grant_permission(ledger,"buyer@example.com","a"*64)
+        ledger.meta.client.transact_write_items.assert_not_called()
+        self.crm.grant_permission(ledger,"buyer@example.com","a"*64,confirm=True)
+        tx=ledger.meta.client.transact_write_items.call_args.kwargs["TransactItems"]
+        self.assertEqual(len(tx),5)
+        self.assertEqual(tx[1]["Put"]["Item"]["subscription_id"],n.SUB)
+        self.assertEqual(tx[1]["Put"]["ConditionExpression"],"attribute_not_exists(pk)")
+    def test_mailbox_sync_requires_confirmation_and_exact_metadata(self):
+        self.crm.import_manifest(manifest(),confirm=True)
+        mailbox=Mock();mailbox.request.side_effect=[{"messages":[{"id":"a"}],"resultSizeEstimate":1},{"id":"a","threadId":"b","labelIds":["SENT"],"internalDate":"1796688000000","payload":{"headers":[{"name":"From","value":"LaunchLayer <admin@launchlayer.in>"},{"name":"To","value":"buyer@example.com"},{"name":"Subject","value":"AWS"}]}}]
+        before=self.row.copy()
+        result=self.crm.sync_mail(mailbox)
+        self.assertEqual(result["activities_observed"],1)
+        self.assertEqual(result["held"],0)
+        self.assertEqual(self.row,before)
+    def test_followup_without_verified_permission_held(self):
+        self.crm.import_manifest(manifest(),confirm=True)
+        self.assertEqual(self.crm.followup_review()["due"],[])

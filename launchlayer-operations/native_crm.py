@@ -8,6 +8,8 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from email.utils import getaddresses
+from urllib.parse import urlencode
 from decimal import Decimal, InvalidOperation
 import gmail_eligibility as e
 import gmail_outbound as o
@@ -69,7 +71,7 @@ class CRM:
             dom=domain(raw["domain"]);key=ident("company",dom)
             add("companies",key,{"domain":dom,"name":bounded(raw["name"],200),"source_id":provider_id(raw["source_id"]),"source":manifest["source"]})
         for raw in manifest["contacts"]:
-            if set(raw)!={"source_id","email","domain","name","title","opt_out"} or raw["opt_out"] not in (True,False,None):raise ValueError("contact fields")
+            if set(raw)!={"source_id","email","domain","name","title","opt_out"} or (raw["opt_out"] is not None and type(raw["opt_out"]) is not bool):raise ValueError("contact fields")
             dom=domain(raw["domain"]);company=ident("company",dom)
             if company not in data["companies"]:raise ValueError("company missing")
             email=e.address(raw["email"]) if raw["email"] else None
@@ -126,6 +128,78 @@ class CRM:
     def record_confirmed(self,raw):
         data,rev=self.read();self.add_activity(data,raw);self.save(data,rev)
         return {"state":"RECORDED"}
+    def grant_permission(self,ledger,email,evidence_sha256,*,confirm=False):
+        """Owner attestation to existing explicit permission, never permission discovery."""
+        if confirm is not True or not e.HEX.fullmatch(evidence_sha256):raise PermissionError("explicit permission evidence confirmation required")
+        email=e.address(email);data,rev=self.read();cid=ident("contact",email);contact=data["contacts"].get(cid)
+        if not contact or contact.get("email")!=email or contact.get("permission")=="SUPPRESSED":raise PermissionError("contact unavailable or suppressed")
+        now=self.clock().isoformat()
+        consent={"pk":e.CONSENT+e.hash_text(email),"state":"EXPLICIT_EMAIL_PERMISSION","verified_by":o.MAILBOX,"email":email,"contact_id":cid,"subscription_id":SUB,"verified_at":now,"evidence_sha256":evidence_sha256}
+        contact.update(permission="EXPLICIT_EMAIL_PERMISSION",verified_at=now,evidence_sha256=evidence_sha256)
+        raw=json.dumps(data,sort_keys=True,ensure_ascii=False,separators=(",",":"))
+        if len(raw.encode())>200000:raise ValueError("CRM byte limit")
+        owner=self.key[:-len("#crm-v1")]
+        checks=[{"ConditionCheck":{"TableName":self.table.name,"Key":{"pk":e.friday_recipient_key(owner,email)},"ConditionExpression":"attribute_not_exists(pk)"}}]
+        for target in (email,email.rsplit("@",1)[1]):
+            checks.append({"ConditionCheck":{"TableName":ledger.name,"Key":{"pk":e.SUPPRESS+e.hash_text(target)},"ConditionExpression":"attribute_not_exists(pk)"}})
+        # No silent replacement of earlier consent, including legacy/expired evidence.
+        ledger.meta.client.transact_write_items(TransactItems=[
+            {"Put":{"TableName":self.table.name,"Item":{"pk":self.key,"rev":rev+1,"data":raw,"updated_at":now},"ConditionExpression":"rev=:r","ExpressionAttributeValues":{":r":rev}}},
+            {"Put":{"TableName":ledger.name,"Item":consent,"ConditionExpression":"attribute_not_exists(pk)"}},*checks])
+        return {"state":"EXPLICIT_PERMISSION_RECORDED","contact_id":cid}
+    def sync_mail(self,mailbox,*,confirm=False):
+        """Exact Gmail metadata reconciliation only; no sending and no reply inference."""
+        mailbox.identity();data,rev=self.read()
+        if not rev:raise ValueError("migration required")
+        counts={"contacts_checked":0,"activities_observed":0,"held":0}
+        for contact in data["contacts"].values():
+            email=contact.get("email")
+            if not email:continue
+            counts["contacts_checked"]+=1
+            try:
+                result=mailbox.request(o.GMAIL+"/messages?"+urlencode({"q":"in:anywhere {from:"+email+" to:"+email+"}","includeSpamTrash":"true","maxResults":"100"}),mailbox.headers)
+                rows=result.get("messages",[])
+                if not isinstance(rows,list) or len(rows)>100 or result.get("nextPageToken") or type(result.get("resultSizeEstimate")) is not int or result["resultSizeEstimate"]!=len(rows):raise ValueError("incomplete mailbox window")
+                batch=[]
+                for row in rows:
+                    pid=provider_id(row["id"])
+                    query=urlencode([("format","metadata"),("metadataHeaders","From"),("metadataHeaders","To"),("metadataHeaders","Subject")])
+                    msg=mailbox.request(o.GMAIL+"/messages/"+pid+"?"+query,mailbox.headers)
+                    if msg.get("id")!=pid:raise ValueError("message mismatch")
+                    labels=msg.get("labelIds")
+                    if not isinstance(labels,list):raise ValueError("labels missing")
+                    if "DRAFT" in labels:continue
+                    if "SPAM" in labels or "TRASH" in labels:raise ValueError("message requires review")
+                    headers=msg.get("payload",{}).get("headers",[])
+                    if not isinstance(headers,list):raise ValueError("headers missing")
+                    vals=lambda name:[x.get("value","") for x in headers if x.get("name","").lower()==name]
+                    frm=[a.lower() for _,a in getaddresses(vals("from"))]
+                    to=[a.lower() for _,a in getaddresses(vals("to"))]
+                    if "SENT" in labels and frm in ([o.MAILBOX],["launchlayer.techh@gmail.com"]) and email in to:direction="OUTBOUND"
+                    elif frm==[email] and "SENT" not in labels and any(a in to for a in (o.MAILBOX,"launchlayer.techh@gmail.com")):direction="INBOUND"
+                    else:raise ValueError("ambiguous participant")
+                    at=datetime.fromtimestamp(int(msg["internalDate"])/1000,timezone.utc).isoformat()
+                    batch.append({"email":email,"provider_id":pid,"thread_id":provider_id(msg["threadId"]),"direction":direction,"at":at,"subject":bounded(" ".join(vals("subject")),200)})
+                # Validate whole contact batch before merging; no partial contact import.
+                candidate={**data,"activities":dict(data["activities"])}
+                for activity in batch:self.add_activity(candidate,activity)
+                data=candidate;counts["activities_observed"]+=len(batch)
+            except Exception:counts["held"]+=1
+        if confirm:self.save(data,rev)
+        return {"state":"RECORDED" if confirm else "PREVIEW",**counts,"followup_execution":False}
+    def followup_review(self):
+        data,rev=self.read()
+        if not rev:return {"state":"NOT_MIGRATED"}
+        due=[]
+        for cid,c in data["contacts"].items():
+            if c.get("permission")!="EXPLICIT_EMAIL_PERMISSION":continue
+            rows=[a for a in data["activities"].values() if a["contact_id"]==cid]
+            sent=[a for a in rows if a["direction"]=="OUTBOUND"]
+            if len(sent)!=1 or any(a["direction"]=="INBOUND" for a in rows):continue
+            last=sent[0]
+            if self.clock()-datetime.fromisoformat(last["at"])>=timedelta(days=7):
+                due.append({"contact_id":cid,"thread_id":last["thread_id"],"provider_id":last["provider_id"],"state":"REVIEW_REQUIRED"})
+        return {"state":"OBSERVED","due":due,"followup_execution":False}
     def summary(self):
         data,rev=self.read()
         if not rev:return {"state":"NOT_MIGRATED"}
@@ -133,8 +207,9 @@ class CRM:
         return {"state":"OBSERVED","counts":counts,"stages":{s:sum(d["stage"]==s for d in data["deals"].values()) for s in STAGES},"outbound":sum(a["direction"]=="OUTBOUND" for a in data["activities"].values()),"inbound":sum(a["direction"]=="INBOUND" for a in data["activities"].values()),"cash_received":None}
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("operation",choices=("import","summary"));p.add_argument("--owner",required=True)
+    p.add_argument("operation",choices=("import","summary","sync-mail","followups","permission"));p.add_argument("--owner",required=True)
     p.add_argument("--input",type=Path);p.add_argument("--confirm-import",action="store_true")
+    p.add_argument("--confirm-sync",action="store_true");p.add_argument("--confirm-explicit-permission",action="store_true")
     a=p.parse_args()
     import boto3
     s=boto3.Session(region_name="ap-south-1");who=s.client("sts").get_caller_identity()
@@ -144,6 +219,15 @@ def main():
         if a.operation=="import":
             if not a.input or a.input.stat().st_size>250000:raise ValueError("bounded private manifest required")
             result=crm.import_manifest(json.loads(a.input.read_text(encoding="utf-8")),confirm=a.confirm_import)
+        elif a.operation=="sync-mail":
+            mailbox=e.ReadMailbox(e.secure_json(s.client("ssm"),e.READ_PARAMETER))
+            result=crm.sync_mail(mailbox,confirm=a.confirm_sync)
+        elif a.operation=="followups":result=crm.followup_review()
+        elif a.operation=="permission":
+            if not a.input or a.input.stat().st_size>4096:raise ValueError("private evidence input required")
+            value=json.loads(a.input.read_text())
+            if set(value)!={"email","evidence_sha256"}:raise ValueError("exact permission input required")
+            result=crm.grant_permission(s.resource("dynamodb").Table("launchlayer-sales-dev-ledger"),**value,confirm=a.confirm_explicit_permission)
         else:result=crm.summary()
         print(json.dumps(result))
     except Exception as exc:

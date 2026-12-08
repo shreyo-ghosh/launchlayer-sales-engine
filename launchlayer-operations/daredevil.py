@@ -99,8 +99,15 @@ def execute(ledger,table,ssm,owner,ident,*,enabled=False,request=o.request_json)
     row=materialize(ledger,table,owner,ident,crm)
     if row["status"]!="APPROVED":
         return {"status":"ALREADY_RECORDED","execution_state":row["status"]}
-    return e.execute_approved(ledger,ssm,row["pk"],row["fingerprint"],enabled=True,
+    result=e.execute_approved(ledger,ssm,row["pk"],row["fingerprint"],enabled=True,
                               request=request,friday_table=table,owner_key=owner,crm=crm)
+    if result.get("status")=="SENT":
+        try:
+            saved=e.ApprovalStore(ledger).get(row["pk"]);p=saved["payload"]
+            crm.record_confirmed({"email":p["recipient"],"provider_id":saved["provider_id"],"thread_id":saved["thread_id"],"direction":"OUTBOUND","at":saved["completed_at"],"subject":p["subject"]})
+            result["native_crm"]="RECORDED"
+        except Exception:result["native_crm"]="RECONCILIATION_REQUIRED"
+    return result
 
 def observe(ledger,table,owner,ident,mailbox,clock=e.now):
     """Provider-confirmed sent status and read-only reply review; never sends followups."""
