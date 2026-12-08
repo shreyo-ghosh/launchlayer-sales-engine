@@ -1,0 +1,38 @@
+import json
+import unittest
+from datetime import timedelta
+from unittest.mock import Mock
+import spiderman as s
+import manager as m
+from test_spiderman import fixture, BEGIN, DAY
+
+class FlowHandoffTests(unittest.TestCase):
+    def test_handoff_without_gemini_or_writes(self):
+        table,plan=fixture()
+        before=json.dumps(table.rows,sort_keys=True)
+        packet=s.flow_handoff(table,DAY,BEGIN)
+        self.assertEqual(packet["status"],"AWAITING_FLOW_OPERATOR")
+        self.assertEqual(packet["project_name"],"Launch layer")
+        self.assertEqual(packet["quality_threshold"],95)
+        self.assertFalse(packet["paid_api_allowed"])
+        self.assertFalse(packet["purchase_allowed"])
+        self.assertFalse(packet["publication_authorized"])
+        self.assertIn("No PowerPoint slides",packet["prompt"])
+        self.assertIn("existing included Flow credits only",packet["prompt"])
+        self.assertEqual(packet["packet_sha256"],s.digest({k:v for k,v in packet.items() if k!="packet_sha256"}))
+        self.assertEqual(before,json.dumps(table.rows,sort_keys=True))
+        self.assertEqual(packet,s.flow_handoff(table,DAY,BEGIN))
+
+    def test_missing_tampered_or_wrong_day_fails_closed(self):
+        table,plan=fixture()
+        plan["tasks"][1]["result"]["brief"]["creative_direction"]="tampered"
+        table.rows[m.key_for(DAY)]["data"]=json.dumps(plan)
+        self.assertEqual(s.flow_handoff(table,DAY,BEGIN)["status"],"FLOW_BRIEF_BLOCKED")
+        self.assertEqual(s.flow_handoff(table,DAY,BEGIN+timedelta(days=1))["status"],"REJECTED")
+        empty=Mock()
+        empty.get_item.return_value={}
+        self.assertEqual(s.flow_handoff(empty,DAY,BEGIN)["status"],"FLOW_BRIEF_BLOCKED")
+        empty.put_item.assert_not_called()
+
+if __name__=="__main__":
+    unittest.main()
