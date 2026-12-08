@@ -367,7 +367,7 @@ el('r5File').onchange=el('r5Mode').onchange=()=>{r5Pending=null;el('r5Commit').d
 el('r5Preview').onclick=async()=>{
  const token=access,file=el('r5File').files[0],mode=el('r5Mode').value;r5Pending=null;el('r5Commit').disabled=true;
  if(!token||!file||file.size>100000){el('r5State').textContent='Choose a private lead JSON file under 100 KB.';return}
- try{const leads=JSON.parse(await file.text());if(access!==token||file!==el('r5File').files[0]||mode!==el('r5Mode').value)return;
+ try{const input=JSON.parse(await file.text());const leads=Array.isArray(input)?input:input?.state==='PREVIEW'&&input.permission_inferred===false&&Array.isArray(input.leads)?input.leads:null;if(!leads)throw Error('Choose a reviewed lead array or private manifest preview.');if(access!==token||file!==el('r5File').files[0]||mode!==el('r5Mode').value)return;
  const r=await request(mode==='refresh'?'r5_refresh_preview':'r5_leads_preview',{leads},token);if(access!==token||file!==el('r5File').files[0]||mode!==el('r5Mode').value)return;
  r5Pending={leads,revision:r.revision,digest:r.digest,token,mode};el('r5State').textContent='Preview · '+r.added+' additions · '+r.refreshed+' refreshed · '+r.total+' total · no permission inferred';el('r5Commit').disabled=false;
  }catch(e){if(access===token)el('r5State').textContent=e.message}
