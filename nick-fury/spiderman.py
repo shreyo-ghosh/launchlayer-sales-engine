@@ -53,7 +53,7 @@ def prompt_for(brief):
         "LinkedIn copy is a practical 70-150 word post; cards and narration are empty arrays. "
         "Instagram and YouTube copy is a 12-65 word caption; each has exactly four sequential cards of 2-15 words and four narration segments of 6-35 words. "
         "Visual_brief describes original visual design or thumbnail, 10-60 words, no third-party logos or copyrighted assets. "
-        "Do not add a question or CTA to copy; the approved campaign CTA will be appended exactly. "
+        "All copy must use declarative sentences, with no question marks, markdown headings, hashtags, links, prices, percentages, or angle brackets. Do not add the CTA. Aim for 100 words on LinkedIn, 35 words in other captions, 5-8 words per card, and 12-20 words per narration segment. Keep titles distinct and under 100 characters. If a strategy mentions a case study or testimonial, use an explicitly hypothetical educational demonstration instead. Never imply LaunchLayer has verified a result it has not. The approved CTA is appended by the application. "
         "Use short, clear paragraphs and distinct platform-specific hooks. Return only the JSON array. "
         "Campaign brief: "+json.dumps(inputs,ensure_ascii=False))
 
@@ -62,36 +62,61 @@ def field(value,limit):
         raise ValueError("invalid content field")
     return value.strip()
 
+class DraftValidationError(ValueError):
+    """Only fixed rule identifiers, never raw generated content."""
+    pass
+
+def checked_field(value,limit,location):
+    try:return field(value,limit)
+    except ValueError:raise DraftValidationError(location+": prohibited, empty or oversized text") from None
+
 def validate(raw,cta):
-    items=json.loads(raw)
+    if not isinstance(raw,str) or len(raw)>250000:
+        raise DraftValidationError("response: invalid text or size")
+    # Accept a single JSON fence, not surrounding prose or partial JSON.
+    match=re.fullmatch(r"\s*```(?:json)?\s*(.*?)\s*```\s*",raw,re.S|re.I)
+    try:items=json.loads(match.group(1) if match else raw)
+    except (ValueError,TypeError):raise DraftValidationError("response: invalid JSON") from None
     if not isinstance(items,list) or len(items)!=3:
-        raise ValueError("three drafts required")
+        raise DraftValidationError("response: exactly three drafts required")
     drafts=[]
-    cta=field(cta,160)
+    cta=checked_field(cta,160,"approved CTA")
     if not cta.endswith("?"):
-        raise ValueError("invalid approved CTA")
-    # Provider schema is an array; normalize only an unambiguous permutation.
-    if any(not isinstance(x,dict) or x.get("channel") not in CHANNELS for x in items) or {x["channel"] for x in items}!=set(CHANNELS):
-        raise ValueError("missing or duplicate channels")
+        raise DraftValidationError("approved CTA: missing question mark")
+    if any(not isinstance(x,dict) or not isinstance(x.get("channel"),str) or x.get("channel") not in CHANNELS for x in items) or {x["channel"] for x in items}!=set(CHANNELS):
+        raise DraftValidationError("response: missing or duplicate channels")
     by_channel={x["channel"]:x for x in items}
     for channel in CHANNELS:
         item=by_channel[channel]
-        if not isinstance(item,dict) or set(item)!={"channel","title","copy","cards","narration","visual_brief"} or item["channel"]!=channel:
-            raise ValueError("unexpected schema")
-        title=field(item["title"],120);copy=field(item["copy"],2200)
-        cards=item["cards"]; narration=item["narration"];visual=field(item["visual_brief"],500)
+        if set(item)!={"channel","title","copy","cards","narration","visual_brief"}:
+            raise DraftValidationError(channel+": unexpected schema")
+        title=checked_field(item["title"],120,channel+" title")
+        copy=checked_field(item["copy"],2200,channel+" copy")
+        # Only remove the exact approved CTA if repeated as its own final
+        # paragraph. All other text and questions remain subject to validation.
+        if copy.endswith("\n\n"+cta):
+            copy=copy[:-len("\n\n"+cta)].rstrip()
+        cards=item["cards"];narration=item["narration"]
+        visual=checked_field(item["visual_brief"],500,channel+" visual brief")
         n=0 if channel=="LinkedIn" else 4
-        if not isinstance(cards,list) or not isinstance(narration,list) or len(cards)!=n or len(narration)!=n:
-            raise ValueError("missing storyboard")
-        cards=[field(x,140) for x in cards];narration=[field(x,300) for x in narration]
+        if not isinstance(cards,list) or len(cards)!=n:
+            raise DraftValidationError(channel+": incorrect card count")
+        if not isinstance(narration,list) or len(narration)!=n:
+            raise DraftValidationError(channel+": incorrect narration count")
+        cards=[checked_field(x,140,channel+" card "+str(i+1)) for i,x in enumerate(cards)]
+        narration=[checked_field(x,300,channel+" narration "+str(i+1)) for i,x in enumerate(narration)]
         lo,hi=(65,165) if channel=="LinkedIn" else (10,75)
-        if not lo<=len(copy.split())<=hi or "?" in copy:
-            raise ValueError("caption length or unexpected CTA")
-        if any(not 2<=len(x.split())<=15 for x in cards) or any(not 6<=len(x.split())<=35 for x in narration):
-            raise ValueError("storyboard segment length")
+        if not lo<=len(copy.split())<=hi:
+            raise DraftValidationError(channel+": caption word count outside bounds")
+        if "?" in copy:
+            raise DraftValidationError(channel+": unexpected question in caption")
+        if any(not 2<=len(x.split())<=15 for x in cards):
+            raise DraftValidationError(channel+": card word count outside bounds")
+        if any(not 6<=len(x.split())<=35 for x in narration):
+            raise DraftValidationError(channel+": narration word count outside bounds")
         drafts.append({"channel":channel,"title":title,"copy":copy+"\n\n"+cta,"cards":cards,"narration":narration,"visual_brief":visual})
     if len({x["title"].casefold() for x in drafts})!=3:
-        raise ValueError("duplicate titles")
+        raise DraftValidationError("response: duplicate titles")
     return drafts
 
 def generate(ssm,prompt):
@@ -122,6 +147,13 @@ def retryable_failure(value,day):
             and value.get("http_status") in (403,503) and "recovery" not in value
             and "drafts" not in value and "evidence" not in value)
 
+def validation_repairable(value,day):
+    if not isinstance(value,dict) or value.get("assignment_id")!=day+":content" or value.get("producer")!="Spider-Man" or value.get("stage")!="content" or value.get("status")!="BLOCKED" or value.get("failure_stage")!="draft_validation" or "drafts" in value or "evidence" in value or "validation_repair" in value:
+        return False
+    # One separate, explicitly authorized repair after the credential retry.
+    prior=value.get("recovery")
+    return isinstance(prior,dict) and prior.get("attempt")==1 and retryable_failure(prior.get("previous_failure"),day) and prior.get("previous_sha256")==digest(prior["previous_failure"])
+
 def run(table,day,now,generator,confirmed,clock=lambda:datetime.now(IST),prior_failure=None):
     if day!=now.astimezone(IST).date().isoformat():
         return {"status":"REJECTED"}
@@ -140,13 +172,18 @@ def run(table,day,now,generator,confirmed,clock=lambda:datetime.now(IST),prior_f
             return {"status":"RECOVERY_REJECTED"}
         try:
             previous=json.loads(prior_failure)
-            if not retryable_failure(previous,day):return {"status":"RECOVERY_REJECTED"}
+            repair=validation_repairable(previous,day)
+            if not repair and not retryable_failure(previous,day):return {"status":"RECOVERY_REJECTED"}
             accepted_brief(plan,day,now)
         except (KeyError,TypeError,ValueError):return {"status":"RECOVERY_REJECTED"}
         # Exact compare-and-swap on the original failed record. Preserve its
         # evidence inside the replacement, including while a retry is running.
-        base["recovery"]={"attempt":1,"authorized_by":"admin@launchlayer.in","requested_at":now.isoformat(),
-                          "previous_failure":previous,"previous_sha256":digest(previous)}
+        if repair:
+            base["recovery"]=previous["recovery"]
+            base["validation_repair"]={"attempt":1,"authorized_by":"admin@launchlayer.in","requested_at":now.isoformat(),"previous_failure":previous,"previous_sha256":digest(previous)}
+        else:
+            base["recovery"]={"attempt":1,"authorized_by":"admin@launchlayer.in","requested_at":now.isoformat(),
+                              "previous_failure":previous,"previous_sha256":digest(previous)}
         condition={"ConditionExpression":"#s=:blocked AND #d=:prior","ExpressionAttributeNames":{"#s":"status","#d":"data"},"ExpressionAttributeValues":{":blocked":"BLOCKED",":prior":prior_failure}}
     running=json.dumps(dict(base,status="RUNNING"))
     try:
@@ -174,6 +211,8 @@ def run(table,day,now,generator,confirmed,clock=lambda:datetime.now(IST),prior_f
     except Exception as exc:
         result["failure_stage"]=failure_stage
         result["reason"]="Gemini content blocked at "+failure_stage+": "+type(exc).__name__
+        if isinstance(exc,DraftValidationError):
+            result["reason"]+=" · "+str(exc)
         if isinstance(getattr(exc,"code",None),int):
             result["http_status"]=exc.code
     result["completed_at"]=clock().isoformat()

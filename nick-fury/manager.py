@@ -431,17 +431,20 @@ def content_recovery_state(table,plan,day):
     if not isinstance(raw,str) or len(raw)>8000:return {"state":"UNAVAILABLE"},None
     value=json.loads(raw)
     if not isinstance(value,dict) or value.get("assignment_id")!=day+":content" or value.get("producer")!="Spider-Man" or value.get("stage")!="content":return {"state":"UNAVAILABLE"},None
+    repair=False
     if "recovery" in value:
         recovery=value["recovery"]
         old=recovery.get("previous_failure",{})
-        return {"state":"ATTEMPT_USED","result_status":value.get("status"),"http_status":value.get("http_status"),"previous_http_status":old.get("http_status")},None
+        repair=("validation_repair" not in value and value.get("status")=="BLOCKED" and value.get("failure_stage")=="draft_validation" and recovery.get("attempt")==1 and old.get("status")=="BLOCKED" and old.get("failure_stage")=="gemini_request" and old.get("http_status") in (403,503) and old.get("assignment_id")==day+":content" and old.get("producer")=="Spider-Man" and recovery.get("previous_sha256")==digest(old))
+        if not repair:
+            return {"state":"ATTEMPT_USED","result_status":value.get("status"),"http_status":value.get("http_status"),"previous_http_status":old.get("http_status"),"reason":str(value.get("reason",""))[:250]},None
     if tasks.get("content",{}).get("status")!="BLOCKED" or any(tasks.get(st,{}).get("status")=="COMPLETE" for st in ("quality","approval","publication")):
         return {"state":"NOT_ELIGIBLE"},None
-    if value.get("status")!="BLOCKED" or row.get("status")!="BLOCKED" or value.get("failure_stage")!="gemini_request" or value.get("http_status") not in (403,503) or "drafts" in value or "evidence" in value:
+    if value.get("status")!="BLOCKED" or row.get("status")!="BLOCKED" or (not repair and (value.get("failure_stage")!="gemini_request" or value.get("http_status") not in (403,503))) or "drafts" in value or "evidence" in value:
         return {"state":"NOT_ELIGIBLE"},None
     for stage in ("quality","approval","publication"):
         if read_result(table,day,stage) is not None:return {"state":"DOWNSTREAM_EXISTS"},None
-    return {"state":"RETRY_AVAILABLE","day":day,"http_status":value["http_status"],"failure_sha256":digest(value)},raw
+    return {"state":"REPAIR_AVAILABLE" if repair else "RETRY_AVAILABLE","day":day,"http_status":value.get("http_status"),"failure_sha256":digest(value),"reason":str(value.get("reason",""))[:250]},raw
 
 def request_content_recovery(table,client,body,now):
     day=now.date().isoformat()
@@ -449,7 +452,7 @@ def request_content_recovery(table,client,body,now):
         return api_reply(400,{"error":"Exact current-day failure and explicit free-tier confirmation required"})
     plan=json.loads(table.get_item(Key={"pk":key_for(day)},ConsistentRead=True).get("Item",{}).get("data","{}"))
     state,raw=content_recovery_state(table,plan,day)
-    if state["state"]!="RETRY_AVAILABLE" or state["failure_sha256"]!=body["failure_sha256"]:
+    if state["state"] not in ("RETRY_AVAILABLE","REPAIR_AVAILABLE") or state["failure_sha256"]!=body["failure_sha256"]:
         return api_reply(409,{"error":"Failure changed or retry unavailable; refresh"})
     response=client.invoke(FunctionName=os.environ["SPIDERMAN_FUNCTION"],InvocationType="Event",
           Payload=json.dumps({"action":"spiderman_recover","day":day,"prior_failure":raw}).encode())

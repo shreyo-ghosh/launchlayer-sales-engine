@@ -65,3 +65,31 @@ class RecoveryTests(unittest.TestCase):
             table.rows["nickfury#result#"+DAY+"#quality"]={"data":"{}"}
             self.assertEqual(m.request_content_recovery(table,client,body,LATER)["statusCode"],409)
         client.invoke.assert_called_once()
+
+    def test_validation_repair_once_with_preserved_history(self):
+        table,plan=self.setup_failed()
+        prior=table.rows[KEY]["data"]
+        self.assertEqual(s.run(table,DAY,LATER,lambda _:"[]",True,lambda:LATER,prior_failure=prior)["status"],"BLOCKED")
+        failed=table.rows[KEY]["data"]
+        self.assertIn("exactly three drafts",json.loads(failed)["reason"])
+        self.assertEqual(m.content_recovery_state(table,plan,DAY)[0]["state"],"REPAIR_AVAILABLE")
+        model=Mock(return_value=raw())
+        self.assertEqual(s.run(table,DAY,LATER,model,True,lambda:LATER,prior_failure=failed)["status"],"COMPLETE")
+        self.assertEqual(s.run(table,DAY,LATER,model,True,lambda:LATER,prior_failure=failed)["status"],"ALREADY_CLAIMED")
+        model.assert_called_once()
+        result=json.loads(table.rows[KEY]["data"])
+        self.assertEqual(result["validation_repair"]["previous_failure"]["failure_stage"],"draft_validation")
+        self.assertEqual(result["recovery"]["previous_failure"]["http_status"],403)
+    def test_validation_diagnostics_and_safe_normalization(self):
+        items=json.loads(raw())
+        cta="Would a review help?"
+        items[0]["copy"]+="\n\n"+cta
+        drafts=s.validate(json.dumps(items),cta)
+        self.assertEqual(drafts[0]["copy"].count(cta),1)
+        items[1]["cards"]=[]
+        with self.assertRaisesRegex(s.DraftValidationError,"Instagram: incorrect card count"):
+            s.validate(json.dumps(items),cta)
+        items=json.loads(raw())
+        items[0]["copy"]="We guarantee 90% savings."
+        with self.assertRaisesRegex(s.DraftValidationError,"LinkedIn copy"):
+            s.validate(json.dumps(items),cta)
