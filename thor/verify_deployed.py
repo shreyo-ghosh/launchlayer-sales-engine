@@ -14,11 +14,12 @@ from botocore.config import Config
 
 def verify(client,release):
     checks=[]
-    for name,path in cd.MAPPING.items():
+    for name in cd.FUNCTIONS:
         config,raw=cd.download(client,name)
-        expected=(ROOT/path).read_bytes()
-        if cd.source(raw,Path(path).name)!=expected:raise ValueError("source mismatch: "+name)
-        checks.append({"function":name,"source_sha256":cd.sha(expected),"package_sha256":cd.sha(raw),"runtime":"python3.12","state":"VERIFIED"})
+        expected=cd.candidate_sources(name)
+        if cd.package_sources(raw,name)!=expected:raise ValueError("source mismatch: "+name)
+        source_hash=cd.sha(json.dumps({n:cd.sha(raw) for n,raw in expected.items()},sort_keys=True).encode()) if name==cd.WORKER else cd.sha(next(iter(expected.values())))
+        checks.append({"function":name,"source_sha256":source_hash,"package_sha256":cd.sha(raw),"runtime":"python3.12","state":"VERIFIED"})
     return {"release":release,"deployment_gate":"PASS","functions":checks,"production_gate":"UNVERIFIED","business_gate":"UNVERIFIED","scope":"Actual Lambda package reads; no invocation or business acceptance"}
 def main():
     p=argparse.ArgumentParser();p.add_argument("--release",required=True);p.add_argument("--output",required=True);a=p.parse_args()

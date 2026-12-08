@@ -6,6 +6,15 @@ on:
       - 'docs/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
+    inputs:
+      expected_release_sha:
+        description: Exact main commit verified by code release
+        type: string
+        required: true
+      deployment_run_id:
+        description: Successful Avengers deploy run for that SHA
+        type: string
+        required: true
 permissions:
   contents: read
   actions: read
@@ -16,7 +25,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.expected_release_sha == github.sha
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -26,6 +35,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Require verified matching code release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.deployment_run_id }}
+          RELEASE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$RUN_ID" > /tmp/r5-run.json
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$RUN_ID/jobs?per_page=100" > /tmp/r5-jobs.json
+          python - <<'PY'
+          import json,os
+          r=json.load(open("/tmp/r5-run.json"))
+          jobs=json.load(open("/tmp/r5-jobs.json"))["jobs"]
+          assert r["head_sha"]==os.environ["RELEASE"] and r["head_branch"]=="main" and r["event"]=="workflow_dispatch" and r["path"]==".github/workflows/avengers-cd.yml" and r["conclusion"]=="success"
+          assert any(j["name"]=="release" and j["conclusion"]=="success" and any(s["name"]=="Thor verifies actual deployed packages" and s["conclusion"]=="success" for s in j["steps"]) for j in jobs)
+          print("PASS: matching code release verified; explicit publication requested")
+          PY
       - name: Thor engineering gate
         run: |
           python -m unittest discover -s thor -v

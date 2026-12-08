@@ -10,9 +10,13 @@ on:
         type: choice
         options: [verify, deploy, rollback]
         default: verify
+      expected_release_sha:
+        description: Exact approved main commit SHA
+        type: string
+        required: true
       function_name:
         type: choice
-        options: ['', launchlayer-friday-next, launchlayer-nick-fury, launchlayer-black-widow, launchlayer-doctor-strange, launchlayer-spiderman, launchlayer-iron-man, launchlayer-hawkeye, launchlayer-captain-america, launchlayer-vision]
+        options: ['', launchlayer-friday-next, launchlayer-nick-fury, launchlayer-black-widow, launchlayer-doctor-strange, launchlayer-spiderman, launchlayer-iron-man, launchlayer-hawkeye, launchlayer-captain-america, launchlayer-vision, launchlayer-daredevil]
         default: ''
       backup_sha256:
         type: string
@@ -89,7 +93,7 @@ jobs:
       - run: python thor/auditor.py --release "${{ github.sha }}"
   release:
     needs: [ci, thor]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (github.event_name == 'workflow_dispatch' || vars.AVENGERS_CD_PAUSED != 'true')
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.expected_release_sha == github.sha && (inputs.operation == 'verify' || vars.AVENGERS_CD_PAUSED != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -113,7 +117,7 @@ jobs:
           role-duration-seconds: 900
       - name: Verify and release changed code only
         env:
-          OPERATION: ${{ github.event_name == 'push' && 'deploy' || inputs.operation }}
+          OPERATION: ${{ inputs.operation }}
           FUNCTION: ${{ inputs.function_name }}
           BACKUP_SHA: ${{ inputs.backup_sha256 }}
           BACKUP_VERSION: ${{ inputs.backup_version }}
@@ -129,10 +133,10 @@ jobs:
           python bootstrap/avengers_cd.py "${args[@]}"
 
       - name: Thor verifies actual deployed packages
-        if: github.event_name == 'push' || inputs.operation == 'deploy'
+        if: inputs.operation == 'deploy'
         run: python thor/verify_deployed.py --release "${{ github.sha }}" --output /tmp/thor-deployment.json
       - name: Retain sanitized deployment evidence
-        if: github.event_name == 'push' || inputs.operation == 'deploy'
+        if: inputs.operation == 'deploy'
         uses: actions/upload-artifact@v4
         with:
           name: thor-deployment-${{ github.sha }}
