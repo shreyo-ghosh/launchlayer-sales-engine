@@ -1,0 +1,2 @@
+# S1 remaining gates
+Shared regional concurrency quota observed as 10/10; production worker uses no reservation. This patch aligns the isolated proposal only. Compare actual private Terraform state with no-change plan. Reconcile original manager and Vision env using private owner input, not public value. Review existing nine-function release mapping, deterministic seven-file package and scoped IAM separately before adding worker. Observe actual scheduled slot and throttling; never reset stale claims. No send enablement. No Terraform apply in CI.

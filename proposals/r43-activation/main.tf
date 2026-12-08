@@ -79,7 +79,6 @@ resource "aws_lambda_function" "worker" {
   handler                        = "native_sales_tick.handler"
   memory_size                    = 128
   timeout                        = 300
-  reserved_concurrent_executions = 1
   filename                       = var.package_path
   source_code_hash               = filebase64sha256(var.package_path)
   environment {
