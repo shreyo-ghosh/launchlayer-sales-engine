@@ -22,6 +22,30 @@ def discovery(table,day,now):
     if not e.fresh(r.get("observed_at"),timedelta(hours=24),lambda:now):raise ValueError("stale discovery")
     return r
 
+def buyer_proposals(report,now):
+    """Bounded review evidence inside the existing owner slot; no new polling or writes."""
+    if report is None:return {"state":"NOT_OBSERVED","candidate_count":None,"items":[],"send_authorized":False}
+    import re
+    coverage=report.get("coverage",{})
+    procurement=report.get("procurement_coverage")
+    complete=bool(coverage) and all(v=="OK" for v in coverage.values()) and procurement=="OBSERVED"
+    observed=any(v=="OK" for v in coverage.values()) or procurement in ("OBSERVED","PARTIAL")
+    items=[];seen=set();invalid=0
+    for key,pattern,state,action in (
+        ("candidates",r"https://news\.ycombinator\.com/item\?id=[0-9]{1,12}","REVIEW_REQUIRED","VERIFY_PUBLIC_REQUEST"),
+        ("procurement_candidates",r"https://www\.find-tender\.service\.gov\.uk/Notice/[0-9]{6}-[0-9]{4}","TENDER_REVIEW_REQUIRED","VERIFY_TENDER_ELIGIBILITY")):
+        for row in report.get(key,[])[:20]:
+            try:
+                url=row["url"];topic=row["topic"]
+                if not re.fullmatch(pattern,url) or row["state"]!=state or not isinstance(topic,str) or topic.lower() not in {v.lower() for v in TOPICS}:raise ValueError("candidate")
+                if not e.fresh(row["posted"],timedelta(days=7),lambda:now):raise ValueError("stale")
+                if key=="procurement_candidates" and datetime.fromisoformat(row["deadline"])<=now:raise ValueError("closed")
+                if url in seen:continue
+                seen.add(url)
+                if len(items)<10:items.append({"url":url,"topic":topic,"posted":row["posted"],"next_action":action})
+            except (ValueError,TypeError,KeyError):invalid+=1
+    return {"state":"OBSERVED" if complete and not invalid else "PARTIAL" if observed else "UNAVAILABLE","candidate_count":len(seen) if complete and not invalid else None,"items":items,"omitted":max(0,len(seen)-len(items)),"held":invalid,"send_authorized":False,"scope":"Existing bounded public-source observations; no verified company, buyer authority or contact permission."}
+
 def intake(table,owner,report,now):
     if report is None:return {"state":"NOT_OBSERVED","staged":0}
     items,_=d.friday.sales_read(table,owner,now)
@@ -114,7 +138,12 @@ def tick(table,ledger,ssm,owner,*,confirm_sync=False,execute_approved=False,cloc
     if crm.summary()["state"]!="OBSERVED":return {"state":"NOT_MIGRATED","sent":0}
     try:
         report=discovery(table,day,now)
-        review=intake(table,owner,report,now)
+        proposals=buyer_proposals(report,now)
+    except Exception:
+        report=None
+        proposals={"state":"HELD","candidate_count":None,"items":[],"send_authorized":False}
+    try:
+        review=intake(table,owner,report,now) if proposals["state"]!="HELD" else {"state":"HELD_DISCOVERY","staged":0}
     except Exception:review={"state":"HELD_DISCOVERY","staged":0}
     # Provider failure holds mail actions, not the independent discovery intake.
     try:
@@ -135,7 +164,7 @@ def tick(table,ledger,ssm,owner,*,confirm_sync=False,execute_approved=False,cloc
                 elif r.get("status")=="RECONCILIATION_REQUIRED":uncertain+=1
                 else:held+=1
             except Exception:held+=1
-    return {"state":"OBSERVED","day":day,"discovery":review,"first_contact_drafts":prepared,"sync":sync,"followups":follow,"sent":sent,"send_held":held,"uncertain":uncertain,"owner_approval_required":True,"crm":crm.summary()}
+    return {"state":"OBSERVED","day":day,"discovery":review,"buyer_proposals":proposals,"first_contact_drafts":prepared,"sync":sync,"followups":follow,"sent":sent,"send_held":held,"uncertain":uncertain,"owner_approval_required":True,"crm":crm.summary()}
 
 def handler(event,context):
     """Optional Lambda entry point; requires reviewed runtime deployment.
