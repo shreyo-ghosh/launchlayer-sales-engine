@@ -14,6 +14,9 @@ class FlowHandoffTests(unittest.TestCase):
         self.assertEqual(packet["status"],"AWAITING_FLOW_OPERATOR")
         self.assertEqual(packet["project_name"],"Launch layer")
         self.assertEqual(packet["quality_threshold"],95)
+        self.assertEqual(packet["creative_standard"],"launchlayer-engineering-dialogue-v1")
+        for requirement in ("two recurring original engineering specialists","speaker-specific name labels","AI that ships. Spend that drops.","launchlayer.in","1080x1920","-1 dBTP","score >=95"):
+            self.assertIn(requirement,packet["prompt"])
         self.assertFalse(packet["paid_api_allowed"])
         self.assertFalse(packet["purchase_allowed"])
         self.assertFalse(packet["publication_authorized"])
