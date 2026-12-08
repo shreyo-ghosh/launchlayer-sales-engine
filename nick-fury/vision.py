@@ -162,6 +162,30 @@ def crm(ssm,now,tracked,read=request):
             "attributed_deal_value":{k:format(v,"f") for k,v in sorted(totals.items())},
             "matched_deals_missing_value":missing,"scope":"Closed-won CRM deals with close date in last 30 days; exact single campaign tag; not cash receipts"}
 
+def native_crm(table,owner,now,tracked):
+    """Read exact owner-scoped native CRM only; no external CRM or cash inference."""
+    if not isinstance(owner,str) or not re.fullmatch(r"user#[A-Za-z0-9_-]{1,128}",owner):raise ValueError("native owner not configured")
+    row=table.get_item(Key={"pk":owner+"#crm-v1"},ConsistentRead=True).get("Item")
+    if not row:return {"state":"NOT_MIGRATED"}
+    data=json.loads(row["data"])
+    if data.get("schema")!=1 or not isinstance(data.get("deals"),dict) or len(data["deals"])>100:raise ValueError("invalid native CRM")
+    known={p["campaign"]:p for p in tracked};matches=[];totals={};missing=0;wins=0
+    for d in data["deals"].values():
+        if d.get("stage")!="WON":continue
+        at=date(d["closed_at"])
+        if not now-timedelta(days=30)<=at<=now:continue
+        wins+=1;tag=d.get("campaign")
+        if tag not in known or not date(known[tag]["published_at"])<=at<=now:continue
+        matches.append({"campaign":tag,"at":at.isoformat()})
+        try:
+            cur=d["currency"];amt=Decimal(d["amount"])
+            if not re.fullmatch("[A-Z]{3}",cur) or not amt.is_finite() or not 0<=amt<=Decimal("100000000000000"):raise ValueError("invalid amount")
+            totals[cur]=totals.get(cur,Decimal(0))+amt
+        except (TypeError,KeyError,InvalidOperation,ValueError):missing+=1
+    return {"state":"OBSERVED","closed_won_deals":wins,"matched_wins":len(matches),"matches":matches,
+            "attributed_deal_value":{k:format(v,"f") for k,v in sorted(totals.items())},"matched_deals_missing_value":missing,
+            "scope":"Native owner-recorded closed-won deals in last 30 days; exact campaign tags; not cash receipts"}
+
 def report_for(plan,tracked,ledger_state,now,collectors):
     def one(item):
         name,fn=item
@@ -169,7 +193,7 @@ def report_for(plan,tracked,ledger_state,now,collectors):
         except Exception as exc:return name,{"state":"UNAVAILABLE","reason":type(exc).__name__}
     with ThreadPoolExecutor(max_workers=2) as pool:
         sources=dict(pool.map(one,collectors.items()))
-    cal=sources.get("Calendly",{});crm_result=sources.get("HubSpot",{})
+    cal=sources.get("Calendly",{});crm_result=sources.get("NativeCRM",sources.get("HubSpot",{}))
     # Exact tagged, matured observations only. A missing source is null.
     metrics=[]
     for p in tracked:
@@ -190,7 +214,7 @@ def report_for(plan,tracked,ledger_state,now,collectors):
     metrics=metrics[:6]
     coverage={name:{k:v for k,v in data.items() if k!="matches"} for name,data in sources.items()}
     if ledger_state!="OBSERVED":
-        for name in ("Calendly","HubSpot"):
+        for name in ("Calendly","HubSpot","NativeCRM"):
             for field in ("matched_bookings","matched_wins","attributed_deal_value","matched_deals_missing_value"):
                 if field in coverage.get(name,{}):coverage[name][field]=None
     tasks={t["stage"]:t for t in plan.get("tasks",[])}
@@ -330,7 +354,11 @@ def handler(event,context):
         return connection_probe(boto3.client("ssm",config=Config(connect_timeout=2,read_timeout=2,retries={"total_max_attempts":1})),now)
     db=boto3.resource("dynamodb");ssm=boto3.client("ssm")
     table=db.Table(os.environ["WORKFLOW_TABLE"]);legacy=db.Table(os.environ["LEGACY_TABLE"]);now=datetime.now(IST)
-    collectors={"Calendly":lambda now,posts:calendar(ssm,now,posts),"HubSpot":lambda now,posts:crm(ssm,now,posts)}
+    collectors={"Calendly":lambda now,posts:calendar(ssm,now,posts)}
+    if os.environ.get("NATIVE_CRM_MODE")=="true":
+        collectors["NativeCRM"]=lambda now,posts:native_crm(table,os.environ.get("NATIVE_CRM_OWNER"),now,posts)
+    else:
+        collectors["HubSpot"]=lambda now,posts:crm(ssm,now,posts)
     if event["day"]!=now.date().isoformat():
         return {"status":"REJECTED"}
     if event["action"]=="vision_preview":

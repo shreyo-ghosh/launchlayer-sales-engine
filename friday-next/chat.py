@@ -154,7 +154,7 @@ def observed_vision(plan):
     if not isinstance(report,dict):
         return None
     cov=report.get("coverage",{})
-    cal=cov.get("Calendly",{});crm=cov.get("HubSpot",{})
+    cal=cov.get("Calendly",{});crm=cov.get("NativeCRM",cov.get("HubSpot",{}))
     def observed(src):return src.get("state")=="OBSERVED"
     values=crm.get("attributed_deal_value")
     safe_values=None
@@ -164,6 +164,7 @@ def observed_vision(plan):
             "ledger_state":report.get("ledger_state") if report.get("ledger_state") in ("OBSERVED","UNAVAILABLE") else "UNKNOWN",
             "calendar_state":"OBSERVED" if observed(cal) else "UNAVAILABLE",
             "crm_state":"OBSERVED" if observed(crm) else "UNAVAILABLE",
+            "crm_source":"NativeCRM" if "NativeCRM" in cov else "HubSpot",
             "active_events":count(cal.get("active_events")) if observed(cal) else None,
             "matched_bookings":count(cal.get("matched_bookings")) if observed(cal) else None,
             "closed_won_deals":count(crm.get("closed_won_deals")) if observed(crm) else None,
@@ -249,7 +250,7 @@ def executive_answer(message,report):
     v=report.get("vision")
     if v:
         fmt=lambda n:"unknown" if n is None else str(n)
-        lines.append("Vision observation "+str(v["observed_at"])+" (report date "+v["day"]+"): HubSpot closed-won deals in last 30 days: "+fmt(v["closed_won_deals"])+"; tagged wins: "+fmt(v["matched_wins"])+"; matched active bookings: "+fmt(v["matched_bookings"])+".")
+        lines.append("Vision observation "+str(v["observed_at"])+" (report date "+v["day"]+"): "+str(v.get("crm_source","CRM"))+" closed-won deals in last 30 days: "+fmt(v["closed_won_deals"])+"; tagged wins: "+fmt(v["matched_wins"])+"; matched active bookings: "+fmt(v["matched_bookings"])+".")
         values=v["attributed_deal_value"]
         lines.append("Tagged closed-won deal value: "+(", ".join(k+" "+n for k,n in sorted(values.items())) if values else "no attributed amounts verified")+". Cash received and qualified leads are unknown.")
     else:
@@ -267,7 +268,7 @@ def metric_answer(message, snapshot):
         return None
     value = snapshot.get("sales")
     if not isinstance(value,str) or value == "Unavailable" or "unavailable" in value.lower() or not value.strip():
-        return "Sales figures are unavailable in the latest FRIDAY ledger. I cannot confirm revenue or report zero sales. Check the HubSpot sync and the last manager review."
+        return "Sales figures are unavailable in the latest FRIDAY ledger. I cannot confirm revenue or report zero sales. Check the configured CRM source and the last manager review."
     return "Latest recorded CRM sales summary: " + value + ". This is the existing ledger's last observation, not a live provider query. Attributed revenue is not necessarily total company revenue."
 
 

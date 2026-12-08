@@ -381,7 +381,7 @@ async function refreshExecutive(){
   const v=report.vision;
   summary.append(node('h3','Commercial results'));
   if(v){
-   summary.append(node('p','Vision observation '+v.observed_at+' · '+v.day+' · HubSpot '+v.crm_state+' · Calendly '+v.calendar_state,'muted'),
+   summary.append(node('p','Vision observation '+v.observed_at+' · '+v.day+' · '+(v.crm_source||'CRM')+' '+v.crm_state+' · Calendly '+v.calendar_state,'muted'),
    node('p','Closed-won deals (30-day window): '+(v.closed_won_deals??'unknown')+' · tagged wins: '+(v.matched_wins??'unknown')+' · matched active bookings: '+(v.matched_bookings??'unknown')));
    for(const [currency,amount] of Object.entries(v.attributed_deal_value||{}))summary.append(node('p',currency+' '+amount+' tagged closed-won deal value'));
    summary.append(node('p','Cash received and qualified leads unknown. No combined currency total.','muted'))
@@ -683,9 +683,9 @@ async function refreshNickFury(){
   if(visionReport){
    const details=node('details','');details.open=true;
    details.append(node('summary','Vision · commercial attribution'),node('p','Observed '+visionReport.observed_at+' · legacy campaign ledger: '+visionReport.ledger_state,'muted'));
-   const cal=visionReport.coverage.Calendly||{},crm=visionReport.coverage.HubSpot||{};
+   const cal=visionReport.coverage.Calendly||{},crm=visionReport.coverage.NativeCRM||visionReport.coverage.HubSpot||{};
    details.append(node('h3','Discovery calls'),node('p','Calendly '+(cal.state||'UNKNOWN')+' · active events: '+(cal.active_events??'unknown')+' · matched active bookings: '+(cal.matched_bookings??'unknown')));
-   details.append(node('h3','Closed-won deals'),node('p','HubSpot '+(crm.state||'UNKNOWN')+' · last 30 days: '+(crm.closed_won_deals??'unknown')+' · matched wins: '+(crm.matched_wins??'unknown')));
+   details.append(node('h3','Closed-won deals'),node('p',(visionReport.coverage.NativeCRM?'Native CRM ':'HubSpot ')+(crm.state||'UNKNOWN')+' · last 30 days: '+(crm.closed_won_deals??'unknown')+' · matched wins: '+(crm.matched_wins??'unknown')));
    if(crm.attributed_deal_value&&Object.keys(crm.attributed_deal_value).length){for(const [currency,value] of Object.entries(crm.attributed_deal_value))details.append(node('p',currency+' '+value+' · tagged deal value, not cash received'))}
    else details.append(node('p','No attributed amounts available; not a cash-receipts statement.','muted'));
    if(crm.matched_deals_missing_value!=null)details.append(node('p','Matched deals without valid amount/currency: '+crm.matched_deals_missing_value,'muted'));

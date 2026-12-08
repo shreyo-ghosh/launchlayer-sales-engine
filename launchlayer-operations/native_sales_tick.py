@@ -12,7 +12,7 @@ import gmail_outbound as o
 import native_crm as n
 import sales_signature as sig
 
-TOPICS=("AWS","DevOps","Kubernetes","Terraform","FinOps","CI/CD","cloud infrastructure","cloud migration","cloud cost","cloud cost optimization","infrastructure as code","observability","platform engineering","deployment automation","reliability")
+TOPICS=("AWS","DevOps","Kubernetes","Terraform","FinOps","SRE","AI infrastructure","CI/CD","cloud infrastructure","cloud migration","cloud cost","cloud cost optimization","infrastructure as code","observability","platform engineering","deployment automation","reliability")
 def discovery(table,day,now):
     row=table.get_item(Key={"pk":"nickfury#buyers#"+day+"#v2"},ConsistentRead=True).get("Item",{})
     if not row:return None
@@ -126,6 +126,38 @@ def tick(table,ledger,ssm,owner,*,confirm_sync=False,execute_approved=False,cloc
                 else:held+=1
             except Exception:held+=1
     return {"state":"OBSERVED","day":day,"discovery":review,"first_contact_drafts":prepared,"sync":sync,"followups":follow,"sent":sent,"send_held":held,"uncertain":uncertain,"owner_approval_required":True,"crm":crm.summary()}
+
+def handler(event,context):
+    """Optional Lambda entry point; requires reviewed runtime deployment.
+    At-most-once per slot claim. A failed/ambiguous slot is held, not retried.
+    No PII in return/log; private report written to existing owner namespace.
+    """
+    import os
+    import boto3
+    from botocore.exceptions import ClientError
+    now=e.now();day=now.astimezone(o.IST).date().isoformat()
+    if not isinstance(event,dict) or set(event)!={"action","day","slot"} or event["action"]!="native_sales_tick" or event["day"]!=day or event["slot"] not in ("08:00","12:00","16:00","19:00"):return {"state":"REJECTED"}
+    # Only accept the current slot within a small delivery tolerance.
+    slot=datetime.fromisoformat(day+"T"+event["slot"]+":00").replace(tzinfo=o.IST)
+    if not timedelta(0)<=now-slot<=timedelta(minutes=5):return {"state":"REJECTED_STALE"}
+    owner=os.environ.get("NATIVE_CRM_OWNER");d.validate_owner(owner)
+    db=boto3.resource("dynamodb");table=db.Table("launchlayer-friday-next");ledger=db.Table("launchlayer-sales-dev-ledger")
+    key=owner+"#native-sales-slot#"+day+"#"+event["slot"]
+    try:
+        table.put_item(Item={"pk":key,"state":"RUNNING","expires":int(now.timestamp())+45*86400},ConditionExpression="attribute_not_exists(pk)")
+    except ClientError as exc:
+        if exc.response["Error"]["Code"]=="ConditionalCheckFailedException":return {"state":"ALREADY_CLAIMED"}
+        raise
+    try:
+        result=tick(table,ledger,boto3.client("ssm"),owner,confirm_sync=True,execute_approved=os.environ.get("NATIVE_SEND_ENABLED")=="true")
+        encoded=json.dumps(result,ensure_ascii=False)
+        if len(encoded.encode())>100000:raise ValueError("report limit")
+        table.put_item(Item={"pk":key,"state":result["state"],"data":encoded,"expires":int(now.timestamp())+45*86400},
+                       ConditionExpression="#s=:running",ExpressionAttributeNames={"#s":"state"},ExpressionAttributeValues={":running":"RUNNING"})
+        return {"state":result["state"],"sent":result.get("sent",0),"uncertain":result.get("uncertain",0)}
+    except Exception:
+        # Never reset a claim; owner can reconcile manually.
+        return {"state":"HELD_RECONCILIATION_REQUIRED"}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--owner",required=True)
