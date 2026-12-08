@@ -1,0 +1,33 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "WorkerCodeOnly",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:GetFunction",
+        "lambda:GetFunctionConfiguration",
+        "lambda:UpdateFunctionCode"
+      ],
+      "Resource": "arn:aws:lambda:ap-south-1:197517025619:function:launchlayer-daredevil"
+    },
+    {
+      "Sid": "ReleaseBucketChecks",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetBucketVersioning",
+        "s3:GetBucketPublicAccessBlock"
+      ],
+      "Resource": "arn:aws:s3:::launchlayer-sales-dev-197517025619-ap-south-1"
+    },
+    {
+      "Sid": "WorkerVersionedBackupOnly",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObjectVersion"
+      ],
+      "Resource": "arn:aws:s3:::launchlayer-sales-dev-197517025619-ap-south-1/avengers-releases/launchlayer-daredevil/*"
+    }
+  ]
+}

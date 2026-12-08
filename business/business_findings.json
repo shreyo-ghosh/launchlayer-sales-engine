@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "independent_closure_required": true,
+  "findings": [
+    {
+      "id": "THOR-BIZ-001",
+      "title": "Buyer discovery coverage",
+      "owner": "Black Widow",
+      "priority": "P0",
+      "acceptance": "Review sample of 50 unique evidence-backed candidates across five working days",
+      "state": "OPEN"
+    },
+    {
+      "id": "THOR-BIZ-002",
+      "title": "Eligible sales conversion",
+      "owner": "Daredevil",
+      "priority": "P0",
+      "acceptance": "Verify exact approval, live recipient eligibility, provider result and CRM readback",
+      "state": "OPEN"
+    },
+    {
+      "id": "THOR-BIZ-003",
+      "title": "Qualified meetings",
+      "owner": "Daredevil / FRIDAY",
+      "priority": "P0",
+      "acceptance": "Demonstrate evidence-backed qualification and booking attribution",
+      "state": "OPEN"
+    },
+    {
+      "id": "THOR-BIZ-004",
+      "title": "Deal conversion",
+      "owner": "Doctor Strange / Iron Man",
+      "priority": "P0",
+      "acceptance": "Verify scoped proposal and stage transitions, no invented wins",
+      "state": "OPEN"
+    },
+    {
+      "id": "THOR-BIZ-005",
+      "title": "Cost coverage",
+      "owner": "Vision",
+      "priority": "P0",
+      "acceptance": "Verify project expenditure and INR coverage versus target",
+      "state": "OPEN"
+    }
+  ]
+}

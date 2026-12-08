@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "currency": "INR",
+  "status": "PROPOSED_NOT_APPROVED",
+  "offers": [
+    {
+      "name": "AWS cost assessment",
+      "starting_price": "9999",
+      "scope_required": true,
+      "owner_approval_required": true
+    },
+    {
+      "name": "Infrastructure health check",
+      "starting_price": "14999",
+      "scope_required": true,
+      "owner_approval_required": true
+    },
+    {
+      "name": "CI/CD sprint",
+      "starting_price": "35000",
+      "scope_required": true,
+      "owner_approval_required": true
+    },
+    {
+      "name": "Terraform sprint",
+      "starting_price": "45000",
+      "scope_required": true,
+      "owner_approval_required": true
+    },
+    {
+      "name": "Kubernetes optimization",
+      "starting_price": "49999",
+      "scope_required": true,
+      "owner_approval_required": true
+    },
+    {
+      "name": "White-label support (monthly)",
+      "starting_price": "60000",
+      "scope_required": true,
+      "owner_approval_required": true
+    },
+    {
+      "name": "AI workflow automation",
+      "starting_price": "25000",
+      "scope_required": true,
+      "owner_approval_required": true
+    }
+  ]
+}

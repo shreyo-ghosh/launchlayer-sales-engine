@@ -29,6 +29,49 @@ MAPPING={"launchlayer-friday-next":"friday-next/chat.py",
     "launchlayer-captain-america":"nick-fury/captain_america.py",
     "launchlayer-vision":"nick-fury/vision.py"}
 MAX=5_000_000
+WORKER="launchlayer-daredevil"
+from r43_activation import FILES as WORKER_FILES
+FUNCTIONS=tuple(MAPPING)+(WORKER,)
+def paths(name):
+    return WORKER_FILES if name==WORKER else {Path(MAPPING[name]).name:MAPPING[name]}
+def expected_handler(name):
+    return "native_sales_tick.handler" if name==WORKER else Path(MAPPING[name]).stem+".handler"
+def worker_review_only(c):
+    env=c.get("Environment",{}).get("Variables",{})
+    if c.get("Role")!=f"arn:aws:iam::{ACCOUNT}:role/{WORKER}" or env.get("NATIVE_SEND_ENABLED")!="false" or not re.fullmatch(r"user#[A-Za-z0-9_-]{1,128}",env.get("NATIVE_CRM_OWNER","")):
+        raise ValueError("worker must retain exact review-only settings")
+def package_sources(raw,name):
+    if name!=WORKER:
+        n=next(iter(paths(name)))
+        return {n:source(raw,n)}
+    if len(raw)>MAX:raise ValueError("archive size")
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        if len(z.namelist())!=len(WORKER_FILES) or set(z.namelist())!=set(WORKER_FILES):raise ValueError("worker package layout")
+        if any(z.getinfo(n).file_size>MAX for n in WORKER_FILES):raise ValueError("worker member size")
+        return {n:z.read(n) for n in WORKER_FILES}
+def candidate_sources(name):
+    return {n:(ROOT/p).read_bytes() for n,p in paths(name).items()}
+def build_package(name,contents):
+    if set(contents)!=set(paths(name)):raise ValueError("candidate package layout")
+    if name!=WORKER:
+        n=next(iter(contents));return package(n,contents[n])
+    out=io.BytesIO()
+    with zipfile.ZipFile(out,"w",compression=zipfile.ZIP_DEFLATED) as z:
+        for n,raw in sorted(contents.items()):
+            compile(raw,n,"exec")
+            entry=zipfile.ZipInfo(n,date_time=(2026,1,1,0,0,0))
+            entry.compress_type=zipfile.ZIP_DEFLATED;entry.external_attr=0o600<<16
+            z.writestr(entry,raw)
+    return out.getvalue()
+def known_package(name,live):
+    if name!=WORKER:
+        n,p=next(iter(paths(name).items()));return known_source(p,live[n])
+    revisions=git("log","-n","100","--format=%H","HEAD","--",*paths(name).values()).decode().splitlines()
+    for rev in revisions:
+        try:
+            if {n:git("show",rev+":"+p) for n,p in paths(name).items()}==live:return True
+        except subprocess.CalledProcessError:continue
+    return False
 # Owner-confirmed Phase 2 Terraform deployment baseline. Bump only after reviewed infrastructure apply.
 INFRA_BASELINE="13cdc195475439ccd36dda6ffeb68a16e7ca58cc"
 def sha(raw):return hashlib.sha256(raw).hexdigest()
@@ -63,7 +106,8 @@ def download(fn,name):
     info=fn.get_function(FunctionName=name);c=info["Configuration"]
     if c.get("State")!="Active" or c.get("LastUpdateStatus")!="Successful" or c.get("PackageType")!="Zip" or c.get("Runtime")!="python3.12":raise ValueError("function not ready")
     if c.get("FunctionArn")!="arn:aws:lambda:"+REGION+":"+ACCOUNT+":function:"+name:raise ValueError("unexpected function ARN")
-    if c.get("Handler")!=Path(MAPPING[name]).stem+".handler":raise ValueError("unexpected handler")
+    if c.get("Handler")!=expected_handler(name):raise ValueError("unexpected handler")
+    if name==WORKER:worker_review_only(c)
     # AWS-generated signed download URL: never log.
     with urllib.request.urlopen(info["Code"]["Location"],timeout=20) as response:raw=response.read(MAX+1)
     if len(raw)>MAX or b64(raw)!=c["CodeSha256"]:raise ValueError("live package checksum mismatch")
@@ -85,7 +129,7 @@ def update(fn,name,before,raw):
     if after.get("State")!="Active" or after.get("LastUpdateStatus")!="Successful" or after.get("CodeSha256")!=b64(raw) or settings(before)!=settings(after):raise ValueError("post-release verification failed")
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--operation",choices=("verify","deploy","rollback"),default="verify")
-    p.add_argument("--function",choices=tuple(MAPPING));p.add_argument("--backup-sha256");p.add_argument("--backup-version");p.add_argument("--expected-live-sha256")
+    p.add_argument("--function",choices=FUNCTIONS);p.add_argument("--backup-sha256");p.add_argument("--backup-version");p.add_argument("--expected-live-sha256")
     a=p.parse_args()
     if a.operation=="rollback":
         if not a.function or not a.backup_version or a.backup_version=="null" or not all(re.fullmatch(r"[0-9a-f]{64}",x or "") for x in (a.backup_sha256,a.expected_live_sha256)):raise SystemExit("STOP: rollback requires exact function, backup digest/version, expected live digest")
@@ -108,20 +152,20 @@ def main():
     if not all(block.get(k) is True for k in ("BlockPublicAcls","IgnorePublicAcls","BlockPublicPolicy","RestrictPublicBuckets")):raise SystemExit("STOP: backup bucket not private")
     changes=[]
     try:
-        for name,path in MAPPING.items():
+        for name in FUNCTIONS:
             if a.operation=="rollback" and name!=a.function:continue
-            c,raw=download(fn,name);filename=Path(path).name
-            live=source(raw,filename);candidate=(ROOT/path).read_bytes()
+            c,raw=download(fn,name)
+            live=package_sources(raw,name);candidate=candidate_sources(name)
             if a.operation=="rollback":
                 if sha(raw)!=a.expected_live_sha256:raise ValueError("rollback baseline mismatch")
                 target=s3.get_object(Bucket=BUCKET,Key=key(name,a.backup_sha256),VersionId=a.backup_version,ExpectedBucketOwner=ACCOUNT)["Body"].read(MAX+1)
                 if sha(target)!=a.backup_sha256:raise ValueError("rollback target checksum")
-                source(target,filename)
+                package_sources(target,name)
             else:
                 if live==candidate:
                     print("UNCHANGED:",name);continue
-                if not known_source(path,live):raise ValueError("untracked live source: "+name)
-                target=package(filename,candidate)
+                if not known_package(name,live):raise ValueError("untracked live source: "+name)
+                target=build_package(name,candidate)
             if raw!=target:changes.append((name,c,raw,target))
         print("PLAN:",json.dumps([{"function":n,"before":sha(raw),"candidate":sha(target)} for n,c,raw,target in changes]))
         if a.operation=="verify":
