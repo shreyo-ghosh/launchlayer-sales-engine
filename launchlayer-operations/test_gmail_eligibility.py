@@ -53,6 +53,18 @@ class EligibilityTests(unittest.TestCase):
         self.mail.clear_history.return_value=False;self.assertFalse(self.gate(self.row))
         self.mail.clear_history.return_value=True;self.crm.eligible.side_effect=TimeoutError()
         self.assertFalse(self.gate(self.row))
+    def test_cross_runtime_suppression_blocks_before_provider_checks(self):
+        friday=Mock();friday.get_item.return_value={"Item":{"kind":"SALES_SUPPRESSION_V1"}}
+        gate=e.Eligibility(self.table,self.mail,self.crm,lambda:NOW,friday_table=friday,owner_key="user#synthetic")
+        self.assertFalse(gate(self.row))
+        self.crm.eligible.assert_not_called()
+        self.assertEqual(friday.get_item.call_args.kwargs["Key"]["pk"],"user#synthetic#sales-suppression-v1#recipient#"+g.fingerprint(EMAIL))
+        friday.get_item.side_effect=PermissionError()
+        self.assertFalse(gate(self.row))
+    def test_enabled_without_cross_runtime_store_refused(self):
+        ssm=Mock()
+        with self.assertRaises(PermissionError):e.execute_approved(self.table,ssm,KEY,"a"*64,enabled=True)
+        ssm.get_parameter.assert_not_called()
     def test_disabled_never_reads_secrets(self):
         ssm=Mock()
         with self.assertRaises(PermissionError):e.execute_approved(self.table,ssm,KEY,"a"*64)
@@ -109,5 +121,11 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(tx[0]["Put"]["ConditionExpression"],"attribute_not_exists(pk)")
         self.assertIn("rev=:rev",tx[1]["Update"]["ConditionExpression"])
         self.assertIn("fingerprint=:hash",tx[1]["Update"]["ConditionExpression"])
+        friday=Mock();friday.name="launchlayer-friday-next"
+        e.ApprovalStore(table,lambda:NOW,friday_table=friday,owner_key="user#synthetic").apply(KEY,"RESERVE")
+        tx=table.meta.client.transact_write_items.call_args.kwargs["TransactItems"]
+        self.assertEqual(len(tx),6)
+        self.assertEqual(tx[4]["ConditionCheck"]["TableName"],friday.name)
+        self.assertEqual(tx[4]["ConditionCheck"]["Key"]["pk"],e.friday_recipient_key("user#synthetic",EMAIL))
 
 if __name__=="__main__":unittest.main()

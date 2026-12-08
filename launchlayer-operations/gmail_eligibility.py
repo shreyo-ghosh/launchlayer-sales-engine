@@ -141,9 +141,16 @@ class CRMReader:
         selected=[s for s in statuses if str(s.get("id",""))==self.sub]
         return len(selected)==1 and selected[0].get("status")=="SUBSCRIBED"
 
+def friday_recipient_key(owner_key,email):
+    if not isinstance(owner_key,str) or not re.fullmatch(r"user#[A-Za-z0-9_-]{1,128}",owner_key):
+        raise ValueError("trusted FRIDAY principal required")
+    # Exact same JSON-string fingerprint algorithm as FRIDAY chat.fingerprint.
+    return owner_key+"#sales-suppression-v1#recipient#"+outbound.fingerprint(address(email))
+
 class Eligibility:
-    def __init__(self,table,mailbox,crm,clock=now):
+    def __init__(self,table,mailbox,crm,clock=now,*,friday_table=None,owner_key=None):
         self.table,self.mailbox,self.crm,self.clock=table,mailbox,crm,clock
+        self.friday_table,self.owner_key=friday_table,owner_key
     def get(self,key):
         return self.table.get_item(Key={"pk":key},ConsistentRead=True).get("Item")
     def __call__(self,row):
@@ -157,6 +164,8 @@ class Eligibility:
             if row.get("approved_by")!=outbound.MAILBOX or not hmac.compare_digest(outbound.fingerprint(p),row["fingerprint"]):
                 return False
             if self.get(SUPPRESS+hash_text(email)) or self.get(SUPPRESS+hash_text(p["domain"])):
+                return False
+            if self.friday_table is not None and self.friday_table.get_item(Key={"pk":friday_recipient_key(self.owner_key,email)},ConsistentRead=True).get("Item"):
                 return False
             consent=self.get(CONSENT+hash_text(email))
             # Written by future authenticated owner flow; never inferred from
@@ -183,8 +192,9 @@ class ApprovalStore:
     No TTL on the lock; an uncertain or successful send cannot be silently retried.
     The future owner workflow must handle deletion/retention separately.
     """
-    def __init__(self,table,clock=now):
+    def __init__(self,table,clock=now,*,friday_table=None,owner_key=None):
         self.table,self.clock=table,clock
+        self.friday_table,self.owner_key=friday_table,owner_key
         self.client=table.meta.client
         # The resource client serializes native values automatically.
     def get(self,key):
@@ -210,6 +220,7 @@ class ApprovalStore:
                   "ExpressionAttributeNames":{"#s":"status","#d":"data"},
                   "ExpressionAttributeValues":{":sending":"SENDING",":claim":claim,":at":self.clock().isoformat(),":approved":"APPROVED",":hash":row["fingerprint"],":data":row["data"],":rev":row["rev"]}}},
                 *[{"ConditionCheck":{"TableName":self.table.name,"Key":{"pk":SUPPRESS+hash_text(target)},"ConditionExpression":"attribute_not_exists(pk)"}} for target in (email,p["domain"])],
+                *([{"ConditionCheck":{"TableName":self.friday_table.name,"Key":{"pk":friday_recipient_key(self.owner_key,email)},"ConditionExpression":"attribute_not_exists(pk)"}}] if self.friday_table is not None else []),
                 {"ConditionCheck":{"TableName":self.table.name,"Key":{"pk":CONSENT+hash_text(email)},
                  "ConditionExpression":"#s=:active AND evidence_sha256=:e AND email=:email AND contact_id=:contact AND subscription_id=:subscription AND verified_by=:owner",
                  "ExpressionAttributeNames":{"#s":"state"},
@@ -226,17 +237,19 @@ class ApprovalStore:
         self.table.update_item(Key={"pk":key},UpdateExpression=expr,ConditionExpression="#s=:sending AND claim_id=:claim",ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues=vals)
         return self.get(key)
 
-def execute_approved(table,ssm,key,reviewed_hash,*,enabled=False,request=outbound.request_json):
+def execute_approved(table,ssm,key,reviewed_hash,*,enabled=False,request=outbound.request_json,friday_table=None,owner_key=None):
     # Deliberately no operational caller yet. No tokens fetched if disabled.
     if enabled is not True:
         raise PermissionError("runtime outbound disabled")
-    store=ApprovalStore(table)
+    if friday_table is None or friday_table.name!="launchlayer-friday-next" or not isinstance(owner_key,str) or not re.fullmatch(r"user#[A-Za-z0-9_-]{1,128}",owner_key):
+        raise PermissionError("trusted cross-runtime suppression store and principal required")
+    store=ApprovalStore(table,friday_table=friday_table,owner_key=owner_key)
     row=store.get(key)
     if row["status"]!="APPROVED" or not hmac.compare_digest(row["fingerprint"],reviewed_hash):
         raise PermissionError("exact approval required")
     mailbox=ReadMailbox(secure_json(ssm,READ_PARAMETER),request=request)
     crm=CRMReader(secure_json(ssm,CRM_PARAMETER),request=request)
-    gate=Eligibility(table,mailbox,crm)
+    gate=Eligibility(table,mailbox,crm,friday_table=friday_table,owner_key=owner_key)
     if gate(row) is not True:
         raise PermissionError("eligibility not established")
     transport=outbound.load_transport(ssm,request=request)
