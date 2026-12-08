@@ -255,7 +255,19 @@ def advance(plan,now,reader):
                 else:
                     task["status"]="EVIDENCE_REJECTED"
                     task["blocker"]="Missing, malformed or mismatched completion evidence"
-        task["overdue"]=clock>=task["deadline"]
+        if task["status"]=="RUNNING":
+            # No automatic retry of a paid or uncertain invocation. Timestamp
+            # the first observed RUNNING state, not the earlier assignment.
+            task.setdefault("running_observed_at",stamp(now))
+            try:
+                age=now-datetime.fromisoformat(task["running_observed_at"])
+                if age>=timedelta(minutes=60):
+                    task["status"]="STALE_HOLD"
+                    task["blocker"]="Execution stale; reconcile result before any retry"
+            except (TypeError,ValueError):task["status"]="STALE_HOLD";task["blocker"]="Invalid execution observation time"
+        elif task["status"]!="STALE_HOLD":
+            task.pop("running_observed_at",None)
+        task["overdue"]=clock>=task["deadline"] or task["status"]=="STALE_HOLD"
         if task["overdue"]:
             escalations.append({"stage":stage,"owner":task["owner"],"reason":task.get("blocker","Assigned; no accepted completion evidence")})
     plan["escalations"]=escalations
@@ -548,7 +560,7 @@ def tick(table,legacy,now):
         tasks={t["stage"]:t for t in plan["tasks"]}
         if tasks["content"]["status"]=="COMPLETE":rev["state"]="REVIEWING"
         if tasks["quality"]["status"]=="COMPLETE":rev["state"]="REVIEWED"
-        if tasks["content"]["status"] in ("BLOCKED","FAILED","EVIDENCE_REJECTED") or (rev["state"]=="REVIEWING" and tasks["quality"]["status"] in ("BLOCKED","FAILED","EVIDENCE_REJECTED")):rev["state"]="EXHAUSTED"
+        if tasks["content"]["status"] in ("BLOCKED","FAILED","EVIDENCE_REJECTED","STALE_HOLD") or (rev["state"]=="REVIEWING" and tasks["quality"]["status"] in ("BLOCKED","FAILED","EVIDENCE_REJECTED","STALE_HOLD")):rev["state"]="EXHAUSTED"
     try:plan["previous_day_social"]=social_strategy_evidence(table,day)
     except Exception:plan["previous_day_social"]=None
     try:plan["buyer_summary"]=buyer_summary(table,day)

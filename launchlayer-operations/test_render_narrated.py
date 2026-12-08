@@ -20,4 +20,6 @@ class NarrationTests(unittest.TestCase):
             self.assertEqual(result["draft_sha256"],r.digest(D))
             self.assertEqual(result["media_sha256"],r.sha(out/"video.mp4"))
             self.assertEqual(r.probe(out/"video.mp4")["audio"],"aac")
+            self.assertTrue(result["format"]["decode_verified"])
+            self.assertGreaterEqual(result["format"]["mean_audio_db"],-50)
             self.assertEqual(set(p.name for p in out.iterdir()),{"video.mp4","manifest.json"})

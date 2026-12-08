@@ -10,12 +10,21 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 def validate_register(data):
     rows=data["findings"]
-    expected={f"THOR-{n:03d}" for n in range(1,18)}
-    if data.get("schema")!=1 or not re.fullmatch(r"[0-9a-f]{40}",data.get("baseline_release","")) or len(rows)!=17 or {r["id"] for r in rows}!=expected:
+    expected={f"THOR-{n:03d}" for n in range(1,35)}
+    if data.get("schema")!=2 or not all(re.fullmatch(r"[0-9a-f]{40}",data.get(k,"")) for k in ("baseline_release","second_audit_release")) or len(rows)!=34 or {r["id"] for r in rows}!=expected:
         raise ValueError("audit baseline missing or altered")
     for r in rows:
-        if r["severity"]!=("critical" if int(r["id"][-3:])<=5 else "high") or r["state"]!="OPEN" or r["closure_evidence"] is not None:
+        n=int(r["id"][-3:])
+        severity="critical" if n<=5 or 18<=n<=22 else "medium" if n>=31 else "high"
+        if r["severity"]!=severity or r["state"]!="OPEN" or r["closure_evidence"] is not None:
             raise ValueError("unaudited closure or severity alteration")
+    packages=data["packages"]
+    flat=[f for p in packages for f in p["findings"]]
+    if len(packages)!=12 or {p["id"] for p in packages}!={f"FC{n:02d}" for n in range(1,13)} or len(flat)!=34 or set(flat)!=expected:
+        raise ValueError("invalid remediation partition")
+    for p in packages:
+        if not p["acceptance"] or len(set(p["acceptance"]))!=len(p["acceptance"]) or not all(re.fullmatch(r"AT(?:0[1-9]|1[0-8])",x) for x in p["acceptance"]):
+            raise ValueError("invalid acceptance mapping")
     return rows
 
 def evaluate(root,release):

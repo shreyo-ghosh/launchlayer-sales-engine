@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "baseline_release": "261bd76b5ef30565b3dff4c01db10b142190ec0e",
   "findings": [
     {
@@ -137,6 +137,317 @@
       "phase": "T0",
       "state": "OPEN",
       "closure_evidence": null
+    },
+    {
+      "id": "THOR-018",
+      "title": "Horizontal development over end-to-end functionality",
+      "severity": "critical",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-019",
+      "title": "Runtime permission blockers unresolved",
+      "severity": "critical",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-020",
+      "title": "No independent finding closure workflow",
+      "severity": "critical",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-021",
+      "title": "Live CRM synchronization missing",
+      "severity": "critical",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-022",
+      "title": "Cross-runtime suppression not operational",
+      "severity": "critical",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-023",
+      "title": "String-based policy checks",
+      "severity": "high",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-024",
+      "title": "Deployment auditor shares release identity",
+      "severity": "high",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-025",
+      "title": "Live entry points unverified",
+      "severity": "high",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-026",
+      "title": "Whole-campaign revision blocked by channel approval",
+      "severity": "high",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-027",
+      "title": "Historical publication reconciliation missing",
+      "severity": "high",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-028",
+      "title": "Stale execution recovery missing",
+      "severity": "high",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-029",
+      "title": "Final visual and narration quality unverified",
+      "severity": "high",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-030",
+      "title": "Project cost allocation and INR budget unverified",
+      "severity": "high",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-031",
+      "title": "Deployment evidence expires",
+      "severity": "medium",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-032",
+      "title": "Overlapping legacy operational workflows",
+      "severity": "medium",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-033",
+      "title": "Media CI repeated on unrelated changes",
+      "severity": "medium",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-034",
+      "title": "Duplicated fingerprint and evidence contracts",
+      "severity": "medium",
+      "phase": "R3",
+      "state": "OPEN",
+      "closure_evidence": null
+    }
+  ],
+  "second_audit_release": "798dfc3ec4e4bc3905183592d08dab00f2816f42",
+  "packages": [
+    {
+      "id": "FC01",
+      "title": "Live sales and CRM",
+      "priority": "P0",
+      "findings": [
+        "THOR-001",
+        "THOR-021"
+      ],
+      "acceptance": [
+        "AT03",
+        "AT04",
+        "AT06"
+      ]
+    },
+    {
+      "id": "FC02",
+      "title": "Publishing and native distribution",
+      "priority": "P0",
+      "findings": [
+        "THOR-002",
+        "THOR-015",
+        "THOR-027"
+      ],
+      "acceptance": [
+        "AT09",
+        "AT10",
+        "AT11",
+        "AT12",
+        "AT13"
+      ]
+    },
+    {
+      "id": "FC03",
+      "title": "Editorial recovery and isolation",
+      "priority": "P0",
+      "findings": [
+        "THOR-003",
+        "THOR-026",
+        "THOR-028"
+      ],
+      "acceptance": [
+        "AT07",
+        "AT12",
+        "AT13"
+      ]
+    },
+    {
+      "id": "FC04",
+      "title": "Durable suppression and sales records",
+      "priority": "P0",
+      "findings": [
+        "THOR-004",
+        "THOR-013",
+        "THOR-022"
+      ],
+      "acceptance": [
+        "AT05",
+        "AT16"
+      ]
+    },
+    {
+      "id": "FC05",
+      "title": "Production acceptance and vertical delivery",
+      "priority": "P0",
+      "findings": [
+        "THOR-005",
+        "THOR-018",
+        "THOR-025"
+      ],
+      "acceptance": [
+        "AT01",
+        "AT03",
+        "AT06",
+        "AT08",
+        "AT09",
+        "AT13"
+      ]
+    },
+    {
+      "id": "FC06",
+      "title": "Infrastructure permissions",
+      "priority": "P0",
+      "findings": [
+        "THOR-019"
+      ],
+      "acceptance": [
+        "AT01",
+        "AT16"
+      ]
+    },
+    {
+      "id": "FC07",
+      "title": "Buyer discovery and engagement",
+      "priority": "P1",
+      "findings": [
+        "THOR-006",
+        "THOR-007",
+        "THOR-014"
+      ],
+      "acceptance": [
+        "AT02",
+        "AT04",
+        "AT15"
+      ]
+    },
+    {
+      "id": "FC08",
+      "title": "Integrated media quality",
+      "priority": "P0",
+      "findings": [
+        "THOR-008",
+        "THOR-009",
+        "THOR-029"
+      ],
+      "acceptance": [
+        "AT08"
+      ]
+    },
+    {
+      "id": "FC09",
+      "title": "Cost governance",
+      "priority": "P0",
+      "findings": [
+        "THOR-010",
+        "THOR-030",
+        "THOR-033"
+      ],
+      "acceptance": [
+        "AT14"
+      ]
+    },
+    {
+      "id": "FC10",
+      "title": "Legacy consolidation and contracts",
+      "priority": "P1",
+      "findings": [
+        "THOR-011",
+        "THOR-032",
+        "THOR-034"
+      ],
+      "acceptance": [
+        "AT16",
+        "AT18"
+      ]
+    },
+    {
+      "id": "FC11",
+      "title": "Commercial attribution",
+      "priority": "P1",
+      "findings": [
+        "THOR-012",
+        "THOR-016"
+      ],
+      "acceptance": [
+        "AT15"
+      ]
+    },
+    {
+      "id": "FC12",
+      "title": "Audit governance and closure",
+      "priority": "P0",
+      "findings": [
+        "THOR-017",
+        "THOR-020",
+        "THOR-023",
+        "THOR-024",
+        "THOR-031"
+      ],
+      "acceptance": [
+        "AT17"
+      ]
     }
   ]
 }

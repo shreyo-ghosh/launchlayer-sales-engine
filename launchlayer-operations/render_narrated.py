@@ -28,7 +28,12 @@ def probe(path):
     if len(v)!=1 or len(a)!=1 or v[0]["codec_name"]!="h264" or a[0]["codec_name"]!="aac" or (v[0]["width"],v[0]["height"])!=(720,1280) or not 4<=dur<=60:
         raise ValueError("rendered media outside required format")
     if not 4<=float(a[0].get("duration",0))<=60:raise ValueError("missing narration duration")
-    return {"duration_seconds":round(dur,3),"width":720,"height":1280,"video":"h264","audio":"aac"}
+    # Decode all streams to catch corrupt payloads and measure actual audio energy.
+    result=subprocess.run(["ffmpeg","-nostdin","-v","info","-xerror","-i",str(path),"-af","volumedetect","-f","null","-"],capture_output=True,check=True,timeout=90)
+    import re
+    levels=re.findall(rb"mean_volume: (-?\d+(?:\.\d+)?) dB",result.stderr)
+    if not levels or not -50<=float(levels[-1])<=0:raise ValueError("narration silent or invalid")
+    return {"duration_seconds":round(dur,3),"width":720,"height":1280,"video":"h264","audio":"aac","mean_audio_db":float(levels[-1]),"decode_verified":True}
 
 def validate(d):
     if not isinstance(d,dict) or d.get("channel") not in ("Instagram","YouTube"):raise ValueError("vertical channel required")

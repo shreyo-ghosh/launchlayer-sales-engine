@@ -12,7 +12,8 @@ class ThorTests(unittest.TestCase):
         result=auditor.evaluate(self.root,"a"*40)
         self.assertEqual(result["engineering_gate"],"PASS")
         self.assertEqual(result["operational_approval"],"WITHHELD")
-        self.assertEqual(result["critical_open"],5)
+        self.assertEqual(result["critical_open"],10)
+        self.assertEqual(result["findings_open"],34)
     def test_missing_or_closed_finding_rejected(self):
         for edit in ("remove","close","downgrade"):
             d=copy.deepcopy(self.register)
