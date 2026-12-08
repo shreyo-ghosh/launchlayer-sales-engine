@@ -14,3 +14,6 @@ Additive, review-only development on isolated branches. Existing CRM v1 is autho
 - Each sprint must supply unit tests, dependency review, private live evidence and rollback plan. A draft PR is not acceptance. Existing signed independent THOR closure remains required.
 - Offline first: python -m unittest discover -s business -v. No AWS calls, model calls, or sends from these modules.
 - S1: reconcile actual state privately, not blind apply; S3/4: no send activation before effective IAM, eligibility, suppression and owner approval; S6 company page only; S8 independently verify original evidence.
+
+## Iteration 2 private operator boundary
+Run read-only CLI from trusted Mumbai-targeted non-root AWS shell. Each tool requires exact authenticated owner and exclusive private output outside checkout. Never print or commit the private report. Live provider access only by explicit operator invocation. Draft PR tests use synthetic evidence; no CI live AWS/provider calls. No writes, sends, or applies authorized by these tools.
