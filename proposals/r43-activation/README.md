@@ -18,8 +18,15 @@ This isolated Terraform proposal creates one new worker, one role, one log group
    sha256sum "$PRIVATE/r43.tfplan"
    ```
    Review privately: exactly seven creates; no deletes or updates to existing resources, no existing inline policy collision, no send credential access. If actual plan differs, stop. Approve the exact plan separately before any apply; do not use auto-approve. Import or reconcile any existing worker resources instead of blindly creating replacements.
-5. After review-only worker provisioning, configure Nick Fury DAREDEVIL_FUNCTION=launchlayer-daredevil and Vision NATIVE_CRM_MODE=true/NATIVE_CRM_OWNER=<exact private principal> using reviewed configuration changes that preserve all existing environment variables and revision IDs. These changes must be reconciled into the original Terraform state; the isolated module intentionally does not manage existing Lambda configurations. Do not run unrelated Terraform apply. The code-only release gate will not deploy or update the new worker; package and update it separately until a reviewed release mapping is added.
-6. Verify real worker invocation in a current allowed slot, private CRM counts, Gmail metadata reconciliation and native Vision preview. Existing worker send flag stays false. The live test must not send any email. Report observed vs unavailable vs held, never substitute zeros.
+5. After review-only worker provisioning, run the operator-only configuration preview and confirm the exact digest. This preserves existing variables and uses Lambda revision checks. It never activates sending.
+   ```sh
+   python bootstrap/r43_activation.py link-preview --owner "$OWNER"
+   python bootstrap/r43_activation.py link-confirm --owner "$OWNER" --digest REVIEWED_DIGEST
+   ```
+   This sets Nick Fury DAREDEVIL_FUNCTION and Vision NATIVE_CRM_MODE/NATIVE_CRM_OWNER. A partial result must be reconciled before proceeding. These changes must be reconciled into the original Terraform state; the isolated module intentionally does not manage existing Lambda configurations. Do not run unrelated Terraform apply. The code-only release gate will not deploy or update the new worker; package and update it separately until a reviewed release mapping is added.
+6. First invoke the read-only `native_sales_preview` action with today's IST date (private AWS CLI or console), then verify real worker invocation in a current allowed slot, private CRM counts, Gmail metadata reconciliation and native Vision preview. Existing worker send flag stays false. The live test must not send any email. Report observed vs unavailable vs held, never substitute zeros.
 7. Only after review-only acceptance, propose separate functional send activation (explicit owner approval, exact Gmail send credential and narrowly bounded legacy execution ledger access). Existing review-only approvals are not sufficient. Threaded follow-up submission is still not implemented. No automatic sending from this proposal.
 
 The preflight cannot certify effective IAM permissions, mailbox deliverability, or actual expenditure. A public GitHub Actions log is not a suitable destination for private state, provider metadata or customer details.
+
+The bounded mailbox request wrapper stops new metadata requests after 180 seconds. A partial mailbox window holds further mail preparation/execution. A Lambda hard timeout may still leave a slot RUNNING; never reset it without reconciliation. Review-only mode is the only supported deployment plan here.

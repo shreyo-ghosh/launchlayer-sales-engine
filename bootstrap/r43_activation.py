@@ -73,9 +73,50 @@ def preflight(session,owner,*,probe=False):
         except Exception as exc:result["mailbox_probe"]="HELD_"+type(exc).__name__
     result["send_authorized_by_preflight"]=False
     return result
+def link_plan(session,owner):
+    """Preview exact additive environment changes; do not print existing values."""
+    if not re.fullmatch(r"user#[A-Za-z0-9_-]{1,128}",owner):raise ValueError("exact private owner required")
+    who=session.client("sts").get_caller_identity()
+    if who["Account"]!=ACCOUNT or who["Arn"].endswith(":root"):raise PermissionError("authorized non-root operator required")
+    crm=session.resource("dynamodb").Table(WORKFLOW).get_item(Key={"pk":owner+"#crm-v1"},ConsistentRead=True).get("Item")
+    if not crm or json.loads(crm["data"]).get("schema")!=1:raise ValueError("verify native CRM first")
+    lc=session.client("lambda")
+    worker=lc.get_function_configuration(FunctionName="launchlayer-daredevil")
+    env=worker.get("Environment",{}).get("Variables",{})
+    if (worker.get("State")!="Active" or worker.get("LastUpdateStatus")!="Successful" or worker.get("Handler")!="native_sales_tick.handler" or worker.get("Role")!=f"arn:aws:iam::{ACCOUNT}:role/launchlayer-daredevil" or env.get("NATIVE_CRM_OWNER")!=owner or env.get("NATIVE_SEND_ENABLED")!="false"):raise ValueError("review-only worker not ready")
+    patches={"launchlayer-nick-fury":{"DAREDEVIL_FUNCTION":"launchlayer-daredevil"},"launchlayer-vision":{"NATIVE_CRM_MODE":"true","NATIVE_CRM_OWNER":owner}}
+    plan=[]
+    for name,patch in patches.items():
+        c=lc.get_function_configuration(FunctionName=name)
+        if c.get("State")!="Active" or c.get("LastUpdateStatus")!="Successful" or c.get("Role")!=f"arn:aws:iam::{ACCOUNT}:role/{name}" or not c.get("RevisionId") or c.get("Environment",{}).get("Error"):raise ValueError("existing function unavailable")
+        prior=c.get("Environment",{}).get("Variables",{})
+        if prior.get("WORKFLOW_TABLE")!=WORKFLOW:raise ValueError("unexpected workflow table")
+        after={**prior,**patch}
+        plan.append({"name":name,"revision":c["RevisionId"],"before":prior,"after":after,"changed_keys":sorted(k for k in patch if prior.get(k)!=patch[k])})
+    digest=hashlib.sha256(json.dumps(plan,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    return lc,plan,digest
+def link_runtime(session,owner,digest=None):
+    lc,plan,expected=link_plan(session,owner)
+    summary={"state":"PREVIEW","digest":expected,"changes":[{"function":x["name"],"keys":x["changed_keys"]} for x in plan],"send_enabled":False,"terraform_reconciliation_required":True}
+    if digest is None:return summary
+    if digest!=expected:raise ValueError("exact fresh plan digest required")
+    # No automatic rollback: a partial result is explicit and must be reconciled.
+    done=[]
+    for x in plan:
+        if not x["changed_keys"]:continue
+        try:
+            lc.update_function_configuration(FunctionName=x["name"],RevisionId=x["revision"],Environment={"Variables":x["after"]})
+            lc.get_waiter("function_updated_v2").wait(FunctionName=x["name"],WaiterConfig={"Delay":3,"MaxAttempts":40})
+            actual=lc.get_function_configuration(FunctionName=x["name"])
+            if actual.get("Environment",{}).get("Variables")!=x["after"] or actual.get("LastUpdateStatus")!="Successful":raise ValueError("configuration not verified")
+            done.append(x["name"])
+        except Exception:
+            return {"state":"PARTIAL_OR_HELD","verified_updates":done,"held_function":x["name"],"send_enabled":False,"reconciliation_required":True}
+    return {**summary,"state":"LINKED_REVIEW_ONLY","verified_updates":done}
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("operation",choices=("package","preflight"));p.add_argument("--out",type=Path);p.add_argument("--owner");p.add_argument("--probe-mailbox",action="store_true")
+    p.add_argument("operation",choices=("package","preflight","link-preview","link-confirm"));p.add_argument("--out",type=Path);p.add_argument("--owner");p.add_argument("--probe-mailbox",action="store_true");p.add_argument("--digest")
     a=p.parse_args()
     try:
         if a.operation=="package":
@@ -83,7 +124,12 @@ def main():
             result=package(a.out)
         else:
             import boto3
-            result=preflight(boto3.Session(region_name=REGION),a.owner or "",probe=a.probe_mailbox)
+            session=boto3.Session(region_name=REGION)
+            if a.operation=="preflight":result=preflight(session,a.owner or "",probe=a.probe_mailbox)
+            elif a.operation=="link-preview":result=link_runtime(session,a.owner or "")
+            else:
+                if not a.digest:raise ValueError("reviewed digest required")
+                result=link_runtime(session,a.owner or "",a.digest)
         print(json.dumps(result,indent=2))
     except Exception as exc:
         print(json.dumps({"state":"HELD","reason":type(exc).__name__}))

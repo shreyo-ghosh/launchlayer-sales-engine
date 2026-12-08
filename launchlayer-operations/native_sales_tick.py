@@ -4,6 +4,7 @@ Use the existing operator account; no schedule is installed by this module.
 """
 import argparse
 import json
+import time
 from datetime import datetime,timedelta
 from pathlib import Path
 import daredevil as d
@@ -100,7 +101,14 @@ def followups(crm,mailbox,now):
         except Exception:held+=1
     return {"state":"REVIEW_ONLY","drafts":drafts,"held":held}
 
-def tick(table,ledger,ssm,owner,*,confirm_sync=False,execute_approved=False,clock=e.now):
+def bounded_request(seconds=180,clock=time.monotonic,request=o.request_json):
+    deadline=clock()+seconds
+    def call(url,headers=None,data=None):
+        if clock()>=deadline:raise TimeoutError("mail review time budget exhausted")
+        return request(url,headers,data)
+    return call
+
+def tick(table,ledger,ssm,owner,*,confirm_sync=False,execute_approved=False,clock=e.now,request=None):
     d.validate_owner(owner);now=clock();day=now.astimezone(o.IST).date().isoformat()
     crm=n.CRM(table,owner,clock)
     if crm.summary()["state"]!="OBSERVED":return {"state":"NOT_MIGRATED","sent":0}
@@ -110,7 +118,7 @@ def tick(table,ledger,ssm,owner,*,confirm_sync=False,execute_approved=False,cloc
     except Exception:review={"state":"HELD_DISCOVERY","staged":0}
     # Provider failure holds mail actions, not the independent discovery intake.
     try:
-        mailbox=e.ReadMailbox(e.secure_json(ssm,e.READ_PARAMETER))
+        mailbox=e.ReadMailbox(e.secure_json(ssm,e.READ_PARAMETER),request=request or bounded_request())
         sync=crm.sync_mail(mailbox,confirm=confirm_sync)
         follow=followups(crm,mailbox,now) if confirm_sync and not sync["held"] else {"state":"HOLD_INCOMPLETE_SYNC","drafts":[]}
     except Exception:sync={"state":"UNAVAILABLE"};follow={"state":"HOLD_INCOMPLETE_SYNC","drafts":[]}
@@ -138,6 +146,22 @@ def handler(event,context):
     import boto3
     from botocore.exceptions import ClientError
     now=e.now();day=now.astimezone(o.IST).date().isoformat()
+    if event=={"action":"native_sales_preview","day":day}:
+        try:
+            owner=os.environ.get("NATIVE_CRM_OWNER");d.validate_owner(owner)
+            table=boto3.resource("dynamodb").Table("launchlayer-friday-next")
+            crm=n.CRM(table,owner)
+            summary=crm.summary()
+            try:
+                report=discovery(table,day,now)
+                buyers={"state":"OBSERVED","public_requests":len(report.get("candidates",[])),"public_tenders":len(report.get("procurement_candidates",[]))} if report is not None else {"state":"NOT_OBSERVED"}
+            except Exception:buyers={"state":"HELD"}
+            try:
+                mb=e.ReadMailbox(e.secure_json(boto3.client("ssm"),e.READ_PARAMETER),request=bounded_request(30))
+                mb.identity();mail="VERIFIED_READONLY"
+            except Exception:mail="UNAVAILABLE"
+            return {"state":"PREVIEW","crm":summary,"buyers":buyers,"gmail_read":mail,"send_enabled":os.environ.get("NATIVE_SEND_ENABLED")=="true","sent":0,"writes":0}
+        except Exception as exc:return {"state":"HELD","reason":type(exc).__name__,"sent":0,"writes":0}
     if not isinstance(event,dict) or set(event)!={"action","day","slot"} or event["action"]!="native_sales_tick" or event["day"]!=day or event["slot"] not in ("08:00","12:00","16:00","19:00"):return {"state":"REJECTED"}
     # Only accept the current slot within a small delivery tolerance.
     slot=datetime.fromisoformat(day+"T"+event["slot"]+":00").replace(tzinfo=o.IST)
