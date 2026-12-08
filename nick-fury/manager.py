@@ -343,8 +343,16 @@ def social_strategy_evidence(table,day):
         latest=available[-1];source=latest["channels"][ch]
         comparable=[c for c in available if c["channels"][ch].get("comparison")]
         comparison=comparable[-1]["channels"][ch]["comparison"] if comparable else None
-        # One compact per-platform evidence record, no raw captions in model data.
-        summary["channels"][ch]={"state":source["state"],"observed_checkpoints":len(available),
+        # Preserve all observed checkpoints for the same fixed set of recent
+        # post IDs; do not sum changing membership or invent missing values.
+        tracked={p["id"] for p in source["posts"][:5]}
+        trajectory=[]
+        for check in available:
+            measured=check["channels"][ch]
+            trajectory.append({"slot":check["slot"],"observed_at":check["observed_at"],
+                "account":measured["account"],"posts":[{"id":p["id"],"metrics":p["metrics"]} for p in measured["posts"] if p["id"] in tracked]})
+        # No raw captions in model data.
+        summary["channels"][ch]={"state":source["state"],"observed_checkpoints":len(available),"trajectory":trajectory,
             "latest_slot":latest["slot"],"observed_at":latest["observed_at"],"account":source["account"],
             "posts":[{k:p[k] for k in ("id","format","published","metrics")} for p in source["posts"][:5]],
             "comparison_slot":comparable[-1]["slot"] if comparable else None,"comparison":comparison}
