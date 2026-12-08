@@ -689,6 +689,89 @@ def native_crm_status(table,key):
             "inbound":sum(x.get("direction")=="INBOUND" for x in data["activities"].values()),"cash_received":None,
             "scope":"Native CRM records; imported records are not evidence of actual cash received."}
 
+# R5: additive owner-scoped commercial registry. Separate from CRM v1 and consent.
+R5_ACTIONS=("r5_business_view","r5_leads_preview","r5_leads_commit","r5_proposal_preview")
+R5_LEAD_LIMIT=200
+def r5_lead_load(table,key):
+    row=table.get_item(Key={"pk":key+"#business-leads-v1"},ConsistentRead=True).get("Item")
+    if not row:return {},0
+    data=json.loads(row["data"])
+    if not isinstance(data,dict) or len(data)>R5_LEAD_LIMIT:raise ValueError("lead registry")
+    return data,int(row["rev"])
+
+def r5_lead_candidate(raw,now):
+    from urllib.parse import urlsplit
+    fields={"domain","source_url","observed_at","intent_kind","score","next_action"}
+    if not isinstance(raw,dict) or set(raw)!=fields:raise ValueError("lead fields")
+    domain=crm_domain(raw["domain"])
+    if ".." in domain:raise ValueError("domain")
+    url=crm_bounded(raw["source_url"],500);p=urlsplit(url)
+    if p.scheme!="https" or not p.hostname or p.username or p.password or p.fragment or any(c.isspace() for c in url):raise ValueError("source URL")
+    at=datetime.fromisoformat(raw["observed_at"])
+    if at.utcoffset() is None or not timedelta(0)<=now-at<=timedelta(days=45):raise ValueError("stale evidence")
+    if raw["intent_kind"] not in ("EXPLICIT_REQUEST","FIT_HYPOTHESIS"):raise ValueError("intent")
+    score=raw["score"]
+    if type(score) is not int or not 0<=score<=100 or (raw["intent_kind"]=="FIT_HYPOTHESIS" and score>80):raise ValueError("score")
+    if raw["next_action"] not in ("REVIEW_EVIDENCE","RESEARCH_ACCOUNT_FIT","VERIFY_PUBLIC_REQUEST","VERIFY_TENDER_ELIGIBILITY"):raise ValueError("next action")
+    return {"domain":domain,"source_url":url,"observed_at":at.astimezone(IST).isoformat(),"intent_kind":raw["intent_kind"],"score":score,"next_action":raw["next_action"],"state":"REVIEW_REQUIRED","permission":"UNKNOWN"}
+
+def r5_lead_merge(existing,rows,now):
+    if not isinstance(rows,list) or not 1<=len(rows)<=50:raise ValueError("bounded batch")
+    result=dict(existing)
+    for raw in rows:
+        item=r5_lead_candidate(raw,now)
+        ident=crm_ident("r5-lead",item["domain"]+":"+item["source_url"])
+        if ident in result:
+            if result[ident]!=item:raise ValueError("lead conflict; reconcile separately")
+        else:result[ident]=item
+    if len(result)>R5_LEAD_LIMIT or len(json.dumps(result,ensure_ascii=False).encode())>160000:raise ValueError("registry capacity")
+    return result
+
+def r5_money(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?",value):raise ValueError("decimal required")
+    return Decimal(value)
+
+def r5_business_operation(table,key,body,now):
+    action=body["action"]
+    if action in ("r5_leads_preview","r5_leads_commit"):
+        fields={"action","leads"} if action.endswith("preview") else {"action","leads","revision","digest","confirm"}
+        if set(body)!=fields:raise ValueError("exact lead request")
+        data,rev=r5_lead_load(table,key)
+        result=r5_lead_merge(data,body["leads"],now)
+        digest=fingerprint({"leads":body["leads"],"revision":rev})
+        if action.endswith("preview"):
+            return reply(200,{"state":"PREVIEW","revision":rev,"digest":digest,"added":len(result)-len(data),"total":len(result),"permission_inferred":False})
+        if body["confirm"] is not True or type(body["revision"]) is not int or body["revision"]!=rev or body["digest"]!=digest:return reply(409,{"error":"Exact current preview required"})
+        if result!=data:
+            args={"Item":{"pk":key+"#business-leads-v1","rev":rev+1,"data":json.dumps(result,ensure_ascii=False),"updated_at":now.isoformat()},"ConditionExpression":"attribute_not_exists(pk)" if rev==0 else "rev=:rev"}
+            if rev:args["ExpressionAttributeValues"]={":rev":rev}
+            table.put_item(**args)
+        return reply(200,{"state":"RECORDED","total":len(result),"permission_inferred":False,"sent":0})
+    data,rev=crm_load(table,key)
+    if action=="r5_proposal_preview":
+        if set(body)!={"action","deal_id","scope","deliverables","price","delivery_cost","min_margin_pct","currency"}:raise ValueError("proposal fields")
+        deal=data["deals"].get(body["deal_id"])
+        if not deal or deal["stage"] not in ("QUALIFIED","DISCOVERY","PROPOSAL") or body["currency"] not in ("INR","USD","GBP","EUR") or deal.get("currency")!=body["currency"]:raise ValueError("deal/currency")
+        scope=crm_bounded(body["scope"],1000);deliverables=crm_bounded(body["deliverables"],1500)
+        if len(scope)<12 or len(deliverables)<12:raise ValueError("scope and deliverables required")
+        p,c,m=(r5_money(body[x]) for x in ("price","delivery_cost","min_margin_pct"))
+        if p<=0 or m>100:raise ValueError("quote amount")
+        margin=(p-c)*100/p
+        return reply(200,{"state":"PROPOSAL_PREVIEW","deal":deal["name"],"scope":scope,"deliverables":deliverables,"currency":body["currency"],"price":str(p),"delivery_cost":str(c),"margin_pct":str(margin.quantize(Decimal("0.01"))),"margin_met":margin>=m,"send_authorized":False,"owner_approval_required":True})
+    if body!={"action":"r5_business_view"}:raise ValueError("exact view request")
+    leads,lead_rev=r5_lead_load(table,key)
+    stages={s:{"count":0,"known_value":{},"missing_value":0} for s in ("QUALIFIED","DISCOVERY","PROPOSAL","WON","LOST")}
+    actions=[]
+    for ident,deal in data["deals"].items():
+        row=stages[deal["stage"]];row["count"]+=1
+        try:
+            amt=r5_money(deal["amount"]);cur=deal["currency"]
+            if not re.fullmatch(r"[A-Z]{3}",cur):raise ValueError("currency")
+            row["known_value"][cur]=str(Decimal(row["known_value"].get(cur,"0"))+amt)
+        except (ValueError,TypeError,KeyError):row["missing_value"]+=1
+        if deal["stage"] in ("QUALIFIED","DISCOVERY","PROPOSAL"):actions.append({"id":ident,"name":deal["name"],"stage":deal["stage"],"currency":deal["currency"]})
+    return reply(200,{"state":"OBSERVED" if rev else "NOT_MIGRATED","lead_state":"OBSERVED" if lead_rev else "NOT_OBSERVED","leads":[{"id":k,**v} for k,v in sorted(leads.items(),key=lambda item:(-item[1]["score"],item[0]))],"deal_actions":actions,"stages":stages if rev else None,"cash_received":None,"project_cost_inr":None,"budget_target_inr":300,"send_authorized":False})
+
 def handler(event, context):
     import boto3
     # IAM-only smoke preview: no HTTP entry point can use this action.
@@ -704,13 +787,20 @@ def handler(event, context):
     try:
         body = json.loads(event.get("body") or "{}")
         action = body.get("action")
-        if action not in ("history","ask","clear","status","spiderman_status","executive_status","native_crm_status") and action not in SALES_ACTIONS and action not in CRM_ACTIONS:
+        if action not in ("history","ask","clear","status","spiderman_status","executive_status","native_crm_status") and action not in SALES_ACTIONS and action not in CRM_ACTIONS and action not in R5_ACTIONS:
             return reply(400,{"error":"Unknown action"})
         table = boto3.resource("dynamodb").Table(os.environ["CHAT_TABLE"])
         if action in SALES_ACTIONS:
             if event.get("requestContext",{}).get("http",{}).get("method")!="POST":
                 return reply(405,{"error":"Method not allowed"})
             return sales_action(table,key,body,datetime.now(IST))
+        if action in R5_ACTIONS:
+            if event.get("requestContext",{}).get("http",{}).get("method")!="POST":return reply(405,{"error":"Method not allowed"})
+            try:return r5_business_operation(table,key,body,datetime.now(IST))
+            except (ValueError,TypeError,KeyError):return reply(400,{"error":"Invalid commercial request"})
+            except ClientError as exc:
+                if exc.response["Error"]["Code"]=="ConditionalCheckFailedException":return reply(409,{"error":"Lead registry changed; preview again"})
+                raise
         if action in CRM_ACTIONS:
             if event.get("requestContext",{}).get("http",{}).get("method")!="POST":return reply(405,{"error":"Method not allowed"})
             try:return crm_operation(table,key,body,datetime.now(IST))
