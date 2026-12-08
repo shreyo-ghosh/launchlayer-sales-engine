@@ -104,8 +104,10 @@ def tick(table,ledger,ssm,owner,*,confirm_sync=False,execute_approved=False,cloc
     d.validate_owner(owner);now=clock();day=now.astimezone(o.IST).date().isoformat()
     crm=n.CRM(table,owner,clock)
     if crm.summary()["state"]!="OBSERVED":return {"state":"NOT_MIGRATED","sent":0}
-    report=discovery(table,day,now)
-    review=intake(table,owner,report,now)
+    try:
+        report=discovery(table,day,now)
+        review=intake(table,owner,report,now)
+    except Exception:review={"state":"HELD_DISCOVERY","staged":0}
     # Provider failure holds mail actions, not the independent discovery intake.
     try:
         mailbox=e.ReadMailbox(e.secure_json(ssm,e.READ_PARAMETER))
@@ -156,7 +158,9 @@ def handler(event,context):
                        ConditionExpression="#s=:running",ExpressionAttributeNames={"#s":"state"},ExpressionAttributeValues={":running":"RUNNING"})
         return {"state":result["state"],"sent":result.get("sent",0),"uncertain":result.get("uncertain",0)}
     except Exception:
-        # Never reset a claim; owner can reconcile manually.
+        # Preserve a terminal hold, never reset a claimed slot.
+        try:table.put_item(Item={"pk":key,"state":"HELD_RECONCILIATION_REQUIRED","expires":int(now.timestamp())+45*86400},ConditionExpression="#s=:running",ExpressionAttributeNames={"#s":"state"},ExpressionAttributeValues={":running":"RUNNING"})
+        except Exception:pass
         return {"state":"HELD_RECONCILIATION_REQUIRED"}
 
 def main():

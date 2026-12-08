@@ -55,8 +55,10 @@ def approved_review(table,owner,ident,clock=e.now):
     if (p["channel"]!="EMAIL_DRAFT" or item.get("status")!="APPROVED_PENDING_ELIGIBILITY"
         or item.get("stop") or item.get("decided_by")!=o.MAILBOX
         or not e.fresh(item.get("decided_at"),e.MAX_APPROVAL_AGE,clock)
+        or item.get("send_authorized_by")!=o.MAILBOX or item.get("send_authorized_hash")!=ident
+        or not e.fresh(item.get("send_authorized_at"),e.MAX_APPROVAL_AGE,clock)
         or friday.fingerprint(p)!=ident or friday.sales_suppressed(table,owner,p)):
-        raise PermissionError("fresh exact owner approval required")
+        raise PermissionError("fresh exact review and separate send authorization required")
     sig.render(p["body"])
     return row,item,p
 
@@ -100,7 +102,7 @@ def execute(ledger,table,ssm,owner,ident,*,enabled=False,request=o.request_json)
     if row["status"]!="APPROVED":
         return {"status":"ALREADY_RECORDED","execution_state":row["status"]}
     result=e.execute_approved(ledger,ssm,row["pk"],row["fingerprint"],enabled=True,
-                              request=request,friday_table=table,owner_key=owner,crm=crm)
+                              request=request,friday_table=table,owner_key=owner,crm=crm,review_guard=lambda:approved_review(table,owner,ident)[0])
     if result.get("status")=="SENT":
         try:
             saved=e.ApprovalStore(ledger).get(row["pk"]);p=saved["payload"]

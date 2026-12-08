@@ -192,9 +192,10 @@ class ApprovalStore:
     No TTL on the lock; an uncertain or successful send cannot be silently retried.
     The future owner workflow must handle deletion/retention separately.
     """
-    def __init__(self,table,clock=now,*,friday_table=None,owner_key=None):
+    def __init__(self,table,clock=now,*,friday_table=None,owner_key=None,review_guard=None):
         self.table,self.clock=table,clock
         self.friday_table,self.owner_key=friday_table,owner_key
+        self.review_guard=review_guard
         self.client=table.meta.client
         # The resource client serializes native values automatically.
     def get(self,key):
@@ -212,7 +213,9 @@ class ApprovalStore:
             email=address(row["payload"]["recipient"])
             claim=uuid.uuid4().hex
             p=row["payload"]
+            review=self.review_guard() if self.review_guard is not None else None
             self.client.transact_write_items(TransactItems=[
+                *([{"ConditionCheck":{"TableName":self.friday_table.name,"Key":{"pk":review["pk"]},"ConditionExpression":"rev=:r AND #d=:d","ExpressionAttributeNames":{"#d":"data"},"ExpressionAttributeValues":{":r":review["rev"],":d":review["data"]}}}] if review is not None else []),
                 {"Put":{"TableName":self.table.name,"Item":{"pk":RECIPIENT+hash_text(email),"approval_key":key,"claim_id":claim,"reserved_at":self.clock().isoformat()},"ConditionExpression":"attribute_not_exists(pk)"}},
                 {"Update":{"TableName":self.table.name,"Key":{"pk":key},
                   "UpdateExpression":"SET #s=:sending, claim_id=:claim, reserved_at=:at",
@@ -241,19 +244,25 @@ class ApprovalStore:
         self.table.update_item(Key={"pk":key},UpdateExpression=expr,ConditionExpression="#s=:sending AND claim_id=:claim",ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues=vals)
         return self.get(key)
 
-def execute_approved(table,ssm,key,reviewed_hash,*,enabled=False,request=outbound.request_json,friday_table=None,owner_key=None,crm=None):
+def execute_approved(table,ssm,key,reviewed_hash,*,enabled=False,request=outbound.request_json,friday_table=None,owner_key=None,crm=None,review_guard=None):
     # Deliberately no operational caller yet. No tokens fetched if disabled.
     if enabled is not True:
         raise PermissionError("runtime outbound disabled")
     if friday_table is None or friday_table.name!="launchlayer-friday-next" or not isinstance(owner_key,str) or not re.fullmatch(r"user#[A-Za-z0-9_-]{1,128}",owner_key):
         raise PermissionError("trusted cross-runtime suppression store and principal required")
-    store=ApprovalStore(table,friday_table=friday_table,owner_key=owner_key)
+    store=ApprovalStore(table,friday_table=friday_table,owner_key=owner_key,review_guard=review_guard)
     row=store.get(key)
     if row["status"]!="APPROVED" or not hmac.compare_digest(row["fingerprint"],reviewed_hash):
         raise PermissionError("exact approval required")
     mailbox=ReadMailbox(secure_json(ssm,READ_PARAMETER),request=request)
     if crm is None:crm=CRMReader(secure_json(ssm,CRM_PARAMETER),request=request)
-    gate=Eligibility(table,mailbox,crm,friday_table=friday_table,owner_key=owner_key)
+    eligibility=Eligibility(table,mailbox,crm,friday_table=friday_table,owner_key=owner_key)
+    def gate(candidate):
+        try:
+            if candidate["payload"].get("friday_review") and review_guard is None:return False
+            if review_guard is not None:review_guard()
+            return eligibility(candidate)
+        except Exception:return False
     if gate(row) is not True:
         raise PermissionError("eligibility not established")
     transport=outbound.load_transport(ssm,request=request)
