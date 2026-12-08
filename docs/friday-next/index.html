@@ -61,6 +61,7 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <section id="executivePanel"><div class="bar"><h2>FRIDAY · Executive overview</h2><button type="button" id="executiveRefresh">Refresh briefing</button></div>
 <p id="executiveState" role="status" class="muted">Awaiting authenticated executive report.</p><div id="executiveSummary"></div><div class="row"><button type="button" id="briefingPrompt">Ask for daily briefing</button><button type="button" id="salesPrompt">Ask for sales figures</button></div><p class="muted">Accepted ledger evidence, not live provider or Lambda health. Missing metrics are unknown. No approval or publication from chat.</p></section>
 <section id="providerCheckPanel"><h2>FRIDAY · AWS connection checks</h2><p class="muted">Owner-triggered, read-only. Verify the deployed credentials for Vision and Spider-Man. This does not generate content, verify email consent or send anything.</p><div class="row"><button type="button" id="commercialProbe">Check HubSpot & Calendly</button><button type="button" id="contentProbe">Check Gemini metadata</button></div><p id="providerCheckState" role="status" class="muted">Not checked in this session.</p><div id="providerCheckResults"></div></section><section id="contentRecoveryPanel"><h2>FRIDAY · Spider-Man recovery</h2><p class="muted">One credential retry, followed only if validation fails by one explicitly approved draft repair. Confirm free generation quota before each attempt. Private drafts only; technical review and publication approval remain required.</p><p id="contentRecoveryState" role="status">Load today’s assignments to check recovery availability.</p><button id="contentRecoveryRetry" type="button" disabled>Retry Spider-Man once</button><button id="contentRecoveryRefresh" type="button">Refresh assignment status</button></section>
+<section id="nativeCRMPanel"><div class="bar"><h2>LaunchLayer · Native CRM</h2><button type="button" id="nativeCRMRefresh">Refresh CRM</button></div><p id="nativeCRMState" role="status" class="muted">Awaiting private CRM data.</p><div id="nativeCRMReport"></div><p class="muted">Source: private native DynamoDB records. Imported contacts are not permission to send; recorded deals are not cash receipts.</p></section>
 <section id="salesReviewPanel"><div class="bar"><h2>FRIDAY · Sales review centre</h2><button type="button" id="salesReviewRefresh">Refresh reviews</button></div>
 <p class="muted">Private owner-reviewed drafts. Email approval is pending independent eligibility verification; no sending or submission from this screen. Verify the original request before approving. LinkedIn public posts may be queued for manual engagement; no automatic comments. Record qualification and follow-ups after approval.</p><p id="salesReviewState" role="status" class="muted">Awaiting sign-in.</p>
 <div class="row"><label for="salesSource">Public request URL</label><input id="salesSource" type="url" maxlength="200" placeholder="https://news.ycombinator.com/item?id=..."></div>
@@ -185,6 +186,7 @@ function saved(){
  try{return JSON.parse(localStorage.getItem(storageKey))}catch{return null}
 }
 function lock(message){
+ el('nativeCRMReport').replaceChildren();el('nativeCRMState').textContent='Awaiting private CRM data.';
  r56Reset();renderContentRecovery(null);el('providerCheckResults').replaceChildren();el('providerCheckState').textContent='Not checked in this session.';salesReviewReset();el('executiveSummary').replaceChildren();el('executiveState').textContent='Awaiting authenticated executive report.';el('nickFuryTasks').replaceChildren();el('nickFuryEscalations').replaceChildren();el('nickFuryState').textContent='Awaiting authenticated manager report.';el('spidermanDrafts').replaceChildren();el('spidermanState').textContent='Awaiting authenticated editorial status.';
  stopAudio();previous='';proposal=null;el('dialogue').textContent='';el('proposal').hidden=true;el('message').value='';
  access='';state=null;operationsAvailable=false;
@@ -215,7 +217,7 @@ el('forget').onclick=async ()=>{
 };
 let ssoConfig, ssoExpiry=0, chatRevision=0, operationsAvailable=false;const ssoKey='friday.next.pkce';
 async function request(action,data={},token=access){
- if(!['status','history','ask','spiderman_status','executive_status','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive'].includes(action))throw Error('This action requires the existing operational dashboard.');
+ if(!['status','history','ask','spiderman_status','executive_status','native_crm_status','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive'].includes(action))throw Error('This action requires the existing operational dashboard.');
  if(!token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session expired'),{status:401});
  const body=action==='ask'?{action,message:data.message,revision:chatRevision}:action.startsWith('sales_')?{...data,action}:{action};
  const response=await fetch(ssoConfig.endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store'});
@@ -304,6 +306,21 @@ async function salesCall(action,data={}){
  catch(e){if(access===token)el('salesReviewState').textContent='Review unavailable or changed. Refresh; no outbound action performed.'}
  finally{salesBusy=false;el('salesSave').disabled=false;el('salesReviewRefresh').disabled=false}
 }
+async function refreshNativeCRM(){
+ const token=access,button=el('nativeCRMRefresh');if(!token||button.disabled)return;
+ button.disabled=true;
+ try{
+  const r=await request('native_crm_status',{},token);if(access!==token)return;
+  const target=el('nativeCRMReport');target.replaceChildren();
+  el('nativeCRMState').textContent=r.state==='NOT_MIGRATED'?'Migration not completed; counts unknown.':r.state==='OBSERVED'?'Native CRM ledger observed':'Native CRM unavailable';
+  if(r.state!=='OBSERVED')return;
+  for(const [key,value] of Object.entries(r.counts||{}))target.append(node('p',key+': '+value));
+  for(const [key,value] of Object.entries(r.stages||{}))target.append(node('p',key+': '+value));
+  target.append(node('p','Outbound: '+r.outbound+' · Inbound: '+r.inbound+' · Cash received: unknown'));
+ }catch{if(access===token){el('nativeCRMReport').replaceChildren();el('nativeCRMState').textContent='Native CRM unavailable.'}}
+ finally{button.disabled=false}
+}
+el('nativeCRMRefresh').onclick=refreshNativeCRM;
 el('salesReviewRefresh').onclick=()=>salesCall('sales_read');
 el('salesSave').onclick=()=>salesCall('sales_create',{revision:salesRevision,payload:{source:el('salesSource').value.trim(),channel:el('salesChannel').value,recipient:el('salesRecipient').value.trim().toLowerCase(),subject:el('salesSubject').value,body:el('salesBody').value}});
 function prepareReview(candidate,tender=false){

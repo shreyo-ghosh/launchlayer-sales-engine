@@ -241,7 +241,7 @@ class ApprovalStore:
         self.table.update_item(Key={"pk":key},UpdateExpression=expr,ConditionExpression="#s=:sending AND claim_id=:claim",ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues=vals)
         return self.get(key)
 
-def execute_approved(table,ssm,key,reviewed_hash,*,enabled=False,request=outbound.request_json,friday_table=None,owner_key=None):
+def execute_approved(table,ssm,key,reviewed_hash,*,enabled=False,request=outbound.request_json,friday_table=None,owner_key=None,crm=None):
     # Deliberately no operational caller yet. No tokens fetched if disabled.
     if enabled is not True:
         raise PermissionError("runtime outbound disabled")
@@ -252,7 +252,7 @@ def execute_approved(table,ssm,key,reviewed_hash,*,enabled=False,request=outboun
     if row["status"]!="APPROVED" or not hmac.compare_digest(row["fingerprint"],reviewed_hash):
         raise PermissionError("exact approval required")
     mailbox=ReadMailbox(secure_json(ssm,READ_PARAMETER),request=request)
-    crm=CRMReader(secure_json(ssm,CRM_PARAMETER),request=request)
+    if crm is None:crm=CRMReader(secure_json(ssm,CRM_PARAMETER),request=request)
     gate=Eligibility(table,mailbox,crm,friday_table=friday_table,owner_key=owner_key)
     if gate(row) is not True:
         raise PermissionError("eligibility not established")

@@ -508,6 +508,18 @@ def sales_action(table,key,body,now):
         raise
     return reply(200,{"items":items,"revision":rev+1,"summary":sales_summary(items,now),"sending_enabled":False})
 
+def native_crm_status(table,key):
+    row=table.get_item(Key={"pk":key+"#crm-v1"},ConsistentRead=True).get("Item")
+    if not row:return {"state":"NOT_MIGRATED"}
+    data=json.loads(row["data"])
+    kinds=("companies","contacts","deals","activities")
+    if data.get("schema")!=1 or any(not isinstance(data.get(k),dict) for k in kinds):raise ValueError("invalid CRM")
+    return {"state":"OBSERVED","counts":{k:len(data[k]) for k in kinds},
+            "stages":{s:sum(x.get("stage")==s for x in data["deals"].values()) for s in ("QUALIFIED","DISCOVERY","PROPOSAL","WON","LOST")},
+            "outbound":sum(x.get("direction")=="OUTBOUND" for x in data["activities"].values()),
+            "inbound":sum(x.get("direction")=="INBOUND" for x in data["activities"].values()),"cash_received":None,
+            "scope":"Native CRM records; imported records are not evidence of actual cash received."}
+
 def handler(event, context):
     import boto3
     # IAM-only smoke preview: no HTTP entry point can use this action.
@@ -523,13 +535,16 @@ def handler(event, context):
     try:
         body = json.loads(event.get("body") or "{}")
         action = body.get("action")
-        if action not in ("history","ask","clear","status","spiderman_status","executive_status") and action not in SALES_ACTIONS:
+        if action not in ("history","ask","clear","status","spiderman_status","executive_status","native_crm_status") and action not in SALES_ACTIONS:
             return reply(400,{"error":"Unknown action"})
         table = boto3.resource("dynamodb").Table(os.environ["CHAT_TABLE"])
         if action in SALES_ACTIONS:
             if event.get("requestContext",{}).get("http",{}).get("method")!="POST":
                 return reply(405,{"error":"Method not allowed"})
             return sales_action(table,key,body,datetime.now(IST))
+        if action == "native_crm_status":
+            if body!={"action":"native_crm_status"}:return reply(400,{"error":"Unexpected fields"})
+            return reply(200,native_crm_status(table,key))
         if action == "executive_status":
             return reply(200,executive_snapshot(table,datetime.now(IST)))
         if action == "spiderman_status":

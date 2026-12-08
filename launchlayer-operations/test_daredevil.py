@@ -53,7 +53,7 @@ class R4Tests(unittest.TestCase):
             with self.assertRaises((PermissionError,ValueError)):d.approved_review(self.table,OWNER,self.ident,lambda:NOW)
 
     def test_bridge_exact_crm_and_atomic_review(self):
-        with patch.object(d.crm_reconcile,"reconcile",return_value={"contact_id":"123","company_id":"456"}):
+        with patch.object(self.crm,"reconcile",return_value={"contact_id":"123","company_id":"456"}):
             row=d.materialize(self.ledger,self.table,OWNER,self.ident,self.crm,lambda:NOW)
         p=json.loads(row["data"])
         self.assertEqual(row["fingerprint"],o.fingerprint(p))
@@ -66,7 +66,7 @@ class R4Tests(unittest.TestCase):
 
     def test_no_permission_no_approval_row(self):
         self.consent["state"]="UNKNOWN"
-        with patch.object(d.crm_reconcile,"reconcile",return_value={"contact_id":"123"}):
+        with patch.object(self.crm,"reconcile",return_value={"contact_id":"123"}):
             with self.assertRaises(PermissionError):d.materialize(self.ledger,self.table,OWNER,self.ident,self.crm,lambda:NOW)
         self.ledger.meta.client.transact_write_items.assert_not_called()
 
