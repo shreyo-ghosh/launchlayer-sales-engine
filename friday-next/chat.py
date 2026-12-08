@@ -690,7 +690,7 @@ def native_crm_status(table,key):
             "scope":"Native CRM records; imported records are not evidence of actual cash received."}
 
 # R5: additive owner-scoped commercial registry. Separate from CRM v1 and consent.
-R5_ACTIONS=("r5_business_view","r5_leads_preview","r5_leads_commit","r5_proposal_preview","r5_thor_view")
+R5_ACTIONS=("r5_business_view","r5_leads_preview","r5_leads_commit","r5_proposal_preview","r5_thor_view","r5_refresh_preview","r5_refresh_commit")
 R5_LEAD_LIMIT=200
 def r5_lead_load(table,key):
     row=table.get_item(Key={"pk":key+"#business-leads-v1"},ConsistentRead=True).get("Item")
@@ -727,6 +727,45 @@ def r5_lead_merge(existing,rows,now):
     if len(result)>R5_LEAD_LIMIT or len(json.dumps(result,ensure_ascii=False).encode())>160000:raise ValueError("registry capacity")
     return result
 
+def r5_lead_refresh(existing,rows,now):
+    """Owner-reviewed re-observation only; no identity/intent change or consent inference."""
+    if not isinstance(rows,list) or not 1<=len(rows)<=50:raise ValueError("bounded refresh")
+    result=dict(existing);seen=set()
+    for raw in rows:
+        item=r5_lead_candidate(raw,now)
+        ident=crm_ident("r5-lead",item["domain"]+":"+item["source_url"])
+        old=existing.get(ident)
+        if ident in seen or not old or old.get("permission")!="UNKNOWN" or old.get("state")!="REVIEW_REQUIRED":raise ValueError("exact existing lead required")
+        seen.add(ident)
+        if item["intent_kind"]!=old["intent_kind"]:raise ValueError("intent change requires separate review")
+        if datetime.fromisoformat(item["observed_at"])<=datetime.fromisoformat(old["observed_at"]):raise ValueError("strictly newer evidence required")
+        history=old.get("refresh_history",[])
+        if not isinstance(history,list) or len(history)>=10:raise ValueError("refresh history capacity; reconcile privately")
+        item["refresh_history"]=[*history,{"observed_at":old["observed_at"],"score":old["score"],"evidence_sha256":fingerprint(old)}]
+        result[ident]=item
+    if len(result)>R5_LEAD_LIMIT or len(json.dumps(result,ensure_ascii=False).encode())>160000:raise ValueError("registry capacity")
+    return result
+
+def r5_scheduled_evidence(table,key,now):
+    day=now.astimezone(IST).date().isoformat()
+    result=[];latest=None
+    for slot in ("08:00","12:00","16:00","19:00"):
+        row=table.get_item(Key={"pk":key+"#native-sales-slot#"+day+"#"+slot},ConsistentRead=True).get("Item",{})
+        state=row.get("state","NOT_OBSERVED")
+        item={"slot":slot,"state":state,"proposal_state":"NOT_OBSERVED"}
+        if state=="OBSERVED" and row.get("data"):
+            try:
+                record=json.loads(row["data"])
+                p=record.get("buyer_proposals")
+                if record.get("day")!=day or record.get("state")!="OBSERVED":raise ValueError("slot evidence")
+                if p is not None:
+                    if p.get("state") not in ("OBSERVED","PARTIAL","UNAVAILABLE","NOT_OBSERVED","HELD") or not isinstance(p.get("items"),list) or len(p["items"])>10 or p.get("send_authorized") is not False:raise ValueError("proposal shape")
+                    item["proposal_state"]=p["state"]
+                    latest={"slot":slot,**p}
+            except (ValueError,TypeError,KeyError,AttributeError):item["proposal_state"]="HELD"
+        result.append(item)
+    return result,latest
+
 def r5_money(value):
     if not isinstance(value,str) or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?",value):raise ValueError("decimal required")
     return Decimal(value)
@@ -740,10 +779,7 @@ def r5_thor_view(table,key,now):
         if at.utcoffset() is None:raise ValueError("lead timestamp")
         if timedelta(0)<=now-at<=timedelta(days=45):fresh+=1
     day=now.astimezone(IST).date().isoformat()
-    slots=[]
-    for slot in ("08:00","12:00","16:00","19:00"):
-        row=table.get_item(Key={"pk":key+"#native-sales-slot#"+day+"#"+slot},ConsistentRead=True).get("Item",{})
-        slots.append({"slot":slot,"state":row.get("state","NOT_OBSERVED")})
+    slots,scheduled=r5_scheduled_evidence(table,key,now)
     open_deals=sum(d["stage"] in ("QUALIFIED","DISCOVERY","PROPOSAL") for d in data["deals"].values()) if crm_rev else None
     wins=sum(d["stage"]=="WON" for d in data["deals"].values()) if crm_rev else None
     actions=[]
@@ -753,21 +789,22 @@ def r5_thor_view(table,key,now):
     elif open_deals==0:actions.append("Review existing account conversations and qualify actual buyer needs.")
     else:actions.append("Review open deal scope, next step and proposal economics.")
     actions.append("Reconcile collected cash and project cost from independent evidence.")
-    return {"state":"ADVISORY","day":day,"registry_state":"OBSERVED" if lead_rev else "NOT_OBSERVED","fresh_leads":fresh if lead_rev else None,"stale_leads":len(leads)-fresh if lead_rev else None,"open_deals":open_deals,"lifetime_wins":wins,"slots":slots,"actions":actions,"cash_received":None,"project_cost_inr":None,"budget_target_inr":300,"independent_closures":0,"send_authorized":False,"scope":"Owner records only. Buyer-source coverage and independent acceptance require separate review."}
+    return {"state":"ADVISORY","day":day,"registry_state":"OBSERVED" if lead_rev else "NOT_OBSERVED","fresh_leads":fresh if lead_rev else None,"stale_leads":len(leads)-fresh if lead_rev else None,"open_deals":open_deals,"lifetime_wins":wins,"slots":slots,"scheduled_discovery":scheduled,"actions":actions,"cash_received":None,"project_cost_inr":None,"budget_target_inr":300,"independent_closures":0,"send_authorized":False,"scope":"Owner records only. Buyer-source coverage and independent acceptance require separate review."}
 
 def r5_business_operation(table,key,body,now):
     action=body["action"]
     if action=="r5_thor_view":
         if body!={"action":"r5_thor_view"}:raise ValueError("exact advisory request")
         return reply(200,r5_thor_view(table,key,now))
-    if action in ("r5_leads_preview","r5_leads_commit"):
+    if action in ("r5_leads_preview","r5_leads_commit","r5_refresh_preview","r5_refresh_commit"):
+        refresh=action.startswith("r5_refresh")
         fields={"action","leads"} if action.endswith("preview") else {"action","leads","revision","digest","confirm"}
         if set(body)!=fields:raise ValueError("exact lead request")
         data,rev=r5_lead_load(table,key)
-        result=r5_lead_merge(data,body["leads"],now)
-        digest=fingerprint({"leads":body["leads"],"revision":rev})
+        result=(r5_lead_refresh if refresh else r5_lead_merge)(data,body["leads"],now)
+        digest=fingerprint({"owner":key,"mode":"refresh" if refresh else "import","leads":body["leads"],"revision":rev})
         if action.endswith("preview"):
-            return reply(200,{"state":"PREVIEW","revision":rev,"digest":digest,"added":len(result)-len(data),"total":len(result),"permission_inferred":False})
+            return reply(200,{"state":"PREVIEW","revision":rev,"digest":digest,"added":len(result)-len(data),"refreshed":sum(k in data and v!=data[k] for k,v in result.items()),"total":len(result),"permission_inferred":False})
         if body["confirm"] is not True or type(body["revision"]) is not int or body["revision"]!=rev or body["digest"]!=digest:return reply(409,{"error":"Exact current preview required"})
         if result!=data:
             args={"Item":{"pk":key+"#business-leads-v1","rev":rev+1,"data":json.dumps(result,ensure_ascii=False),"updated_at":now.isoformat()},"ConditionExpression":"attribute_not_exists(pk)" if rev==0 else "rev=:rev"}
