@@ -655,6 +655,15 @@ def request_content_recovery(table,client,body,now):
     if response.get("StatusCode")!=202:return api_reply(502,{"error":"Recovery submission unconfirmed"})
     return api_reply(202,{"status":"ACCEPTED","day":day,"message":"One controlled generation retry submitted. Refresh mission status; no publishing authorization."})
 
+def native_sales_slot(now):
+    """Resolve the scheduled IST slot even if the manager starts late."""
+    local=now.astimezone(IST)
+    for hh in (8,12,16,19):
+        slot=local.replace(hour=hh,minute=0,second=0,microsecond=0)
+        if timedelta(0)<=local-slot<=timedelta(minutes=5):
+            return slot.strftime("%H:%M")
+    return None
+
 def handler(event,context):
     import boto3
     now=datetime.now(IST)
@@ -762,10 +771,11 @@ def handler(event,context):
             result["buyer_dispatch"]="FAILED"
     # Optional R4.2 runtime: only dispatch a fixed scheduled action. No owner
     # supplied by the event and no send flag. Deployment configuration owns enablement.
-    if result.get("status")=="MANAGED" and os.environ.get("DAREDEVIL_FUNCTION") and now.strftime("%H:%M") in ("08:00","12:00","16:00","19:00"):
+    sales_slot=native_sales_slot(now)
+    if result.get("status")=="MANAGED" and os.environ.get("DAREDEVIL_FUNCTION") and sales_slot:
         try:
             response=boto3.client("lambda").invoke(FunctionName=os.environ["DAREDEVIL_FUNCTION"],InvocationType="Event",
-                Payload=json.dumps({"action":"native_sales_tick","day":result["day"],"slot":now.strftime("%H:%M")}).encode())
+                Payload=json.dumps({"action":"native_sales_tick","day":result["day"],"slot":sales_slot}).encode())
             result["daredevil_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
         except Exception:result["daredevil_dispatch"]="FAILED"
     # Engagement must not wait behind an unrelated blocked editorial assignment.

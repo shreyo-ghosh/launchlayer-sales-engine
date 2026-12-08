@@ -18,7 +18,7 @@ class R4Tests(unittest.TestCase):
     def setUp(self):
         self.p=d.make_draft(SOURCE,EMAIL,"AWS help","Hello, <test>.")
         self.ident=d.friday.fingerprint(self.p)
-        self.item={"id":self.ident,"payload":self.p,"status":"APPROVED_PENDING_ELIGIBILITY","decided_by":o.MAILBOX,"decided_at":NOW.isoformat()}
+        self.item={"id":self.ident,"payload":self.p,"status":"APPROVED_PENDING_ELIGIBILITY","decided_by":o.MAILBOX,"decided_at":NOW.isoformat(),"send_authorized_by":o.MAILBOX,"send_authorized_hash":self.ident,"send_authorized_at":NOW.isoformat()}
         self.row={"pk":OWNER+"#sales-review-v1","rev":1,"data":json.dumps([self.item]),"expires":int(NOW.timestamp())+3600}
         self.table=Mock();self.table.name="launchlayer-friday-next"
         self.table.get_item.side_effect=lambda Key,**kw:{"Item":self.row} if Key["pk"]==self.row["pk"] else {}
@@ -70,6 +70,10 @@ class R4Tests(unittest.TestCase):
             with self.assertRaises(PermissionError):d.materialize(self.ledger,self.table,OWNER,self.ident,self.crm,lambda:NOW)
         self.ledger.meta.client.transact_write_items.assert_not_called()
 
+    def test_review_only_or_stale_send_permission_is_held(self):
+        for change in ({"send_authorized_at":None},{"send_authorized_hash":"b"*64},{"send_authorized_by":"other"}):
+            self.row["data"]=json.dumps([{**self.item,**change}])
+            with self.assertRaises(PermissionError):d.approved_review(self.table,OWNER,self.ident,lambda:NOW)
     def test_disabled_never_reads_secrets(self):
         ssm=Mock()
         with self.assertRaises(PermissionError):d.execute(self.ledger,self.table,ssm,OWNER,self.ident)

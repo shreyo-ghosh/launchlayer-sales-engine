@@ -55,3 +55,9 @@ class NativeTickTests(unittest.TestCase):
             item.update(send_authorized_by=t.o.MAILBOX,send_authorized_hash=item["id"],send_authorized_at=NOW.isoformat())
             execute.return_value={"status":"SENT"}
             self.assertEqual(t.tick(Mock(),Mock(),Mock(),OWNER,confirm_sync=True,execute_approved=True,clock=lambda:NOW)["sent"],1)
+    def test_mail_budget_stops_additional_requests(self):
+        times=iter([0,1,181]);request=Mock(return_value={"ok":True})
+        call=t.bounded_request(180,clock=lambda:next(times),request=request)
+        self.assertEqual(call("test"),{"ok":True})
+        with self.assertRaises(TimeoutError):call("test")
+        self.assertEqual(request.call_count,1)

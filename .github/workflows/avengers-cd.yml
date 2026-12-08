@@ -58,6 +58,10 @@ jobs:
         run: python -m unittest discover -s launchlayer-operations -p test_render_narrated.py -v
       - run: python -m unittest discover -s tests -v
       - run: python -m unittest discover -s bootstrap -p 'test_avengers_cd.py' -v
+      - run: python -m unittest discover -s bootstrap -p 'test_r43_activation.py' -v
+      - run: |
+          terraform -chdir=proposals/r43-activation init -backend=false -input=false
+          terraform -chdir=proposals/r43-activation validate
       - run: python -m py_compile bootstrap/avengers_cd.py bootstrap/bootstrap_avengers_cd.py
       - run: |
           set -e

@@ -618,6 +618,19 @@ def crm_save(table,key,data,rev,now):
 def crm_operation(table,key,body,now):
     action=body["action"]
     data,rev=crm_load(table,key)
+    if action=="native_crm_runtime_status":
+        if set(body)!={"action"}:raise ValueError("exact status request")
+        day=now.astimezone(IST).date().isoformat()
+        slots=[]
+        for slot in ("08:00","12:00","16:00","19:00"):
+            row=table.get_item(Key={"pk":key+"#native-sales-slot#"+day+"#"+slot},ConsistentRead=True).get("Item",{})
+            state=row.get("state","NOT_OBSERVED")
+            item={"slot":slot,"state":state}
+            if row.get("data"):
+                r=json.loads(row["data"])
+                item.update(sent=count(r.get("sent")),uncertain=count(r.get("uncertain")),drafts=count(r.get("first_contact_drafts",{}).get("staged")),public_reviews=count(r.get("discovery",{}).get("staged")),gmail_sync=r.get("sync",{}).get("state","UNKNOWN"),followup_reviews=len(r.get("followups",{}).get("drafts",[])))
+            slots.append(item)
+        return reply(200,{"day":day,"owner_principal":key,"crm_state":"OBSERVED" if rev else "NOT_MIGRATED","slots":slots,"scope":"Private worker observations; not proof of delivery or cash"})
     if action=="native_crm_list":
         if set(body)!={"action"}:raise ValueError("exact list request")
         return reply(200,{"state":"OBSERVED" if rev else "NOT_MIGRATED","revision":rev,
@@ -661,7 +674,7 @@ def crm_operation(table,key,body,now):
     crm_save(table,key,data,rev,now)
     return reply(200,{"state":"RECORDED","revision":rev+1,"cash_received":None})
 
-CRM_ACTIONS=("native_crm_list","native_crm_import_preview","native_crm_import_commit","native_crm_deal_create","native_crm_deal_stage")
+CRM_ACTIONS=("native_crm_runtime_status","native_crm_list","native_crm_import_preview","native_crm_import_commit","native_crm_deal_create","native_crm_deal_stage")
 
 
 def native_crm_status(table,key):
