@@ -26,6 +26,11 @@ class BuyersTests(unittest.TestCase):
         self.assertNotIn("contact@example.org",json.dumps(r))
         self.assertIsNone(r["qualified_leads"])
         self.assertEqual(r["emails_sent"],0)
+    def test_public_priority_not_qualification(self):
+        r=collect(NOW)["candidates"][0]["priority"]
+        self.assertEqual(r["score"],65)
+        self.assertIsNone(r["factors"]["decision_maker"])
+        self.assertIsNone(r["factors"]["company_verified"])
     def test_reject_old_seller_and_parent_only(self):
         for row in [hit(1,"I offer AWS consulting and am looking for work"),hit(2,"We need an AWS contractor",age=8*86400),{**hit(3,"Nice work"),"story_title":"We need an AWS contractor"}]:
             self.assertIsNone(b.intent_candidate(row,NOW,"comment"))

@@ -293,7 +293,9 @@ def read_operations(db):
 # existing user#* IAM scope is sufficient. No provider credentials or sends.
 SALES_TTL=45*86400
 SALES_LIMIT=30
-SALES_ACTIONS={"sales_read","sales_create","sales_decide","sales_track"}
+SALES_ACTIONS={"sales_read","sales_create","sales_decide","sales_track","sales_score","sales_followup","sales_stop","sales_crm_link"}
+SALES_WEIGHTS={"buying_intent":30,"service_fit":25,"decision_maker":15,"urgency":15,"commercial_potential":10,"company_verified":5}
+SALES_TERMINAL={"DISQUALIFIED","WON","LOST"}
 SALES_URL=re.compile(r"https://(?:news\.ycombinator\.com/item\?id=[0-9]{1,12}|www\.find-tender\.service\.gov\.uk/Notice/[0-9]{6}-[0-9]{4})")
 SALES_LINKEDIN=re.compile(r"https://www\.linkedin\.com/(?:posts/[A-Za-z0-9_-]{8,170}|feed/update/urn:li:activity:[0-9]{8,25})/?")
 SALES_STAGES=("QUALIFIED","DISQUALIFIED","CONTACTED","REPLIED","DISCOVERY_BOOKED","PROPOSAL","WON","LOST")
@@ -333,17 +335,35 @@ def sales_payload(raw):
         raise ValueError("invalid subject or body")
     return p
 
-def sales_summary(items):
+def sales_score(factors):
+    if not isinstance(factors,dict) or set(factors)!=set(SALES_WEIGHTS) or any(v is not None and type(v) is not bool for v in factors.values()):
+        raise ValueError("six evidence factors required")
+    return sum(SALES_WEIGHTS[k] for k,v in factors.items() if v is True)
+
+def sales_due(value,now):
+    if not isinstance(value,str):raise ValueError("date required")
+    d=datetime.strptime(value,"%Y-%m-%d").date()
+    if d.isoformat()!=value or not now.date()<=d<=now.date()+timedelta(days=30):raise ValueError("date out of range")
+    return value
+
+def sales_summary(items,now=None):
     states=("DRAFT","APPROVED_MANUAL_RESPONSE","APPROVED_PENDING_ELIGIBILITY","REJECTED")
+    now=now or datetime.now(IST)
+    active=[x for x in items if not x.get("stop") and x.get("pipeline",{}).get("stage") not in SALES_TERMINAL and x.get("pipeline",{}).get("follow_up")]
+    due=[x for x in active if x["pipeline"]["follow_up"]<=now.date().isoformat()]
     return {**{state:sum(x.get("status")==state for x in items) for state in states},
-            **{"pipeline_"+stage:sum(x.get("pipeline",{}).get("stage")==stage for x in items) for stage in SALES_STAGES}}
+            **{"pipeline_"+stage:sum(x.get("pipeline",{}).get("stage")==stage for x in items) for stage in SALES_STAGES},
+            "followups_due":len(due),"followup_ids":[x["id"] for x in sorted(due,key=lambda x:x["pipeline"]["follow_up"])],
+            "stopped":sum(bool(x.get("stop")) for x in items),"scored":sum("qualification" in x for x in items),
+            "crm_linked_owner_reported":sum("crm_link" in x for x in items),
+            "scope":"Owner-reported review records, not verified CRM or mailbox events"}
 
 def sales_action(table,key,body,now):
     action=body["action"]
     items,rev=sales_read(table,key,now)
     if action=="sales_read":
         if set(body)!={"action"}:return reply(400,{"error":"Unexpected fields"})
-        return reply(200,{"items":items,"revision":rev,"summary":sales_summary(items),"sending_enabled":False})
+        return reply(200,{"items":items,"revision":rev,"summary":sales_summary(items,now),"sending_enabled":False})
     if type(body.get("revision")) is not int or body["revision"]!=rev:
         return reply(409,{"error":"Review queue changed; reload"})
     if action=="sales_create":
@@ -353,13 +373,17 @@ def sales_action(table,key,body,now):
         ident=fingerprint(p)
         if any(x["id"]==ident for x in items):
             return reply(409,{"error":"Exact draft already exists; reload"})
+        if any(x.get("stop") and (x["payload"]["source"].rstrip("/")==p["source"].rstrip("/") or p["recipient"] and x["payload"]["recipient"]==p["recipient"]) for x in items):
+            return reply(409,{"error":"Source or recipient stopped in this review ledger"})
+        if any(x["status"]!="REJECTED" and x["payload"]["source"].rstrip("/")==p["source"].rstrip("/") and x["payload"]["channel"]==p["channel"] and x["payload"]["recipient"]==p["recipient"] for x in items):
+            return reply(409,{"error":"Existing active source/channel review; use existing record"})
         if len(items)>=SALES_LIMIT:return reply(409,{"error":"Review ledger is full; retain for audit until expiry"})
         items.append({"id":ident,"payload":p,"status":"DRAFT","created_at":now.isoformat(),"provenance":"OWNER_ENTERED_SOURCE_UNVERIFIED"})
     elif action=="sales_decide":
         if set(body)!={"action","revision","id","decision","confirm"} or body.get("confirm") is not True or body.get("decision") not in ("APPROVE","REJECT") or not isinstance(body.get("id"),str) or not SALES_ID.fullmatch(body["id"]):
             return reply(400,{"error":"Exact confirmed decision required"})
         item=next((x for x in items if x["id"]==body["id"]),None)
-        if not item or item["status"]!="DRAFT" or fingerprint(item["payload"])!=item["id"]:
+        if not item or item.get("stop") or item["status"]!="DRAFT" or fingerprint(item["payload"])!=item["id"]:
             return reply(409,{"error":"Exact pending draft required"})
         created=datetime.fromisoformat(item["created_at"])
         if not timedelta(0)<=now-created<=timedelta(days=2):
@@ -371,11 +395,16 @@ def sales_action(table,key,body,now):
         if set(body)!={"action","revision","id","stage","note","follow_up","confirm"} or body.get("confirm") is not True or not isinstance(body.get("id"),str) or not SALES_ID.fullmatch(body["id"]):
             return reply(400,{"error":"Exact confirmed tracking update required"})
         item=next((x for x in items if x["id"]==body["id"]),None)
-        if not item or item["status"]!="APPROVED_MANUAL_RESPONSE" or fingerprint(item["payload"])!=item["id"]:
+        if not item or item.get("stop") or item["status"]!="APPROVED_MANUAL_RESPONSE" or fingerprint(item["payload"])!=item["id"]:
             return reply(409,{"error":"Only approved manual responses can enter this pipeline; held email stays held"})
         old=item.get("pipeline",{});stage=body.get("stage");note=body.get("note");due=body.get("follow_up")
         if stage not in SALES_TRANSITIONS.get(old.get("stage"),()) or not isinstance(note,str) or not 12<=len(note.strip())<=500 or not isinstance(due,str):
             return reply(400,{"error":"Invalid pipeline transition or missing evidence note"})
+        if stage=="QUALIFIED":
+            q=item.get("qualification",{})
+            factors=q.get("factors",{})
+            if q.get("score",0)<60 or not all(factors.get(k) is True for k in ("buying_intent","service_fit","company_verified")):
+                return reply(409,{"error":"Score and verify buyer intent, service fit and company first"})
         if stage in ("DISQUALIFIED","WON","LOST") and due:
             return reply(400,{"error":"Closed stage cannot have follow-up"})
         if stage not in ("DISQUALIFIED","WON","LOST") and not due:
@@ -389,6 +418,44 @@ def sales_action(table,key,body,now):
         if len(history)>=12:return reply(409,{"error":"Pipeline history full"})
         entry={"stage":stage,"note":note.strip(),"follow_up":due or None,"observed_at":now.isoformat(),"provenance":"OWNER_REPORTED_NOT_INDEPENDENTLY_VERIFIED"}
         item["pipeline"]={**entry,"history":[*history,entry]}
+    elif action in ("sales_score","sales_followup","sales_stop","sales_crm_link"):
+        common={"action","revision","id","note","confirm"}
+        extras={"sales_score":{"factors"},"sales_followup":{"follow_up"},"sales_stop":{"reason"},"sales_crm_link":{"contact_id","deal_id"}}[action]
+        if set(body)!=common|extras or body.get("confirm") is not True or not isinstance(body.get("id"),str) or not SALES_ID.fullmatch(body["id"]) or not isinstance(body.get("note"),str) or not 12<=len(body["note"].strip())<=500:
+            return reply(400,{"error":"Confirmed exact record and evidence note required"})
+        item=next((x for x in items if x["id"]==body["id"]),None)
+        if not item or item.get("stop") or fingerprint(item["payload"])!=item["id"]:
+            return reply(409,{"error":"Record unavailable or stopped"})
+        stamp={"note":body["note"].strip(),"observed_at":now.isoformat(),"provenance":"OWNER_REPORTED_NOT_INDEPENDENTLY_VERIFIED"}
+        if action=="sales_score":
+            if item["status"]!="APPROVED_MANUAL_RESPONSE" or item.get("pipeline",{}).get("stage"):
+                return reply(409,{"error":"Score approved manual response before qualification"})
+            try:score=sales_score(body["factors"])
+            except ValueError:return reply(400,{"error":"Invalid qualification factors"})
+            item["qualification"]={**stamp,"factors":body["factors"],"score":score}
+        elif action=="sales_followup":
+            p=item.get("pipeline",{})
+            if item["status"]!="APPROVED_MANUAL_RESPONSE" or p.get("stage") not in set(SALES_STAGES)-SALES_TERMINAL or len(p.get("history",[]))>=12:
+                return reply(409,{"error":"Active pipeline required; history bounded"})
+            try:due=sales_due(body["follow_up"],now)
+            except (TypeError,ValueError):return reply(400,{"error":"Next action date within 30 days required"})
+            entry={**stamp,"stage":p["stage"],"follow_up":due}
+            item["pipeline"]={**entry,"history":[*p["history"],entry]}
+        elif action=="sales_stop":
+            if body["reason"] not in ("OPT_OUT","NOT_INTERESTED","BOUNCE","OWNER_HOLD"):
+                return reply(400,{"error":"Unknown stop reason"})
+            for x in items:
+                if x["payload"]["source"].rstrip("/")==item["payload"]["source"].rstrip("/") or item["payload"]["recipient"] and x["payload"]["recipient"]==item["payload"]["recipient"]:
+                    if not x.get("stop"):
+                        x["stop"]={**stamp,"reason":body["reason"]}
+                        if x.get("pipeline"):x["pipeline"]["follow_up"]=None
+        else:
+            if item["status"]!="APPROVED_MANUAL_RESPONSE" or item.get("pipeline",{}).get("stage") in (None,"DISQUALIFIED"):
+                return reply(409,{"error":"Qualified manual pipeline required"})
+            ids=[body["contact_id"],body["deal_id"]]
+            if not all(isinstance(v,str) and (not v or re.fullmatch(r"[1-9][0-9]{0,18}",v)) for v in ids) or not any(ids):
+                return reply(400,{"error":"Existing CRM record ID required"})
+            item["crm_link"]={**stamp,"contact_id":ids[0] or None,"deal_id":ids[1] or None,"state":"REFERENCE_ONLY_NOT_SYNCED"}
     else:return reply(400,{"error":"Unknown review action"})
     encoded=json.dumps(items,ensure_ascii=False)
     if len(encoded.encode("utf-8"))>200_000:
@@ -399,7 +466,7 @@ def sales_action(table,key,body,now):
     except ClientError as exc:
         if exc.response["Error"]["Code"]=="ConditionalCheckFailedException":return reply(409,{"error":"Review queue changed; reload"})
         raise
-    return reply(200,{"items":items,"revision":rev+1,"summary":sales_summary(items),"sending_enabled":False})
+    return reply(200,{"items":items,"revision":rev+1,"summary":sales_summary(items,now),"sending_enabled":False})
 
 def handler(event, context):
     import boto3

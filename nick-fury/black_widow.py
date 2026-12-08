@@ -259,6 +259,17 @@ def tender_candidate(row,now):
                 "deadline":deadline.isoformat(),"state":"TENDER_REVIEW_REQUIRED","qualification":"Check current notice and amendments, supplier eligibility, geography, procurement deadline and official submission method; no direct email outreach."}
     except (KeyError,TypeError,ValueError,AttributeError):return None
 
+def buyer_priority(candidate):
+    # Only score evidence present in the strict classifier's matched clause.
+    # No identity, budget, authority or permission inferred from public text.
+    excerpt=candidate["request_excerpt"]
+    urgency=bool(re.search(r"\b(?:urgent(?:ly)?|asap|this week|immediately)\b",excerpt,re.I))
+    commercial=bool(re.search(r"\b(?:paid|budget approved|funded)\b",excerpt,re.I))
+    factors={"buying_intent":30,"service_fit":25,"urgency":15 if urgency else None,
+             "commercial_potential":10 if commercial else None,"decision_maker":None,"company_verified":None}
+    return {"score":sum(x or 0 for x in factors.values()),"factors":factors,
+            "scope":"Public evidence only; unknown factors not awarded; owner qualification required"}
+
 def discover_buyers(now,search=intent_search,procurement=None):
     jobs=[(q,k) for q in INTENT_QUERIES for k in ("story","comment")]
     def one(job):
@@ -274,8 +285,10 @@ def discover_buyers(now,search=intent_search,procurement=None):
         coverage[k+":"+q]=state
         for hit in rows[:30]:
             entry=intent_candidate(hit,now,k)
-            if entry:found[entry["reference"]]=entry
-    ranked=sorted(found.values(),key=lambda x:(x["posted"],x["reference"]),reverse=True)[:20]
+            if entry:
+                entry["priority"]=buyer_priority(entry)
+                found[entry["reference"]]=entry
+    ranked=sorted(found.values(),key=lambda x:(x["priority"]["score"],x["posted"],x["reference"]),reverse=True)[:20]
     notices=[];tender_coverage="NOT_CONNECTED"
     if procurement is not None:
         try:

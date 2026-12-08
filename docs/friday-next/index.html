@@ -214,7 +214,7 @@ el('forget').onclick=async ()=>{
 };
 let ssoConfig, ssoExpiry=0, chatRevision=0, operationsAvailable=false;const ssoKey='friday.next.pkce';
 async function request(action,data={},token=access){
- if(!['status','history','ask','spiderman_status','executive_status','sales_read','sales_create','sales_decide','sales_track'].includes(action))throw Error('This action requires the existing operational dashboard.');
+ if(!['status','history','ask','spiderman_status','executive_status','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link'].includes(action))throw Error('This action requires the existing operational dashboard.');
  if(!token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session expired'),{status:401});
  const body=action==='ask'?{action,message:data.message,revision:chatRevision}:action.startsWith('sales_')?{...data,action}:{action};
  const response=await fetch(ssoConfig.endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store'});
@@ -235,10 +235,13 @@ function renderSalesReview(report){
  salesRevision=report.revision;
  const list=el('salesReviewItems');list.replaceChildren();
  const s=report.summary||{};
- el('salesReviewState').textContent=(s.DRAFT||0)+' draft · '+(s.APPROVED_MANUAL_RESPONSE||0)+' approved manual · '+(s.APPROVED_PENDING_ELIGIBILITY||0)+' email held · '+(s.REJECTED||0)+' rejected · '+(s.pipeline_QUALIFIED||0)+' qualified (owner reported) · sending disabled';
- for(const item of report.items||[]){
+ el('salesReviewState').textContent=(s.DRAFT||0)+' draft · '+(s.APPROVED_MANUAL_RESPONSE||0)+' approved manual · '+(s.APPROVED_PENDING_ELIGIBILITY||0)+' email held · '+(s.REJECTED||0)+' rejected · '+(s.pipeline_QUALIFIED||0)+' qualified (owner reported) · '+(s.followups_due||0)+' follow-ups due · '+(s.stopped||0)+' stopped · sending disabled';
+ const due=new Set(s.followup_ids||[]);
+ for(const item of [...(report.items||[])].sort((a,b)=>Number(due.has(b.id))-Number(due.has(a.id))||(b.qualification?.score||0)-(a.qualification?.score||0))){
   const p=item.payload,card=node('article','');
   card.append(node('strong',p.subject+' · '+item.status),node('p',p.channel+' · '+(p.recipient||'No email recipient')+' · '+item.created_at,'muted'),node('p',p.source),node('pre',p.body));
+  if(item.stop){card.append(node('p','Stopped in this private review ledger: '+item.stop.reason+' · '+item.stop.note,'muted'));list.append(card);continue}
+  if(due.has(item.id))card.append(node('strong','FOLLOW-UP DUE'));
   if(item.status==='DRAFT'){
    for(const decision of ['APPROVE','REJECT']){
     const btn=node('button',decision==='APPROVE'?'Approve exact draft (no send)':'Reject');btn.type='button';
@@ -251,8 +254,26 @@ function renderSalesReview(report){
   if(item.status==='APPROVED_MANUAL_RESPONSE'){
    const pipeline=item.pipeline||{},stage=pipeline.stage||'';
    if(stage)card.append(node('p','Pipeline: '+stage+' · next action: '+(pipeline.follow_up||'none')+' · owner reported','muted'),node('p',pipeline.note||''));
+   if(item.qualification)card.append(node('p','Qualification '+item.qualification.score+'/100 · owner reported','muted'));
+   if(item.crm_link)card.append(node('p','CRM reference: contact '+(item.crm_link.contact_id||'—')+' / deal '+(item.crm_link.deal_id||'—')+' · not synchronized','muted'));
+   const privateAction=(label,action,collect)=>{
+    const btn=node('button',label);btn.type='button';btn.onclick=async()=>{
+     const fields=collect();if(!fields)return;
+     const note=window.prompt('Evidence note (no passwords or private customer data):');if(!note||!window.confirm('Record this private observation? No external action.'))return;
+     await salesCall(action,{revision:salesRevision,id:item.id,note,confirm:true,...fields})
+    };card.append(btn);
+   };
+   if(!stage)privateAction('Score prospect','sales_score',()=>{
+    const factors={};for(const key of ['buying_intent','service_fit','decision_maker','urgency','commercial_potential','company_verified']){
+     const value=window.prompt(key.replaceAll('_',' ')+': verified yes / no / unknown','unknown');if(value===null)return null;
+     const answer=value.trim().toLowerCase();if(!['yes','no','unknown'].includes(answer))return null;factors[key]=answer==='unknown'?null:answer==='yes'
+    }return {factors}
+   });
+   if(stage&&!['WON','LOST','DISQUALIFIED'].includes(stage))privateAction('Reschedule next action','sales_followup',()=>{const follow_up=window.prompt('Next action date (YYYY-MM-DD):');return follow_up?{follow_up}:null});
+   if(stage&&stage!=='DISQUALIFIED')privateAction('Link existing CRM IDs (manual)','sales_crm_link',()=>{const contact_id=window.prompt('Existing HubSpot contact ID (optional):','');if(contact_id===null)return null;const deal_id=window.prompt('Existing HubSpot deal ID (optional):','');return deal_id===null?null:{contact_id,deal_id}});
    const transitions={'':['QUALIFIED','DISQUALIFIED'],QUALIFIED:['CONTACTED','DISQUALIFIED'],CONTACTED:['REPLIED','LOST'],REPLIED:['DISCOVERY_BOOKED','LOST'],DISCOVERY_BOOKED:['PROPOSAL','LOST'],PROPOSAL:['WON','LOST']};
    for(const next of transitions[stage]||[]){
+    if(next==='QUALIFIED'&&(!(item.qualification?.score>=60)||!['buying_intent','service_fit','company_verified'].every(k=>item.qualification?.factors?.[k]===true)))continue;
     const btn=node('button','Record '+next.toLowerCase().replaceAll('_',' '));btn.type='button';
     btn.onclick=async()=>{
      const note=window.prompt('Evidence observed by you (buyer identity, fit, or actual conversation; no secrets):');if(!note)return;
@@ -264,6 +285,13 @@ function renderSalesReview(report){
    }
   }
   if(item.status==='APPROVED_PENDING_ELIGIBILITY')card.append(node('p','Held: recipient permission, mailbox history and CRM opt-out checks are not verified here.','muted'));
+  if(item.status!=='REJECTED'){
+   const stop=node('button','Stop / opt-out');stop.type='button';stop.onclick=async()=>{
+    const reason=window.prompt('Reason: OPT_OUT, NOT_INTERESTED, BOUNCE, OWNER_HOLD','OPT_OUT');if(!reason)return;
+    const note=window.prompt('Observed reason for stopping:');if(!note||!window.confirm('Stop matching reviews and follow-ups in this private ledger?'))return;
+    await salesCall('sales_stop',{revision:salesRevision,id:item.id,reason:reason.trim().toUpperCase(),note,confirm:true})
+   };card.append(stop)
+  }
   list.append(card)
  }
 }
@@ -454,7 +482,7 @@ async function refreshNickFury(){
    section.append(node('summary','Black Widow · independent buyer discovery'),node('p',buyers.status+' · '+report.observed_at+' · '+coverage.filter(v=>v==='OK').length+'/'+coverage.length+' searches available','muted'));
    section.append(node('p',(coverage.some(v=>v==='OK')?report.candidates.length:'unknown')+' public request signals · qualified leads unknown · no outbound action','muted'));
    for(const c of report.candidates){
-    section.append(node('h3',c.topic+' · '+c.reference),node('p',c.request_excerpt),node('p',c.posted+' · '+c.qualification,'muted'));
+    section.append(node('h3',c.topic+' · '+c.reference),node('p',c.request_excerpt),node('p',c.posted+' · '+c.qualification,'muted'));if(c.priority)section.append(node('p','Public evidence score '+c.priority.score+'/100 · not qualified','muted')); 
     if(/^https:\/\/news\.ycombinator\.com\/item\?id=\d+$/.test(c.url)){const a=node('a','Review public request');a.href=c.url;a.target='_blank';a.rel='noopener noreferrer';section.append(a);const prepare=node('button','Prepare private response');prepare.type='button';prepare.onclick=()=>prepareReview(c);section.append(prepare)}
    }
    section.append(node('h3','Public procurement · '+(report.procurement_coverage||'NOT_CONNECTED')));

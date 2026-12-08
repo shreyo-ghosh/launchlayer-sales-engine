@@ -70,6 +70,16 @@ class ProviderTests(unittest.TestCase):
             self.assertFalse(mail.clear_history(EMAIL))
         query.side_effect=[{"access_token":"x","scope":"https://www.googleapis.com/auth/gmail.metadata"}]
         with self.assertRaises(PermissionError):e.ReadMailbox(config,query)
+    def test_inbound_metadata_never_authorizes_followup(self):
+        config={"client_id":"x","client_secret":"x","refresh_token":"x"}
+        query=Mock(side_effect=[{"access_token":"mock","scope":e.READ_SCOPE},{"emailAddress":g.MAILBOX},{"emailAddress":g.MAILBOX},{"resultSizeEstimate":1,"messages":[{"id":"abc"}]},{"id":"abc","payload":{"headers":[{"name":"From","value":EMAIL}]},"labelIds":[]}])
+        mail=e.ReadMailbox(config,query)
+        result=mail.inbound_review(EMAIL)
+        self.assertEqual(result["state"],"INBOUND_REVIEW_REQUIRED")
+        self.assertFalse(result["followup_allowed"])
+        self.assertIn("format=metadata",query.call_args.args[0])
+        query.side_effect=[{"emailAddress":g.MAILBOX},{"resultSizeEstimate":1,"messages":[{"id":"abc"}],"nextPageToken":"next"}]
+        self.assertEqual(mail.inbound_review(EMAIL)["state"],"INCOMPLETE_HOLD")
     def test_crm_consent_and_unknown_fields(self):
         info={"portalId":123}
         record={"id":"123","archived":False,"properties":{"email":EMAIL,"hs_email_optout":"false","hs_email_optout_12":"false"}}

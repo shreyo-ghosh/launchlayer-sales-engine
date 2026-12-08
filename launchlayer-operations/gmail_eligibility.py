@@ -7,6 +7,7 @@ import hmac
 import json
 import re
 import uuid
+from email.utils import getaddresses
 from datetime import datetime, timedelta
 from urllib.parse import quote, urlencode
 import gmail_outbound as outbound
@@ -76,6 +77,33 @@ class ReadMailbox:
         return (isinstance(response,dict) and type(response.get("resultSizeEstimate")) is int
                 and response["resultSizeEstimate"]==0 and not response.get("messages")
                 and not response.get("nextPageToken"))
+
+    def inbound_review(self,email):
+        """Staged read-only metadata probe. Any incomplete or ambiguous result holds follow-up."""
+        self.identity()
+        email=address(email)
+        q="in:anywhere from:"+email
+        response=self.request(outbound.GMAIL+"/messages?"+urlencode({"q":q,"includeSpamTrash":"true","maxResults":"20"}),self.headers)
+        rows=response.get("messages",[])
+        if not isinstance(rows,list) or len(rows)>20 or response.get("nextPageToken") or type(response.get("resultSizeEstimate")) is not int or response["resultSizeEstimate"]!=len(rows):
+            return {"state":"INCOMPLETE_HOLD","matches":None,"followup_allowed":False}
+        matches=[]
+        for row in rows:
+            ident=row.get("id","")
+            if not isinstance(ident,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",ident):
+                return {"state":"AMBIGUOUS_HOLD","matches":None,"followup_allowed":False}
+            path=outbound.GMAIL+"/messages/"+ident+"?"+urlencode([("format","metadata"),("metadataHeaders","From"),("metadataHeaders","Auto-Submitted"),("metadataHeaders","List-Unsubscribe")])
+            message=self.request(path,self.headers)
+            headers=message.get("payload",{}).get("headers",[])
+            if not isinstance(headers,list) or message.get("id")!=ident:
+                return {"state":"AMBIGUOUS_HOLD","matches":None,"followup_allowed":False}
+            senders=getaddresses([x.get("value","") for x in headers if x.get("name","").lower()=="from"])
+            if len(senders)!=1 or senders[0][1].lower()!=email:
+                return {"state":"AMBIGUOUS_HOLD","matches":None,"followup_allowed":False}
+            labels=message.get("labelIds",[])
+            auto=any(x.get("name","").lower() in ("auto-submitted","list-unsubscribe") for x in headers)
+            matches.append({"reference":hash_text(ident),"classification":"AUTOMATED_OR_LIST_REVIEW" if auto else "INBOUND_NEEDS_REVIEW","spam_or_trash":any(x in labels for x in ("SPAM","TRASH"))})
+        return {"state":"INBOUND_REVIEW_REQUIRED" if matches else "NO_MATCH_OBSERVED","matches":matches,"followup_allowed":False}
 
 class CRMReader:
     """Exact portal, contact and selected communication subscription; read-only."""
