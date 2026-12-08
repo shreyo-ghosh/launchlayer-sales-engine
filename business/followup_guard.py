@@ -1,6 +1,6 @@
 """Read-only follow-up safety diagnostics, not a submission gate."""
-import gmail_eligibility as e
 from r5_operator import connect,parser,run_private
+import gmail_eligibility as e
 from live_followup import inspect
 def suppression_clear(ledger,table,owner,email):
     email=e.address(email);domain=email.rsplit("@",1)[1]
