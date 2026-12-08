@@ -10,7 +10,7 @@ from datetime import timedelta
 from pathlib import Path
 import gmail_eligibility as e
 import gmail_outbound as o
-import crm_reconcile
+import native_crm
 import sales_signature as sig
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"friday-next"))
@@ -63,7 +63,7 @@ def approved_review(table,owner,ident,clock=e.now):
 def materialize(ledger,table,owner,ident,crm,clock=e.now):
     review,item,p=approved_review(table,owner,ident,clock)
     email=e.address(p["recipient"]);domain=email.rsplit("@",1)[1]
-    resolved=crm_reconcile.reconcile(crm,email,domain)
+    resolved=crm.reconcile(email,domain)
     contact=resolved["contact_id"]
     if not contact:raise PermissionError("existing exact CRM contact required")
     consent=ledger.get_item(Key={"pk":e.CONSENT+e.hash_text(email)},ConsistentRead=True).get("Item")
@@ -95,12 +95,12 @@ def materialize(ledger,table,owner,ident,crm,clock=e.now):
 def execute(ledger,table,ssm,owner,ident,*,enabled=False,request=o.request_json):
     if enabled is not True:raise PermissionError("explicit execution required")
     approved_review(table,owner,ident)
-    crm=e.CRMReader(e.secure_json(ssm,e.CRM_PARAMETER),request=request)
+    crm=native_crm.CRM(table,owner)
     row=materialize(ledger,table,owner,ident,crm)
     if row["status"]!="APPROVED":
         return {"status":"ALREADY_RECORDED","execution_state":row["status"]}
     return e.execute_approved(ledger,ssm,row["pk"],row["fingerprint"],enabled=True,
-                              request=request,friday_table=table,owner_key=owner)
+                              request=request,friday_table=table,owner_key=owner,crm=crm)
 
 def observe(ledger,table,owner,ident,mailbox,clock=e.now):
     """Provider-confirmed sent status and read-only reply review; never sends followups."""
