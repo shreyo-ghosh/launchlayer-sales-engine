@@ -1,0 +1,34 @@
+import json
+import unittest
+from unittest.mock import Mock,patch
+from datetime import datetime,timezone
+import native_sales_tick as t
+NOW=datetime(2026,12,8,10,tzinfo=timezone.utc)
+DAY="2026-12-08"
+OWNER="user#synthetic"
+class NativeTickTests(unittest.TestCase):
+    def test_discovery_hash_and_freshness(self):
+        table=Mock();report={"classifier":"strict-procurement-v2","observed_at":NOW.isoformat(),"candidates":[]}
+        value={"day":DAY,"producer":"Black Widow","status":"OBSERVED","report":report,"report_sha256":t.o.fingerprint(report)}
+        table.get_item.return_value={"Item":{"status":"OBSERVED","data":json.dumps(value)}}
+        self.assertEqual(t.discovery(table,DAY,NOW),report)
+        value["report_sha256"]="bad";table.get_item.return_value["Item"]["data"]=json.dumps(value)
+        with self.assertRaises(ValueError):t.discovery(table,DAY,NOW)
+    def test_intake_public_only_and_exact_dedupe(self):
+        table=Mock();candidate={"url":"https://news.ycombinator.com/item?id=123","topic":"AWS","state":"REVIEW_REQUIRED","posted":NOW.isoformat()}
+        with patch.object(t.d.friday,"sales_read",return_value=([],0)),patch.object(t.d.friday,"sales_suppressed",return_value=False),patch.object(t.d.friday,"sales_action",return_value={"statusCode":200}) as action:
+            r=t.intake(table,OWNER,{"candidates":[candidate,candidate]},NOW)
+            self.assertEqual(r["staged"],1)
+            p=action.call_args.args[2]["payload"]
+            self.assertEqual((p["channel"],p["recipient"]),("PUBLIC_RESPONSE",""))
+    def test_not_migrated_no_provider_calls(self):
+        with patch.object(t.n,"CRM") as cls,patch.object(t.e,"ReadMailbox") as mail:
+            cls.return_value.summary.return_value={"state":"NOT_MIGRATED"}
+            self.assertEqual(t.tick(Mock(),Mock(),Mock(),OWNER,clock=lambda:NOW)["state"],"NOT_MIGRATED")
+            mail.assert_not_called()
+    def test_no_send_by_default_or_failed_sync(self):
+        with patch.object(t.n,"CRM") as cls,patch.object(t,"discovery",return_value=None),patch.object(t,"intake",return_value={}),patch.object(t.e,"secure_json",return_value={}),patch.object(t.e,"ReadMailbox"),patch.object(t.d,"execute") as execute:
+            cls.return_value.summary.return_value={"state":"OBSERVED"}
+            cls.return_value.sync_mail.return_value={"state":"RECORDED","held":1}
+            t.tick(Mock(),Mock(),Mock(),OWNER,confirm_sync=True,execute_approved=True,clock=lambda:NOW)
+            execute.assert_not_called()
