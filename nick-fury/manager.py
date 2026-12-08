@@ -760,6 +760,14 @@ def handler(event,context):
                 result["buyer_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
         except Exception:
             result["buyer_dispatch"]="FAILED"
+    # Optional R4.2 runtime: only dispatch a fixed scheduled action. No owner
+    # supplied by the event and no send flag. Deployment configuration owns enablement.
+    if result.get("status")=="MANAGED" and os.environ.get("DAREDEVIL_FUNCTION") and now.strftime("%H:%M") in ("08:00","12:00","16:00","19:00"):
+        try:
+            response=boto3.client("lambda").invoke(FunctionName=os.environ["DAREDEVIL_FUNCTION"],InvocationType="Event",
+                Payload=json.dumps({"action":"native_sales_tick","day":result["day"],"slot":now.strftime("%H:%M")}).encode())
+            result["daredevil_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
+        except Exception:result["daredevil_dispatch"]="FAILED"
     # Engagement must not wait behind an unrelated blocked editorial assignment.
     if result.get("status")=="MANAGED" and os.environ.get("CAPTAIN_AMERICA_FUNCTION") and now.strftime("%H:%M")>="13:00":
         try:

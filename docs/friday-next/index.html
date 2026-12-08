@@ -61,7 +61,7 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <section id="executivePanel"><div class="bar"><h2>FRIDAY · Executive overview</h2><button type="button" id="executiveRefresh">Refresh briefing</button></div>
 <p id="executiveState" role="status" class="muted">Awaiting authenticated executive report.</p><div id="executiveSummary"></div><div class="row"><button type="button" id="briefingPrompt">Ask for daily briefing</button><button type="button" id="salesPrompt">Ask for sales figures</button></div><p class="muted">Accepted ledger evidence, not live provider or Lambda health. Missing metrics are unknown. No approval or publication from chat.</p></section>
 <section id="providerCheckPanel"><h2>FRIDAY · AWS connection checks</h2><p class="muted">Owner-triggered, read-only. Verify the deployed credentials for Vision and Spider-Man. This does not generate content, verify email consent or send anything.</p><div class="row"><button type="button" id="commercialProbe">Check HubSpot & Calendly</button><button type="button" id="contentProbe">Check Gemini metadata</button></div><p id="providerCheckState" role="status" class="muted">Not checked in this session.</p><div id="providerCheckResults"></div></section><section id="contentRecoveryPanel"><h2>FRIDAY · Spider-Man recovery</h2><p class="muted">One credential retry, followed only if validation fails by one explicitly approved draft repair. Confirm free generation quota before each attempt. Private drafts only; technical review and publication approval remain required.</p><p id="contentRecoveryState" role="status">Load today’s assignments to check recovery availability.</p><button id="contentRecoveryRetry" type="button" disabled>Retry Spider-Man once</button><button id="contentRecoveryRefresh" type="button">Refresh assignment status</button></section>
-<section id="nativeCRMPanel"><div class="bar"><h2>LaunchLayer · Native CRM</h2><button type="button" id="nativeCRMRefresh">Refresh CRM</button></div><p id="nativeCRMState" role="status" class="muted">Awaiting private CRM data.</p><div id="nativeCRMReport"></div><p class="muted">Source: private native DynamoDB records. Imported contacts are not permission to send; recorded deals are not cash receipts.</p></section>
+<section id="nativeCRMPanel"><div class="bar"><h2>LaunchLayer · Native CRM</h2><button type="button" id="nativeCRMRefresh">Refresh CRM</button></div><p id="nativeCRMState" role="status" class="muted">Awaiting private CRM data.</p><div id="nativeCRMReport"></div><h3>Private migration</h3><label for="crmFile">Select the private migration JSON</label><input id="crmFile" type="file" accept=".json,application/json"><button type="button" id="crmPreview">Preview import</button><button type="button" id="crmImport" disabled>Confirm exact import</button><p id="crmImportState" role="status"></p><h3>Deals</h3><button type="button" id="crmDealsRefresh">Load companies and deals</button><div id="crmDeals"></div><p class="muted">Source: private native DynamoDB records. Imported contacts are not permission to send; recorded deals are not cash receipts.</p></section>
 <section id="salesReviewPanel"><div class="bar"><h2>FRIDAY · Sales review centre</h2><button type="button" id="salesReviewRefresh">Refresh reviews</button></div>
 <p class="muted">Private owner-reviewed drafts. Email approval is pending independent eligibility verification; no sending or submission from this screen. Verify the original request before approving. LinkedIn public posts may be queued for manual engagement; no automatic comments. Record qualification and follow-ups after approval.</p><p id="salesReviewState" role="status" class="muted">Awaiting sign-in.</p>
 <div class="row"><label for="salesSource">Public request URL</label><input id="salesSource" type="url" maxlength="200" placeholder="https://news.ycombinator.com/item?id=..."></div>
@@ -186,6 +186,7 @@ function saved(){
  try{return JSON.parse(localStorage.getItem(storageKey))}catch{return null}
 }
 function lock(message){
+ crmPending=null;el('crmFile').value='';el('crmImport').disabled=true;el('crmImportState').textContent='';el('crmDeals').replaceChildren();
  el('nativeCRMReport').replaceChildren();el('nativeCRMState').textContent='Awaiting private CRM data.';
  r56Reset();renderContentRecovery(null);el('providerCheckResults').replaceChildren();el('providerCheckState').textContent='Not checked in this session.';salesReviewReset();el('executiveSummary').replaceChildren();el('executiveState').textContent='Awaiting authenticated executive report.';el('nickFuryTasks').replaceChildren();el('nickFuryEscalations').replaceChildren();el('nickFuryState').textContent='Awaiting authenticated manager report.';el('spidermanDrafts').replaceChildren();el('spidermanState').textContent='Awaiting authenticated editorial status.';
  stopAudio();previous='';proposal=null;el('dialogue').textContent='';el('proposal').hidden=true;el('message').value='';
@@ -217,9 +218,9 @@ el('forget').onclick=async ()=>{
 };
 let ssoConfig, ssoExpiry=0, chatRevision=0, operationsAvailable=false;const ssoKey='friday.next.pkce';
 async function request(action,data={},token=access){
- if(!['status','history','ask','spiderman_status','executive_status','native_crm_status','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive'].includes(action))throw Error('This action requires the existing operational dashboard.');
+ if(!['status','history','ask','spiderman_status','executive_status','native_crm_status','native_crm_list','native_crm_import_preview','native_crm_import_commit','native_crm_deal_create','native_crm_deal_stage','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive','sales_authorize_send'].includes(action))throw Error('This action requires the existing operational dashboard.');
  if(!token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session expired'),{status:401});
- const body=action==='ask'?{action,message:data.message,revision:chatRevision}:action.startsWith('sales_')?{...data,action}:{action};
+ const body=action==='ask'?{action,message:data.message,revision:chatRevision}:(action.startsWith('sales_')||action.startsWith('native_crm_'))?{...data,action}:{action};
  const response=await fetch(ssoConfig.endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store'});
  if(!response.ok)throw Object.assign(Error((await response.json().catch(()=>({}))).error||'Request unavailable.'),{status:response.status});
  const result=await response.json();if(access!==token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session ended'),{status:401});
@@ -255,6 +256,10 @@ function renderSalesReview(report){
      await salesCall('sales_decide',{revision:salesRevision,id:item.id,decision,confirm:true})
     };card.append(btn);
    }
+  }
+  if(item.status==='APPROVED_PENDING_ELIGIBILITY'&&p.source.startsWith('nativecrm:contact:')){
+   if(item.send_authorized_at)card.append(node('p','Exact sending authorized · runtime eligibility and activation still required','muted'));
+   else{const send=node('button','Authorize exact eligible email');send.type='button';send.onclick=async()=>{if(window.confirm('Authorize the scheduled worker to send this exact email once, only if all eligibility checks pass?'))await salesCall('sales_authorize_send',{revision:salesRevision,id:item.id,confirm:true})};card.append(send)}
   }
   if(item.status==='APPROVED_MANUAL_RESPONSE'){
    const pipeline=item.pipeline||{},stage=pipeline.stage||'';
@@ -320,6 +325,39 @@ async function refreshNativeCRM(){
  }catch{if(access===token){el('nativeCRMReport').replaceChildren();el('nativeCRMState').textContent='Native CRM unavailable.'}}
  finally{button.disabled=false}
 }
+
+let crmPending=null;
+el('crmFile').onchange=()=>{crmPending=null;el('crmImport').disabled=true;el('crmImportState').textContent='Preview required.'};
+el('crmPreview').onclick=async()=>{
+ const token=access,file=el('crmFile').files[0];crmPending=null;el('crmImport').disabled=true;
+ if(!token||!file||file.size>250000){el('crmImportState').textContent='Choose a private JSON file under 250 KB.';return}
+ try{
+  const manifest=JSON.parse(await file.text());if(access!==token||file!==el('crmFile').files[0])return;
+  const p=await request('native_crm_import_preview',{manifest},token);if(access!==token||file!==el('crmFile').files[0])return;
+  crmPending={manifest,revision:p.revision,digest:p.digest,token};el('crmImportState').textContent='Preview only · resulting '+Object.entries(p.counts).map(([k,v])=>k+': '+v).join(' · ')+' · additions: '+Object.entries(p.added).map(([k,v])=>k+': '+v).join(' · ')+' · no permission inferred';el('crmImport').disabled=false;
+ }catch(e){if(access===token)el('crmImportState').textContent=e.message}
+};
+el('crmImport').onclick=async()=>{
+ const p=crmPending;if(!p||p.token!==access||!confirm('Import this exact preview into your private CRM? This does not send email.'))return;
+ crmPending=null;el('crmImport').disabled=true;
+ try{const r=await request('native_crm_import_commit',{manifest:p.manifest,revision:p.revision,digest:p.digest,confirm:true},p.token);if(access!==p.token)return;el('crmFile').value='';el('crmImportState').textContent=r.state+' · '+Object.entries(r.counts).map(([k,v])=>k+': '+v).join(' · ');await refreshNativeCRM();await refreshNativeDeals()}catch(e){if(access===p.token)el('crmImportState').textContent=e.message+' — preview again before retry.'}
+};
+async function refreshNativeDeals(){
+ const token=access;if(!token)return;
+ try{
+  const r=await request('native_crm_list',{},token);if(access!==token)return;
+  const area=el('crmDeals');area.replaceChildren();
+  if(r.state!=='OBSERVED'){area.append(node('p','Import CRM first.'));return}
+  const select=document.createElement('select');for(const c of r.companies){const op=document.createElement('option');op.value=c.id;op.textContent=c.name+' · '+c.domain;select.append(op)}
+  const create=node('button','Create qualified deal');create.type='button';create.disabled=!r.companies.length;
+  create.onclick=async()=>{const name=prompt('Deal name (only for a genuinely qualified opportunity)');if(!name)return;const amount=prompt('Proposed amount (blank if unknown)');if(amount===null)return;const currency=amount?prompt('Currency (e.g. INR)'):'';if(currency===null)return;const campaign=prompt('Exact campaign tag, if verified; otherwise blank');if(campaign===null||!confirm('Record this qualified opportunity?'))return;try{await request('native_crm_deal_create',{revision:r.revision,confirm:true,company_id:select.value,name,currency,amount:amount||null,campaign},token);await refreshNativeDeals();await refreshNativeCRM()}catch(e){if(access===token)area.append(node('p',e.message))}};
+  area.append(select,create);
+  const transitions={QUALIFIED:['DISCOVERY','LOST'],DISCOVERY:['PROPOSAL','LOST'],PROPOSAL:['WON','LOST']};
+  for(const deal of r.deals){const card=node('article','');card.append(node('strong',deal.name+' · '+deal.stage),node('p',deal.amount===null?'Value unknown':deal.currency+' '+deal.amount));for(const stage of transitions[deal.stage]||[]){const btn=node('button','Move to '+stage);btn.type='button';btn.onclick=async()=>{const note=prompt('Evidence for '+stage+' (at least 12 characters)');if(!note||!confirm('Record owner-reported stage '+stage+'?'))return;try{await request('native_crm_deal_stage',{revision:r.revision,confirm:true,id:deal.id,stage,note},token);await refreshNativeDeals();await refreshNativeCRM()}catch(e){if(access===token)card.append(node('p',e.message))}};card.append(btn)}area.append(card)}
+ }catch(e){if(access===token)el('crmDeals').replaceChildren(node('p',e.message))}
+}
+el('crmDealsRefresh').onclick=refreshNativeDeals;
+
 el('nativeCRMRefresh').onclick=refreshNativeCRM;
 el('salesReviewRefresh').onclick=()=>salesCall('sales_read');
 el('salesSave').onclick=()=>salesCall('sales_create',{revision:salesRevision,payload:{source:el('salesSource').value.trim(),channel:el('salesChannel').value,recipient:el('salesRecipient').value.trim().toLowerCase(),subject:el('salesSubject').value,body:el('salesBody').value}});
@@ -347,7 +385,7 @@ async function refreshExecutive(){
   const v=report.vision;
   summary.append(node('h3','Commercial results'));
   if(v){
-   summary.append(node('p','Vision observation '+v.observed_at+' · '+v.day+' · HubSpot '+v.crm_state+' · Calendly '+v.calendar_state,'muted'),
+   summary.append(node('p','Vision observation '+v.observed_at+' · '+v.day+' · '+(v.crm_source||'CRM')+' '+v.crm_state+' · Calendly '+v.calendar_state,'muted'),
    node('p','Closed-won deals (30-day window): '+(v.closed_won_deals??'unknown')+' · tagged wins: '+(v.matched_wins??'unknown')+' · matched active bookings: '+(v.matched_bookings??'unknown')));
    for(const [currency,amount] of Object.entries(v.attributed_deal_value||{}))summary.append(node('p',currency+' '+amount+' tagged closed-won deal value'));
    summary.append(node('p','Cash received and qualified leads unknown. No combined currency total.','muted'))
@@ -649,9 +687,9 @@ async function refreshNickFury(){
   if(visionReport){
    const details=node('details','');details.open=true;
    details.append(node('summary','Vision · commercial attribution'),node('p','Observed '+visionReport.observed_at+' · legacy campaign ledger: '+visionReport.ledger_state,'muted'));
-   const cal=visionReport.coverage.Calendly||{},crm=visionReport.coverage.HubSpot||{};
+   const cal=visionReport.coverage.Calendly||{},crm=visionReport.coverage.NativeCRM||visionReport.coverage.HubSpot||{};
    details.append(node('h3','Discovery calls'),node('p','Calendly '+(cal.state||'UNKNOWN')+' · active events: '+(cal.active_events??'unknown')+' · matched active bookings: '+(cal.matched_bookings??'unknown')));
-   details.append(node('h3','Closed-won deals'),node('p','HubSpot '+(crm.state||'UNKNOWN')+' · last 30 days: '+(crm.closed_won_deals??'unknown')+' · matched wins: '+(crm.matched_wins??'unknown')));
+   details.append(node('h3','Closed-won deals'),node('p',(visionReport.coverage.NativeCRM?'Native CRM ':'HubSpot ')+(crm.state||'UNKNOWN')+' · last 30 days: '+(crm.closed_won_deals??'unknown')+' · matched wins: '+(crm.matched_wins??'unknown')));
    if(crm.attributed_deal_value&&Object.keys(crm.attributed_deal_value).length){for(const [currency,value] of Object.entries(crm.attributed_deal_value))details.append(node('p',currency+' '+value+' · tagged deal value, not cash received'))}
    else details.append(node('p','No attributed amounts available; not a cash-receipts statement.','muted'));
    if(crm.matched_deals_missing_value!=null)details.append(node('p','Matched deals without valid amount/currency: '+crm.matched_deals_missing_value,'muted'));
