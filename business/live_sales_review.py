@@ -1,13 +1,15 @@
 """Read actual FRIDAY approval and native Gmail eligibility without writes."""
-import daredevil as d
+from r5_operator import connect,parser,run_private
 import gmail_eligibility as e
 import gmail_outbound as o
 import sales_signature as sig
-from r5_operator import connect,parser,run_private
 
-def check(table,ledger,crm,mailbox,owner,ident,clock=e.now):
+def check(table,ledger,crm,mailbox,owner,ident,clock=e.now,review_reader=None):
     try:
-        _,item,p=d.approved_review(table,owner,ident,clock)
+        if review_reader is None:
+            import daredevil as d
+            review_reader=d.approved_review
+        _,item,p=review_reader(table,owner,ident,clock)
         email=e.address(p["recipient"]);domain=email.rsplit("@",1)[1]
         cid=crm.reconcile(email,domain)["contact_id"]
         if not cid: return {"state":"HELD","reason":"CRM_CONTACT_REQUIRED","send_authorized":False}
