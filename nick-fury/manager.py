@@ -69,6 +69,24 @@ def read_result(table,day,stage):
     except (ValueError,TypeError):
         return {"status":"INVALID"}
 
+def quality_source_retryable(value,day):
+    if not isinstance(value,dict) or value.get("assignment_id")!=day+":quality" or value.get("stage")!="quality" or value.get("producer")!="Iron Man" or value.get("status")!="BLOCKED":
+        return False
+    coverage=value.get("coverage")
+    return (isinstance(coverage,dict) and bool(coverage) and all(x=="UNAVAILABLE" for x in coverage.values())
+            and (value.get("failure_stage")=="source_retrieval" or value.get("reason")=="Review blocked: ValueError")
+            and not any(k in value for k in ("recovery","review","evidence","evidence_sha256")))
+
+def quality_source_recovery_payload(table,day):
+    plan=json.loads(table.get_item(Key={"pk":key_for(day)},ConsistentRead=True).get("Item",{}).get("data","{}"))
+    tasks={t["stage"]:t for t in plan.get("tasks",[])}
+    if tasks.get("content",{}).get("status")!="COMPLETE" or tasks.get("quality",{}).get("status")!="BLOCKED":return None
+    if any(tasks.get(stage,{}).get("status")=="COMPLETE" or read_result(table,day,stage) is not None for stage in ("approval","publication")):return None
+    row=table.get_item(Key={"pk":f"nickfury#result#{day}#quality"},ConsistentRead=True).get("Item",{})
+    raw=row.get("data")
+    if row.get("status")!="BLOCKED" or not isinstance(raw,str) or len(raw)>12000 or not quality_source_retryable(json.loads(raw),day):return None
+    return {"action":"iron_man_source_recover","day":day,"prior_failure":raw}
+
 def evidence_valid(task,result,done,now):
     if not isinstance(result,dict) or result.get("assignment_id")!=task["assignment_id"] or result.get("stage")!=task["stage"]:
         return False
@@ -524,6 +542,14 @@ def handler(event,context):
                 result[stage+"_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
             except Exception:
                 result[stage+"_dispatch"]="FAILED"
+    # Recover only a pre-model source failure, once, through existing dispatch.
+    if result.get("status")=="MANAGED" and os.environ.get("IRON_MAN_FUNCTION") and stage!="quality":
+        try:
+            payload=quality_source_recovery_payload(table,result["day"])
+            if payload:
+                response=boto3.client("lambda").invoke(FunctionName=os.environ["IRON_MAN_FUNCTION"],InvocationType="Event",Payload=json.dumps(payload).encode())
+                result["quality_source_recovery"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
+        except Exception:result["quality_source_recovery"]="FAILED"
     # Four independent checkpoints; existing manager schedule and invocation role.
     if result.get("status")=="MANAGED" and os.environ.get("CAPTAIN_AMERICA_FUNCTION"):
         slot=now.strftime("%H%M")

@@ -2,6 +2,9 @@ import json
 import unittest
 from datetime import datetime
 from unittest.mock import Mock
+from urllib.request import Request
+from urllib.error import HTTPError
+from botocore.exceptions import ClientError
 import manager as m
 import spiderman as s
 import iron_man as i
@@ -52,6 +55,42 @@ class IronManTests(unittest.TestCase):
         def unavailable(url): raise OSError()
         self.assertEqual(i.run(table,DAY,START,model,unavailable,lambda:END)["status"],"BLOCKED")
         model.assert_not_called()
+    def test_redirects_and_diagnostics(self):
+        handler=i.ApprovedRedirect()
+        request=Request(i.AWS[0])
+        self.assertEqual(handler.redirect_request(request,None,302,"",{},i.AWS[1]).full_url,i.AWS[1])
+        for unsafe in ("http://docs.aws.amazon.com/wellarchitected/a","https://example.org/wellarchitected/a","https://docs.aws.amazon.com/other"):
+            self.assertIsNone(handler.redirect_request(request,None,302,"",{},unsafe))
+        def fail(url):raise HTTPError(url,302,"redirect",{},None)
+        self.assertTrue(all(r["error"]["http_status"]==302 for r in i.collect("AWS",fail)))
+    def test_source_only_recovery_once(self):
+        table,plan=setup();model=Mock(side_effect=reviewer)
+        def unavailable(url):raise OSError()
+        i.run(table,DAY,START,model,unavailable,lambda:END)
+        model.assert_not_called()
+        key="nickfury#result#"+DAY+"#quality"
+        previous=json.loads(table.rows[key]["data"])
+        previous.pop("failure_stage");previous.pop("source_errors")
+        previous["reason"]="Review blocked: ValueError"
+        prior=json.dumps(previous);table.rows[key]["data"]=prior
+        m.advance(plan,END,lambda day,stage:m.read_result(table,day,stage))
+        table.rows[m.key_for(DAY)]["data"]=json.dumps(plan)
+        self.assertEqual(m.quality_source_recovery_payload(table,DAY)["prior_failure"],prior)
+        original=table.put_item
+        def cas(Item,ConditionExpression=None,**kw):
+            vals=kw.get("ExpressionAttributeValues",{})
+            if ConditionExpression in ("#s=:blocked AND #d=:prior","#s=:running AND #d=:claimed"):
+                old=table.rows.get(Item["pk"],{})
+                status,data=(vals[":blocked"],vals[":prior"]) if ":blocked" in vals else (vals[":running"],vals[":claimed"])
+                if old.get("status")!=status or old.get("data")!=data:
+                    raise ClientError({"Error":{"Code":"ConditionalCheckFailedException"}},"PutItem")
+            return original(Item,ConditionExpression,**kw)
+        table.put_item=cas
+        self.assertEqual(i.run(table,DAY,END,model,lambda _:SOURCE,lambda:END,prior_failure=prior)["status"],"COMPLETE")
+        self.assertEqual(i.run(table,DAY,END,model,lambda _:SOURCE,lambda:END,prior_failure=prior)["status"],"ALREADY_CLAIMED")
+        model.assert_called_once()
+        self.assertEqual(json.loads(table.rows[key]["data"])["recovery"]["previous_failure"],previous)
+        self.assertIsNone(m.quality_source_recovery_payload(table,DAY))
     def test_tampered_draft_no_model(self):
         table,plan=setup();model=Mock()
         plan["tasks"][2]["result"]["drafts"][0]["copy"]="Changed draft"

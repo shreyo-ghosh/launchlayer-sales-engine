@@ -4,6 +4,7 @@ import json
 import os
 import re
 import urllib.request
+from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timedelta,timezone
 from html.parser import HTMLParser
@@ -15,9 +16,9 @@ MODEL="apac.amazon.nova-micro-v1:0"
 TTL=45*86400
 CHANNELS=("LinkedIn","Instagram","YouTube")
 # Fixed official documentation seed pages, not URLs supplied by model or content.
-AWS=("https://docs.aws.amazon.com/wellarchitected/latest/framework/welcome.html",
-     "https://docs.aws.amazon.com/wellarchitected/latest/cost-optimization-pillar/welcome.html",
-     "https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/welcome.html")
+AWS=("https://docs.aws.amazon.com/wellarchitected/latest/framework/framework.html",
+     "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost-optimization.html",
+     "https://docs.aws.amazon.com/wellarchitected/latest/framework/reliability.html")
 K8S=("https://kubernetes.io/docs/concepts/workloads/",
      "https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
      "https://kubernetes.io/docs/concepts/cluster-administration/logging/")
@@ -47,15 +48,20 @@ class VisibleText(HTMLParser):
         if not self.skip:
             self.parts.append(data)
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self,*args,**kwargs):
-        return None
+class ApprovedRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        old,new=urlsplit(req.full_url),urlsplit(newurl)
+        prefixes={"docs.aws.amazon.com":"/wellarchitected/","kubernetes.io":"/docs/","developer.hashicorp.com":"/terraform/"}
+        prefix=prefixes.get(old.hostname)
+        if not prefix or new.scheme!="https" or new.hostname!=old.hostname or new.username or new.password or new.port not in (None,443) or not new.path.startswith(prefix):
+            return None
+        return super().redirect_request(req,fp,code,msg,headers,newurl)
 
 def fetch(url):
     if url not in {u for urls in SOURCES.values() for u in urls}:
         raise ValueError("unapproved source")
     req=urllib.request.Request(url,headers={"User-Agent":"LaunchLayer-technical-review/1.0","Accept":"text/html"})
-    with urllib.request.build_opener(NoRedirect()).open(req,timeout=7) as response:
+    with urllib.request.build_opener(ApprovedRedirect()).open(req,timeout=7) as response:
         raw=response.read(1_500_001)
         if len(raw)>1_500_000:
             raise ValueError("source too large")
@@ -71,8 +77,13 @@ def collect(topic,reader):
     def one(url):
         try:
             return {"url":url,"text":reader(url),"status":"OK"}
-        except Exception:
-            return {"url":url,"status":"UNAVAILABLE"}
+        except Exception as exc:
+            error={"type":type(exc).__name__}
+            code=getattr(exc,"code",None)
+            if type(code) is int:error["http_status"]=code
+            if isinstance(exc,ValueError) and str(exc) in ("source too large","insufficient source text","unapproved source"):error["detail"]=str(exc)
+            print(json.dumps({"source":url,"status":"UNAVAILABLE","error":error}))
+            return {"url":url,"status":"UNAVAILABLE","error":error}
     with ThreadPoolExecutor(max_workers=4) as pool:
         return list(pool.map(one,urls))
 
@@ -145,32 +156,59 @@ def validate_review(output,drafts,sources):
             "sources":[{"url":s["url"],"sha256":digest(s["text"])} for s in sources],
             "limitations":"AI assessment with exact-quote verification, not independent proof of every technical claim. Owner approval remains required."}
 
-def run(table,day,now,reviewer,reader=fetch,clock=lambda:datetime.now(IST)):
+def quality_source_retryable(value,day):
+    if not isinstance(value,dict) or value.get("assignment_id")!=day+":quality" or value.get("stage")!="quality" or value.get("producer")!="Iron Man" or value.get("status")!="BLOCKED":
+        return False
+    coverage=value.get("coverage")
+    return (isinstance(coverage,dict) and bool(coverage) and all(x=="UNAVAILABLE" for x in coverage.values())
+            and (value.get("failure_stage")=="source_retrieval" or value.get("reason")=="Review blocked: ValueError")
+            and not any(k in value for k in ("recovery","review","evidence","evidence_sha256")))
+
+def run(table,day,now,reviewer,reader=fetch,clock=lambda:datetime.now(IST),prior_failure=None):
     if day!=now.astimezone(IST).date().isoformat():
         return {"status":"REJECTED"}
     row=table.get_item(Key={"pk":"nickfury#plan#"+day},ConsistentRead=True).get("Item",{})
     plan=json.loads(row.get("data","{}"))
     task=next((x for x in plan.get("tasks",[]) if x["stage"]=="quality"),{})
-    if task.get("owner")!="Iron Man" or task.get("status")!="ASSIGNED" or task.get("assignment_id")!=day+":quality":
+    recovering=prior_failure is not None
+    if task.get("owner")!="Iron Man" or task.get("status")!=("BLOCKED" if recovering else "ASSIGNED") or task.get("assignment_id")!=day+":quality":
         return {"status":"NO_ASSIGNMENT"}
     key="nickfury#result#"+day+"#quality"
     base={"assignment_id":task["assignment_id"],"stage":"quality","producer":"Iron Man"}
     expiry=int(now.timestamp())+TTL
+    condition={"ConditionExpression":"attribute_not_exists(pk)"}
+    if recovering:
+        try:
+            if not isinstance(prior_failure,str) or len(prior_failure)>12000:return {"status":"RECOVERY_REJECTED"}
+            previous=json.loads(prior_failure)
+            if not quality_source_retryable(previous,day):return {"status":"RECOVERY_REJECTED"}
+            if any(t.get("stage") in ("approval","publication") and t.get("status")=="COMPLETE" for t in plan["tasks"]):return {"status":"RECOVERY_REJECTED"}
+            accepted(plan,day)
+        except (ValueError,TypeError,KeyError):return {"status":"RECOVERY_REJECTED"}
+        base["recovery"]={"attempt":1,"kind":"source_only","previous_failure":previous,"previous_sha256":digest(previous),"requested_at":now.isoformat()}
+        condition={"ConditionExpression":"#s=:blocked AND #d=:prior","ExpressionAttributeNames":{"#s":"status","#d":"data"},"ExpressionAttributeValues":{":blocked":"BLOCKED",":prior":prior_failure}}
+    running=json.dumps(dict(base,status="RUNNING"))
     try:
-        table.put_item(Item={"pk":key,"data":json.dumps(dict(base,status="RUNNING")),"status":"RUNNING","expires":expiry},ConditionExpression="attribute_not_exists(pk)")
+        table.put_item(Item={"pk":key,"data":running,"status":"RUNNING","expires":expiry},**condition)
     except ClientError as exc:
         if exc.response["Error"]["Code"]=="ConditionalCheckFailedException":
             return {"status":"ALREADY_CLAIMED"}
         raise
     result=dict(base,status="BLOCKED")
+    failure_stage="accepted_content"
     try:
         brief,drafts,fingerprint=accepted(plan,day)
+        failure_stage="source_retrieval"
         all_sources=collect(brief["selected_signal"]["topic"],reader)
         result["coverage"]={s["url"]:s["status"] for s in all_sources}
+        result["source_errors"]={s["url"]:s["error"] for s in all_sources if "error" in s}
         sources=[s for s in all_sources if s["status"]=="OK"]
         if not sources:
             raise ValueError("no official source")
-        review=validate_review(reviewer(brief,drafts,sources),drafts,sources)
+        failure_stage="bedrock_review"
+        output=reviewer(brief,drafts,sources)
+        failure_stage="review_validation"
+        review=validate_review(output,drafts,sources)
         result["review"]=review
         if review["outcome"]=="PASS":
             e={"draft_fingerprint":fingerprint,"review_outcome":"PASS","source_urls":review["source_urls"],"review_sha256":digest(review)}
@@ -178,18 +216,24 @@ def run(table,day,now,reviewer,reader=fetch,clock=lambda:datetime.now(IST)):
         else:
             result["reason"]="Revision required; publication stays blocked"
     except Exception as exc:
-        result["reason"]="Review blocked: "+type(exc).__name__
+        result["failure_stage"]=failure_stage
+        result["reason"]="Review blocked at "+failure_stage+": "+type(exc).__name__
+        if failure_stage=="source_retrieval" and isinstance(exc,ValueError) and str(exc)=="no official source":result["reason"]+=" · no official source available"
+        if isinstance(exc,ClientError):result["provider_error_code"]=str(exc.response.get("Error",{}).get("Code","Unknown"))[:100]
     result["completed_at"]=clock().isoformat()
-    table.put_item(Item={"pk":key,"status":result["status"],"data":json.dumps(result,ensure_ascii=False),"expires":expiry},
-                   ConditionExpression="#s = :s",ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues={":s":"RUNNING"})
+    finish={"ConditionExpression":"#s = :s","ExpressionAttributeNames":{"#s":"status"},"ExpressionAttributeValues":{":s":"RUNNING"}}
+    if recovering:
+        finish={"ConditionExpression":"#s=:running AND #d=:claimed","ExpressionAttributeNames":{"#s":"status","#d":"data"},"ExpressionAttributeValues":{":running":"RUNNING",":claimed":running}}
+    table.put_item(Item={"pk":key,"status":result["status"],"data":json.dumps(result,ensure_ascii=False),"expires":expiry},**finish)
     return {"status":result["status"],"day":day,"outcome":result.get("review",{}).get("outcome"),"reason":result.get("reason")}
 
 def handler(event,context):
     import boto3
-    if not isinstance(event,dict) or set(event)!={"action","day"} or event["action"]!="iron_man_quality":
+    recovering=isinstance(event,dict) and set(event)=={"action","day","prior_failure"} and event["action"]=="iron_man_source_recover"
+    if not recovering and (not isinstance(event,dict) or set(event)!={"action","day"} or event["action"]!="iron_man_quality"):
         return {"status":"REJECTED"}
     client=boto3.client("bedrock-runtime",config=Config(retries={"total_max_attempts":1},connect_timeout=3,read_timeout=45))
     result=run(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),event["day"],datetime.now(IST),
-               lambda brief,drafts,sources:reason(client,brief,drafts,sources))
+               lambda brief,drafts,sources:reason(client,brief,drafts,sources),prior_failure=event["prior_failure"] if recovering else None)
     print(json.dumps(result))
     return result
