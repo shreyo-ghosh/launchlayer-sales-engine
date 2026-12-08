@@ -1,0 +1,2 @@
+# Durable lead handoff
+Run the existing private discovery pilot with owner-verified boards. Export with python business/lead_manifest.py --report PRIVATE_REPORT --private-output NEW_PRIVATE_MANIFEST. The output is an envelope; extract the leads array privately into a new JSON file, review each source and import through FRIDAY's exact preview and confirmation. Unidentified HN requests cannot be mapped to a company by guessing. Registry stores separate owner-reviewed evidence, not CRM companies or consent. No worker auto-write; separate IAM and source acceptance required.
