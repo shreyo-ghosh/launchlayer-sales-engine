@@ -728,7 +728,7 @@ def r5_lead_merge(existing,rows,now):
     return result
 
 def r5_money(value):
-    if not isinstance(value,str) or not re.fullmatch(r"[0-9]{1,12}(?:\\.[0-9]{1,2})?",value):raise ValueError("decimal required")
+    if not isinstance(value,str) or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?",value):raise ValueError("decimal required")
     return Decimal(value)
 
 def r5_business_operation(table,key,body,now):
