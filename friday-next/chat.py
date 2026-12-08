@@ -5,6 +5,7 @@ import os
 import re
 import time
 from datetime import datetime, timezone, timedelta
+from decimal import Decimal, InvalidOperation
 from botocore.exceptions import ClientError
 from botocore.config import Config
 
@@ -508,6 +509,146 @@ def sales_action(table,key,body,now):
         raise
     return reply(200,{"items":items,"revision":rev+1,"summary":sales_summary(items,now),"sending_enabled":False})
 
+crm_SCHEMA=1
+crm_STAGES=("QUALIFIED","DISCOVERY","PROPOSAL","WON","LOST")
+crm_LIMITS={"companies":100,"contacts":150,"deals":100,"activities":400}
+def crm_ident(kind,value):return hashlib.sha256((kind+":"+value).encode()).hexdigest()
+def crm_bounded(value,n=500):
+    if not isinstance(value,str) or len(value)>n:raise ValueError("invalid text field")
+    return value.strip()
+def crm_domain(value):
+    value=crm_bounded(value,253).lower()
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,63}",value):raise ValueError("invalid crm_domain")
+    return value
+def crm_provider_id(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",value):raise ValueError("invalid provider ID")
+    return value
+def crm_time_value(value):
+    d=datetime.fromisoformat(value)
+    if d.tzinfo is None:raise ValueError("timezone required")
+    return d.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+def crm_empty():return {"schema":crm_SCHEMA,"companies":{},"contacts":{},"deals":{},"activities":{}}
+
+def crm_address(value):
+    if not isinstance(value,str) or value!=value.strip().lower() or len(value)>254 or not SALES_EMAIL.fullmatch(value) or value.endswith("@launchlayer.in"):raise ValueError("invalid canonical recipient")
+    return value
+
+def crm_add_activity(data,raw):
+    if set(raw)!={"email","provider_id","thread_id","direction","at","subject"} or raw["direction"] not in ("OUTBOUND","INBOUND"):raise ValueError("activity fields")
+    contact=crm_ident("contact",crm_address(raw["email"]))
+    if contact not in data["contacts"]:raise ValueError("unknown activity contact")
+    pid=crm_provider_id(raw["provider_id"]);key=crm_ident("gmail",pid)
+    row={"contact_id":contact,"provider_id":pid,"thread_id":crm_provider_id(raw["thread_id"]),"direction":raw["direction"],"at":crm_time_value(raw["at"]),"subject":crm_bounded(raw["subject"],200)}
+    if key in data["activities"] and data["activities"][key]!=row:raise ValueError("activity conflict")
+    data["activities"][key]=row
+def crm_import_data(data,manifest):
+    """Explicit owner-reviewed private migration. Idempotent; conflicts abort entire batch."""
+    if set(manifest)!={"source","companies","contacts","deals","activities"} or manifest["source"] not in ("HUBSPOT_EXPORT","OWNER_REVIEWED","HUBSPOT_GMAIL_RECONCILED"):
+        raise ValueError("exact migration manifest required")
+    def add(kind,key,row):
+        if key in data[kind]:
+            if data[kind][key]!=row:raise ValueError("record conflict; reconcile privately")
+        else:data[kind][key]=row
+    for raw in manifest["companies"]:
+        if set(raw)!={"source_id","domain","name"}:raise ValueError("company fields")
+        dom=crm_domain(raw["domain"]);key=crm_ident("company",dom)
+        add("companies",key,{"domain":dom,"name":crm_bounded(raw["name"],200),"source_id":crm_provider_id(raw["source_id"]),"source":manifest["source"]})
+    for raw in manifest["contacts"]:
+        if set(raw)!={"source_id","email","domain","name","title","opt_out"} or (raw["opt_out"] is not None and type(raw["opt_out"]) is not bool):raise ValueError("contact fields")
+        dom=crm_domain(raw["domain"]);company=crm_ident("company",dom)
+        if company not in data["companies"]:raise ValueError("company missing")
+        email=crm_address(raw["email"]) if raw["email"] else None
+        if email and email.rsplit("@",1)[1]!=dom:raise ValueError("contact crm_domain mismatch")
+        key=crm_ident("contact",email or manifest["source"]+":"+crm_provider_id(raw["source_id"]))
+        row={"email":email,"company_id":company,"name":crm_bounded(raw["name"],200),"title":crm_bounded(raw["title"],200),"source_id":crm_provider_id(raw["source_id"]),"source":manifest["source"],"permission":"SUPPRESSED" if raw["opt_out"] is True else "UNKNOWN"}
+        # Re-import never overwrites local permission or erases opt-outs.
+        old=data["contacts"].get(key)
+        if old:
+            if any(old.get(k)!=v for k,v in row.items() if k!="permission"):raise ValueError("contact conflict")
+            if row["permission"]=="SUPPRESSED":old["permission"]="SUPPRESSED"
+        else:add("contacts",key,row)
+    for raw in manifest["deals"]:
+        if set(raw)!={"source_id","domain","name","stage","currency","amount","closed_at","campaign"}:raise ValueError("deal fields")
+        company=crm_ident("company",crm_domain(raw["domain"]))
+        if company not in data["companies"] or raw["stage"] not in crm_STAGES:raise ValueError("deal relationship or stage")
+        cur=crm_bounded(raw["currency"],3)
+        try:amt=Decimal(raw["amount"]) if raw["amount"] is not None else None
+        except (InvalidOperation,TypeError):raise ValueError("invalid amount")
+        if amt is not None and (not re.fullmatch("[A-Z]{3}",cur) or not amt.is_finite() or not 0<=amt<=Decimal("100000000000000")):raise ValueError("invalid amount")
+        closed=crm_time_value(raw["closed_at"]) if raw["closed_at"] else None
+        if raw["stage"]=="WON" and not closed:raise ValueError("close date required")
+        campaign=crm_bounded(raw["campaign"],80)
+        if campaign and not re.fullmatch("[a-z0-9-]{1,80}",campaign):raise ValueError("campaign")
+        key=crm_ident("deal",manifest["source"]+":"+crm_provider_id(raw["source_id"]))
+        add("deals",key,{"company_id":company,"name":crm_bounded(raw["name"],200),"stage":raw["stage"],"currency":cur,"amount":format(amt,"f") if amt is not None else None,"closed_at":closed,"campaign":campaign,"source_id":raw["source_id"],"source":manifest["source"]})
+    for raw in manifest["activities"]:
+        crm_add_activity(data,raw)
+    if any(len(data[k])>v for k,v in crm_LIMITS.items()) or len(json.dumps(data,ensure_ascii=False).encode())>200000:raise ValueError("migration capacity exceeded")
+    return data
+
+def crm_load(table,key):
+    row=table.get_item(Key={"pk":key+"#crm-v1"},ConsistentRead=True).get("Item")
+    if not row:return crm_empty(),0
+    data=json.loads(row["data"])
+    if data.get("schema")!=crm_SCHEMA or set(data)!=set(crm_empty()) or any(not isinstance(data[k],dict) or len(data[k])>n for k,n in crm_LIMITS.items()):raise ValueError("invalid CRM")
+    return data,int(row["rev"])
+
+def crm_save(table,key,data,rev,now):
+    raw=json.dumps(data,sort_keys=True,ensure_ascii=False,separators=(",",":"))
+    if len(raw.encode())>200000 or any(len(data[k])>n for k,n in crm_LIMITS.items()):raise ValueError("CRM capacity exceeded")
+    args={"Item":{"pk":key+"#crm-v1","rev":rev+1,"data":raw,"updated_at":now.isoformat()},"ConditionExpression":"attribute_not_exists(pk)" if rev==0 else "rev=:rev"}
+    if rev:args["ExpressionAttributeValues"]={":rev":rev}
+    table.put_item(**args)
+
+def crm_operation(table,key,body,now):
+    action=body["action"]
+    data,rev=crm_load(table,key)
+    if action=="native_crm_list":
+        if set(body)!={"action"}:raise ValueError("exact list request")
+        return reply(200,{"state":"OBSERVED" if rev else "NOT_MIGRATED","revision":rev,
+            "companies":[{"id":k,"name":x["name"],"domain":x["domain"]} for k,x in data["companies"].items()],
+            "deals":[{"id":k,**x} for k,x in data["deals"].items()]})
+    if action in ("native_crm_import_preview","native_crm_import_commit"):
+        fields={"action","manifest"} if action.endswith("preview") else {"action","manifest","revision","digest","confirm"}
+        if set(body)!=fields or not isinstance(body["manifest"],dict) or len(json.dumps(body["manifest"],ensure_ascii=False).encode())>250000:raise ValueError("crm_bounded private manifest required")
+        manifest=body["manifest"];review_hash=fingerprint({"manifest":manifest,"revision":rev})
+        before={k:len(data[k]) for k in crm_LIMITS}
+        result=crm_import_data(data,manifest)
+        counts={k:len(result[k]) for k in crm_LIMITS}
+        if action.endswith("preview"):
+            return reply(200,{"state":"PREVIEW","revision":rev,"digest":review_hash,"counts":counts,"added":{k:counts[k]-before[k] for k in crm_LIMITS},"permission_inferred":False})
+        if body["confirm"] is not True or type(body["revision"]) is not int or body["revision"]!=rev or body["digest"]!=review_hash:
+            return reply(409,{"error":"Exact current preview and confirmation required"})
+        crm_save(table,key,result,rev,now)
+        return reply(200,{"state":"IMPORTED","counts":counts,"revision":rev+1,"permission_inferred":False})
+    if not rev:return reply(409,{"error":"Import CRM first"})
+    if body.get("confirm") is not True or type(body.get("revision")) is not int or body["revision"]!=rev:return reply(409,{"error":"Current revision and confirmation required"})
+    if action=="native_crm_deal_create":
+        if set(body)!={"action","revision","confirm","company_id","name","currency","amount","campaign"}:raise ValueError("exact deal fields")
+        company=data["companies"].get(body["company_id"])
+        if not company:raise ValueError("unknown company")
+        name=crm_bounded(body["name"],200)
+        if not name:raise ValueError("deal name required")
+        source_id=crm_ident("owner-deal",body["company_id"]+":"+name.lower())
+        raw={"source":"OWNER_REVIEWED","companies":[],"contacts":[],"activities":[],"deals":[{"source_id":source_id,"domain":company["domain"],"name":name,"stage":"QUALIFIED","currency":body["currency"],"amount":body["amount"],"closed_at":None,"campaign":body["campaign"]}]}
+        crm_import_data(data,raw)
+    elif action=="native_crm_deal_stage":
+        if set(body)!={"action","revision","confirm","id","stage","note"}:raise ValueError("exact stage fields")
+        deal=data["deals"].get(body["id"])
+        transitions={"QUALIFIED":("DISCOVERY","LOST"),"DISCOVERY":("PROPOSAL","LOST"),"PROPOSAL":("WON","LOST")}
+        note=crm_bounded(body["note"],500)
+        if not deal or body["stage"] not in transitions.get(deal["stage"],()) or len(note)<12:raise ValueError("valid stage and evidence note required")
+        history=deal.get("history",[])
+        if len(history)>=12:raise ValueError("history limit")
+        deal["stage"]=body["stage"];deal["history"]=[*history,{"stage":body["stage"],"note":note,"at":now.isoformat(),"provenance":"OWNER_REPORTED"}]
+        if body["stage"] in ("WON","LOST"):deal["closed_at"]=now.isoformat()
+    else:raise ValueError("unknown native operation")
+    crm_save(table,key,data,rev,now)
+    return reply(200,{"state":"RECORDED","revision":rev+1,"cash_received":None})
+
+CRM_ACTIONS=("native_crm_list","native_crm_import_preview","native_crm_import_commit","native_crm_deal_create","native_crm_deal_stage")
+
+
 def native_crm_status(table,key):
     row=table.get_item(Key={"pk":key+"#crm-v1"},ConsistentRead=True).get("Item")
     if not row:return {"state":"NOT_MIGRATED"}
@@ -535,13 +676,20 @@ def handler(event, context):
     try:
         body = json.loads(event.get("body") or "{}")
         action = body.get("action")
-        if action not in ("history","ask","clear","status","spiderman_status","executive_status","native_crm_status") and action not in SALES_ACTIONS:
+        if action not in ("history","ask","clear","status","spiderman_status","executive_status","native_crm_status") and action not in SALES_ACTIONS and action not in CRM_ACTIONS:
             return reply(400,{"error":"Unknown action"})
         table = boto3.resource("dynamodb").Table(os.environ["CHAT_TABLE"])
         if action in SALES_ACTIONS:
             if event.get("requestContext",{}).get("http",{}).get("method")!="POST":
                 return reply(405,{"error":"Method not allowed"})
             return sales_action(table,key,body,datetime.now(IST))
+        if action in CRM_ACTIONS:
+            if event.get("requestContext",{}).get("http",{}).get("method")!="POST":return reply(405,{"error":"Method not allowed"})
+            try:return crm_operation(table,key,body,datetime.now(IST))
+            except ValueError:return reply(400,{"error":"Invalid CRM data or transition; no write performed"})
+            except ClientError as exc:
+                if exc.response["Error"]["Code"]=="ConditionalCheckFailedException":return reply(409,{"error":"CRM changed; preview again"})
+                raise
         if action == "native_crm_status":
             if body!={"action":"native_crm_status"}:return reply(400,{"error":"Unexpected fields"})
             return reply(200,native_crm_status(table,key))
