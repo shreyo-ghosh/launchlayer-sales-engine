@@ -234,6 +234,10 @@ class ApprovalStore:
             if not isinstance(kw.get("provider_id"),str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",kw["provider_id"]):
                 raise ValueError("invalid provider ID")
             vals[":id"]=kw["provider_id"];expr+=", provider_id=:id"
+            thread=kw.get("thread_id")
+            if thread is not None:
+                if not isinstance(thread,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",thread):raise ValueError("invalid thread ID")
+                vals[":thread"]=thread;expr+=", thread_id=:thread"
         self.table.update_item(Key={"pk":key},UpdateExpression=expr,ConditionExpression="#s=:sending AND claim_id=:claim",ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues=vals)
         return self.get(key)
 
