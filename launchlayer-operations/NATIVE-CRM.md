@@ -20,3 +20,5 @@ FRIDAY authenticated action native_crm_status returns counts only. No migration 
 
 ## Private operator reconciliation
 Run sync-mail with the same --owner to preview exact Gmail metadata, then --confirm-sync only after reviewing counts; ambiguous contacts are held and drafts are excluded. followups shows review-only due items; it never authorizes a send. The permission command requires a private JSON input with email and evidence_sha256, and --confirm-explicit-permission; use only after actual explicit permission is independently established, not on public-address discovery. Confirmed native sends attempt to persist a CRM activity; if the CRM write fails, the send remains confirmed and the activity is held for reconciliation, never resending. 
+
+The combined HUBSPOT_GMAIL_RECONCILED manifest preserves source IDs for contacts and exact Gmail message and thread IDs. Named HubSpot contacts without confirmed mailbox addresses remain separate from observed recipient addresses, preventing false identity merges. FRIDAY exposes a private Native CRM summary panel; no customer data is embedded in the public page.

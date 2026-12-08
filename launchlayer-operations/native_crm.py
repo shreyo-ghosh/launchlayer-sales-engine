@@ -36,7 +36,7 @@ def provider_id(value):
 def time_value(value):
     d=datetime.fromisoformat(value)
     if d.tzinfo is None:raise ValueError("timezone required")
-    return d.astimezone(timezone.utc).isoformat()
+    return d.astimezone(timezone.utc).replace(microsecond=0).isoformat()
 def empty():return {"schema":SCHEMA,"companies":{},"contacts":{},"deals":{},"activities":{}}
 class CRM:
     sub=SUB
@@ -59,7 +59,7 @@ class CRM:
         self.table.put_item(**kwargs)
     def import_manifest(self,manifest,*,confirm=False):
         """Explicit owner-reviewed private migration. Idempotent; conflicts abort entire batch."""
-        if set(manifest)!={"source","companies","contacts","deals","activities"} or manifest["source"] not in ("HUBSPOT_EXPORT","OWNER_REVIEWED"):
+        if set(manifest)!={"source","companies","contacts","deals","activities"} or manifest["source"] not in ("HUBSPOT_EXPORT","OWNER_REVIEWED","HUBSPOT_GMAIL_RECONCILED"):
             raise ValueError("exact migration manifest required")
         data,rev=self.read()
         def add(kind,key,row):
