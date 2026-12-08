@@ -15,6 +15,15 @@ class FlowHandoffTests(unittest.TestCase):
         self.assertEqual(packet["project_name"],"Launch layer")
         self.assertEqual(packet["quality_threshold"],95)
         self.assertEqual(packet["creative_standard"],"launchlayer-engineering-dialogue-v1")
+        contract=packet["production_contract"]
+        self.assertEqual([x["id"] for x in contract["shots"]],["hook","diagnosis","mechanism","action","close"])
+        self.assertEqual(contract["generation_budget"]["proposed_daily_cap"],50)
+        self.assertTrue(contract["generation_budget"]["stop_if_balance_or_cost_unknown"])
+        self.assertTrue(contract["generation_budget"]["monthly_reserve_requires_owner_approval"])
+        self.assertEqual(contract["postproduction"]["width"],1080)
+        self.assertEqual(contract["postproduction"]["true_peak_max_dbtp"],-1)
+        self.assertEqual(len(contract["destinations"]),3)
+        self.assertTrue(contract["quality"]["exact_asset_review"])
         for requirement in ("two recurring original engineering specialists","speaker-specific name labels","AI that ships. Spend that drops.","launchlayer.in","1080x1920","-1 dBTP","score >=95"):
             self.assertIn(requirement,packet["prompt"])
         self.assertFalse(packet["paid_api_allowed"])

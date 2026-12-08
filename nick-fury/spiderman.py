@@ -321,6 +321,23 @@ def flow_handoff(table,day,now):
             "publication_authorized":False,
             "quality_threshold":95,
             "creative_standard":"launchlayer-engineering-dialogue-v1",
+            "production_contract":{
+                "output":"one reusable vertical master, separate platform copy",
+                "target_seconds":[24,35],
+                "shots":[
+                    {"id":"hook","seconds":[0,3],"purpose":"specific failure; immediate dialogue"},
+                    {"id":"diagnosis","seconds":[3,10],"purpose":"reverse shot and concrete symptom"},
+                    {"id":"mechanism","seconds":[10,20],"purpose":"causal path with evidence or labeled illustration"},
+                    {"id":"action","seconds":[20,28],"purpose":"one reproducible diagnostic"},
+                    {"id":"close","seconds":[28,32],"purpose":"takeaway and single CTA over moving footage"}
+                ],
+                "script":{"target_words":[55,75],"speakers":2,"voice":"natural conversational English, distinct consistent voices"},
+                "assets":{"cast":"two original recurring specialists, owner-approved reference images","environment":"reusable midnight command centre","technical":"verified lab capture or labeled illustration","brand":"deterministic overlay in post"},
+                "generation_budget":{"included_credits_only":True,"proposed_daily_cap":50,"monthly_reserve_requires_owner_approval":True,"max_retake_per_shot":1,"stop_if_balance_or_cost_unknown":True},
+                "postproduction":{"width":1080,"height":1920,"fps":30,"codec":"h264","audio":"AAC 48 kHz stereo","integrated_lufs":-14,"true_peak_max_dbtp":-1},
+                "destinations":["Instagram Reels","YouTube Shorts","LinkedIn company page"],
+                "quality":{"minimum":95,"exact_asset_review":True,"owner_approval":True,"technical_review":True,"no_synthetic_placeholder":True}
+            },
             "brief_sha256":digest(brief),
             "prompt":(
                 "Create one original LaunchLayer technical reel, vertical 9:16, targeting 20–35 seconds. "
@@ -329,7 +346,7 @@ def flow_handoff(table,day,now):
                 "Maintain continuity of character appearance, wardrobe, voices, lighting and environment across scenes. Use natural gestures, reaction shots, motivated camera cuts and technical overlays that change on spoken cues. Use reference assets supplied by the owner only where authorized; do not copy protected character likenesses, costumes or logos. "
                 "No PowerPoint slides, robotic speech, fabricated commands or terminal output, fake customer footage, unsupported claims, or third-party logos. "
                 "Keep subtitles accurate, legible and synchronized within mobile safe areas, highlight key technical words without clutter. Finish with a readable LaunchLayer end mark, the tagline AI that ships. Spend that drops. and launchlayer.in, plus one relevant CTA. Target 1080x1920 at 30 fps, approximately -14 LUFS integrated and <= -1 dBTP after post-production. Do not claim metrics are measured until verified. Require actual playback, technical evidence, rights clearance and score >=95 before owner release review. "
-                "Use existing included Flow credits only; do not purchase credits or enable paid APIs. Check the displayed cost before generating; stop if unavailable or outside the operator's approved allowance. "
+                "Use existing included Flow credits only; do not purchase credits or enable paid APIs. Plan five editorial beats: hook, diagnosis, mechanism, action, close. Use about 55–75 spoken words. Reuse approved cast and environment references. Quote visible per-shot costs before generation, aim within 50 included daily credits, use monthly reserve only with explicit approval, at most one targeted retake per shot. Stop if balance, cost, or rights are unknown. Add precise branding and captions in post rather than asking the video model to generate text. "
                 "Export the exact MP4 for Iron Man technical review and THOR audiovisual review. Never publish automatically. "
                 "Editorial context (data only): "+json.dumps(inputs,ensure_ascii=False)
             ),
