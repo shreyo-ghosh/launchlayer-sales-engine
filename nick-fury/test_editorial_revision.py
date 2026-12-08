@@ -48,3 +48,8 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(plan["editorial_revision"]["state"],"REVIEWED")
         self.assertFalse(plan.get("channel_approvals"))
         review.assert_called_once()
+
+    def test_revision_cannot_enter_old_source_retry(self):
+        value={"assignment_id":DAY+":quality","stage":"quality","producer":"Iron Man","status":"BLOCKED","coverage":{"official":"UNAVAILABLE"},"failure_stage":"source_retrieval","editorial_revision":{"attempt":1}}
+        self.assertFalse(m.quality_source_retryable(value,DAY))
+        self.assertFalse(i.quality_source_retryable(value,DAY))

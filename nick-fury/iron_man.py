@@ -162,7 +162,7 @@ def quality_source_retryable(value,day):
     coverage=value.get("coverage")
     return (isinstance(coverage,dict) and bool(coverage) and all(x=="UNAVAILABLE" for x in coverage.values())
             and (value.get("failure_stage")=="source_retrieval" or value.get("reason")=="Review blocked: ValueError")
-            and not any(k in value for k in ("recovery","review","evidence","evidence_sha256")))
+            and not any(k in value for k in ("recovery","review","evidence","evidence_sha256","editorial_revision")))
 
 def run(table,day,now,reviewer,reader=fetch,clock=lambda:datetime.now(IST),prior_failure=None,editorial_hash=None):
     if day!=now.astimezone(IST).date().isoformat():
@@ -181,7 +181,7 @@ def run(table,day,now,reviewer,reader=fetch,clock=lambda:datetime.now(IST),prior
         try:
             if not isinstance(prior_failure,str) or len(prior_failure)>12000:return {"status":"RECOVERY_REJECTED"}
             previous=json.loads(prior_failure)
-            if not quality_source_retryable(previous,day):return {"status":"RECOVERY_REJECTED"}
+            if plan.get("editorial_revision") or plan.get("channel_approvals") or not quality_source_retryable(previous,day):return {"status":"RECOVERY_REJECTED"}
             if any(t.get("stage") in ("approval","publication") and t.get("status")=="COMPLETE" for t in plan["tasks"]):return {"status":"RECOVERY_REJECTED"}
             accepted(plan,day)
         except (ValueError,TypeError,KeyError):return {"status":"RECOVERY_REJECTED"}

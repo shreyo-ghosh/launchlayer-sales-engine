@@ -75,11 +75,12 @@ def quality_source_retryable(value,day):
     coverage=value.get("coverage")
     return (isinstance(coverage,dict) and bool(coverage) and all(x=="UNAVAILABLE" for x in coverage.values())
             and (value.get("failure_stage")=="source_retrieval" or value.get("reason")=="Review blocked: ValueError")
-            and not any(k in value for k in ("recovery","review","evidence","evidence_sha256")))
+            and not any(k in value for k in ("recovery","review","evidence","evidence_sha256","editorial_revision")))
 
 def quality_source_recovery_payload(table,day):
     plan=json.loads(table.get_item(Key={"pk":key_for(day)},ConsistentRead=True).get("Item",{}).get("data","{}"))
     tasks={t["stage"]:t for t in plan.get("tasks",[])}
+    if plan.get("editorial_revision") or plan.get("channel_approvals"):return None
     if tasks.get("content",{}).get("status")!="COMPLETE" or tasks.get("quality",{}).get("status")!="BLOCKED":return None
     if any(tasks.get(stage,{}).get("status")=="COMPLETE" or read_result(table,day,stage) is not None for stage in ("approval","publication")):return None
     row=table.get_item(Key={"pk":f"nickfury#result#{day}#quality"},ConsistentRead=True).get("Item",{})
@@ -380,6 +381,7 @@ def channel_readiness(plan):
 
 def revision_request(table,body,now):
     day=now.date().isoformat()
+    if now.strftime("%H:%M")>="18:30":return api_reply(409,{"error":"Same-day revision window closed; next campaign retains findings"})
     if set(body)!={"action","day","review_sha256","confirm_free_tier"} or body.get("day")!=day or body.get("confirm_free_tier") is not True or not valid_hash(body.get("review_sha256")):
         return api_reply(400,{"error":"Exact review and free-tier confirmation required"})
     row=table.get_item(Key={"pk":key_for(day)},ConsistentRead=True).get("Item",{})
