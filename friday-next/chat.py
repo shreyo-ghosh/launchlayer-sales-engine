@@ -295,7 +295,7 @@ def read_operations(db):
 # existing user#* IAM scope is sufficient. No provider credentials or sends.
 SALES_TTL=45*86400
 SALES_LIMIT=30
-SALES_ACTIONS={"sales_read","sales_create","sales_decide","sales_track","sales_score","sales_followup","sales_stop","sales_crm_link","sales_archive"}
+SALES_ACTIONS={"sales_read","sales_create","sales_decide","sales_track","sales_score","sales_followup","sales_stop","sales_crm_link","sales_archive","sales_authorize_send"}
 SALES_WEIGHTS={"buying_intent":30,"service_fit":25,"decision_maker":15,"urgency":15,"commercial_potential":10,"company_verified":5}
 SALES_TERMINAL={"DISQUALIFIED","WON","LOST"}
 SALES_URL=re.compile(r"https://(?:news\.ycombinator\.com/item\?id=[0-9]{1,12}|www\.find-tender\.service\.gov\.uk/Notice/[0-9]{6}-[0-9]{4})")
@@ -423,6 +423,19 @@ def sales_action(table,key,body,now):
         item["status"]="REJECTED" if body["decision"]=="REJECT" else ("APPROVED_PENDING_ELIGIBILITY" if item["payload"]["channel"]=="EMAIL_DRAFT" else "APPROVED_MANUAL_RESPONSE")
         item["decided_at"]=now.isoformat()
         item["decided_by"]=MAILBOX
+    elif action=="sales_authorize_send":
+        if set(body)!={"action","revision","id","confirm"} or body.get("confirm") is not True or not isinstance(body.get("id"),str) or not SALES_ID.fullmatch(body["id"]):
+            return reply(400,{"error":"Exact sending authorization required"})
+        item=next((x for x in items if x["id"]==body["id"]),None)
+        if not item or item.get("stop") or item["status"]!="APPROVED_PENDING_ELIGIBILITY" or item.get("decided_by")!=MAILBOX or fingerprint(item["payload"])!=item["id"] or not item["payload"]["source"].startswith("nativecrm:contact:"):
+            return reply(409,{"error":"Approved exact native email required"})
+        if not timedelta(0)<=now-datetime.fromisoformat(item["decided_at"])<=timedelta(hours=24):
+            return reply(409,{"error":"Approval expired"})
+        if item.get("send_authorized_at"):
+            return reply(409,{"error":"Sending authorization already recorded; no reauthorization"})
+        item["send_authorized_at"]=now.isoformat()
+        item["send_authorized_by"]=MAILBOX
+        item["send_authorized_hash"]=item["id"]
     elif action=="sales_track":
         if set(body)!={"action","revision","id","stage","note","follow_up","confirm"} or body.get("confirm") is not True or not isinstance(body.get("id"),str) or not SALES_ID.fullmatch(body["id"]):
             return reply(400,{"error":"Exact confirmed tracking update required"})

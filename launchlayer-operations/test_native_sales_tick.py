@@ -45,3 +45,13 @@ class NativeTickTests(unittest.TestCase):
             mail.clear_history.return_value=False
             self.assertEqual(t.prepare_contacts(crm,Mock(),ledger,mail,OWNER,NOW)["staged"],0)
             self.assertEqual(stage.call_count,1)
+    def test_review_only_approval_is_not_scheduled_send_authorization(self):
+        item={"status":"APPROVED_PENDING_ELIGIBILITY","id":"a"*64}
+        with patch.object(t.n,"CRM") as cls,patch.object(t,"discovery",return_value=None),patch.object(t,"intake",return_value={}),patch.object(t.e,"secure_json",return_value={}),patch.object(t.e,"ReadMailbox"),patch.object(t,"followups",return_value={}),patch.object(t,"prepare_contacts",return_value={}),patch.object(t.d.friday,"sales_read",return_value=([item],1)),patch.object(t.d,"execute") as execute:
+            cls.return_value.summary.return_value={"state":"OBSERVED"}
+            cls.return_value.sync_mail.return_value={"state":"RECORDED","held":0}
+            t.tick(Mock(),Mock(),Mock(),OWNER,confirm_sync=True,execute_approved=True,clock=lambda:NOW)
+            execute.assert_not_called()
+            item.update(send_authorized_by=t.o.MAILBOX,send_authorized_hash=item["id"],send_authorized_at=NOW.isoformat())
+            execute.return_value={"status":"SENT"}
+            self.assertEqual(t.tick(Mock(),Mock(),Mock(),OWNER,confirm_sync=True,execute_approved=True,clock=lambda:NOW)["sent"],1)

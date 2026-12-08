@@ -218,7 +218,7 @@ el('forget').onclick=async ()=>{
 };
 let ssoConfig, ssoExpiry=0, chatRevision=0, operationsAvailable=false;const ssoKey='friday.next.pkce';
 async function request(action,data={},token=access){
- if(!['status','history','ask','spiderman_status','executive_status','native_crm_status','native_crm_list','native_crm_import_preview','native_crm_import_commit','native_crm_deal_create','native_crm_deal_stage','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive'].includes(action))throw Error('This action requires the existing operational dashboard.');
+ if(!['status','history','ask','spiderman_status','executive_status','native_crm_status','native_crm_list','native_crm_import_preview','native_crm_import_commit','native_crm_deal_create','native_crm_deal_stage','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive','sales_authorize_send'].includes(action))throw Error('This action requires the existing operational dashboard.');
  if(!token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session expired'),{status:401});
  const body=action==='ask'?{action,message:data.message,revision:chatRevision}:(action.startsWith('sales_')||action.startsWith('native_crm_'))?{...data,action}:{action};
  const response=await fetch(ssoConfig.endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store'});
@@ -256,6 +256,10 @@ function renderSalesReview(report){
      await salesCall('sales_decide',{revision:salesRevision,id:item.id,decision,confirm:true})
     };card.append(btn);
    }
+  }
+  if(item.status==='APPROVED_PENDING_ELIGIBILITY'&&p.source.startsWith('nativecrm:contact:')){
+   if(item.send_authorized_at)card.append(node('p','Exact sending authorized · runtime eligibility and activation still required','muted'));
+   else{const send=node('button','Authorize exact eligible email');send.type='button';send.onclick=async()=>{if(window.confirm('Authorize the scheduled worker to send this exact email once, only if all eligibility checks pass?'))await salesCall('sales_authorize_send',{revision:salesRevision,id:item.id,confirm:true})};card.append(send)}
   }
   if(item.status==='APPROVED_MANUAL_RESPONSE'){
    const pipeline=item.pipeline||{},stage=pipeline.stage||'';

@@ -118,7 +118,7 @@ def tick(table,ledger,ssm,owner,*,confirm_sync=False,execute_approved=False,cloc
     sent=0;held=0;uncertain=0
     if execute_approved is True and sync.get("state")=="RECORDED" and not sync.get("held"):
         items,_=d.friday.sales_read(table,owner,now)
-        for item in [x for x in items if x["status"]=="APPROVED_PENDING_ELIGIBILITY"][:5]:
+        for item in [x for x in items if x["status"]=="APPROVED_PENDING_ELIGIBILITY" and x.get("send_authorized_by")==o.MAILBOX and x.get("send_authorized_hash")==x["id"] and e.fresh(x.get("send_authorized_at"),e.MAX_APPROVAL_AGE,lambda:now)][:5]:
             try:
                 r=d.execute(ledger,table,ssm,owner,item["id"],enabled=True)
                 if r.get("status")=="SENT":sent+=1
