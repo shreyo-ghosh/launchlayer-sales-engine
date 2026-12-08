@@ -69,7 +69,8 @@ def readiness(api):
                           "quota_scope":monthly.get("scope") if monthly.get("scope") in ("account","connection") else "unknown",
                           "scheduled_remaining":ctx.get("quotas",{}).get("scheduledPosts",{}).get("remaining"),
                           "ready":active and ctx.get("features",{}).get("publishing") is True and type(remaining) is int and remaining>0,
-                          "media_status":"TEXT_SUPPORTED" if channel=="LinkedIn" else "RENDERED_VIDEO_REQUIRED"}
+                          "media_status":"TEXT_SUPPORTED" if channel=="LinkedIn" else "RENDERED_VIDEO_REQUIRED",
+                          "final_media_gate":"NOT_REQUIRED_TEXT" if channel=="LinkedIn" else "HELD_FINAL_ASSET_REVIEW","video_publication_authorized":False}
     return results
 
 def current_plan(table,day):
