@@ -201,8 +201,104 @@ def run(table,day,now,collectors,clock=lambda:datetime.now(IST)):
     return {"status":result["status"],"day":day,"coverage":report.get("coverage",{}),"buyer_candidates":report.get("buyer_candidates"),
             "review_queue":len(report.get("candidates",[])),"replies_sent":0,"reason":result.get("reason")}
 
+# Independent native metrics checkpoints, within the existing specialist
+# engagement-result IAM scope. No comments, uploads, replies or model calls.
+ANALYTICS_SLOTS=("0700","1100","1500","1930")
+def metric(value):
+    if type(value) is int and 0<=value<=10**15:return value
+    if isinstance(value,str) and re.fullmatch(r"[0-9]{1,15}",value):return int(value)
+    return None
+
+def metrics_youtube(ssm,now,read=request):
+    config=json.loads(secure(ssm,"/launchlayer/youtube/oauth"))
+    form={k:config[k] for k in ("client_id","client_secret","refresh_token")}
+    token=read("https://oauth2.googleapis.com/token",form={**form,"grant_type":"refresh_token"})["access_token"]
+    def get(path,params):return read(YT_BASE+path+"?"+urlencode(params),token)
+    channels=get("channels",{"part":"id,statistics,contentDetails","mine":"true"})["items"]
+    if [x["id"] for x in channels]!=[CHANNEL]:raise ValueError("wrong YouTube account")
+    channel=channels[0];stats=channel["statistics"]
+    account={k:metric(stats.get(v)) for k,v in (("subscribers","subscriberCount"),("views","viewCount"),("video_count","videoCount"))}
+    if stats.get("hiddenSubscriberCount") is True:account["subscribers"]=None
+    uploads=channel["contentDetails"]["relatedPlaylists"]["uploads"]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",uploads):raise ValueError("invalid upload playlist")
+    page=get("playlistItems",{"part":"contentDetails","playlistId":uploads,"maxResults":10})
+    ids=list(dict.fromkeys(x["contentDetails"]["videoId"] for x in page["items"]))
+    if len(ids)>10 or not all(re.fullmatch(r"[A-Za-z0-9_-]{11}",i) for i in ids):raise ValueError("invalid videos")
+    rows=[]
+    if ids:
+        videos=get("videos",{"part":"snippet,statistics,status","id":",".join(ids)})["items"]
+        for item in videos:
+            if item["id"] not in ids or item["snippet"]["channelId"]!=CHANNEL:raise ValueError("wrong video")
+            if item["status"]["privacyStatus"]!="public" or item["status"].get("uploadStatus")!="processed":continue
+            s=item.get("statistics",{})
+            rows.append({"id":item["id"],"title":item["snippet"]["title"][:160],
+                         "published":item["snippet"]["publishedAt"],"format":"VIDEO_UNCLASSIFIED",
+                         "metrics":{k:metric(s.get(v)) for k,v in (("views","viewCount"),("likes","likeCount"),("comments","commentCount"))}})
+    return {"state":"PARTIAL" if page.get("nextPageToken") else "OBSERVED","account":account,"posts":rows,
+            "scope":"Channel cumulative counters; latest ten upload entries, public processed videos only; no retention or watch time."}
+
+def metrics_instagram(ssm,now,read=request):
+    token=secure(ssm,"/launchlayer/instagram/access-token")
+    def get(path,params):return read(IG_BASE+path+"?"+urlencode(params),token)
+    actor=get("me",{"fields":"user_id,username,followers_count,media_count"})
+    if str(actor["user_id"])!=IG_ACTOR or actor["username"].casefold()!="launchlayer.tech":raise ValueError("wrong Instagram account")
+    page=get(IG_ACTOR+"/media",{"fields":"id,username,timestamp,media_type,media_product_type,caption,like_count,comments_count","limit":5})
+    partial=bool(page.get("paging",{}).get("next"))
+    def one(item):
+        ident=str(item.get("id",""))
+        if not re.fullmatch(r"[0-9]+",ident) or item.get("username","").casefold()!="launchlayer.tech":return None
+        counters={"likes":metric(item.get("like_count")),"comments":metric(item.get("comments_count"))}
+        # Query supported insights individually: one unsupported metric does not
+        # discard the rest. No substitute for absent counts.
+        for name in ("reach","saved","shares","views"):
+            counters[name]=None
+            try:
+                result=get(ident+"/insights",{"metric":name})
+                matches=[x for x in result["data"] if x.get("name")==name and x.get("period") in ("lifetime",None)]
+                if len(matches)==1 and len(matches[0].get("values",[]))==1:
+                    counters[name]=metric(matches[0]["values"][0].get("value"))
+            except Exception:pass
+        return {"id":ident,"title":re.sub(r"(?i)https?://\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}","[redacted]",str(item.get("caption") or ""))[:160],
+                "published":item.get("timestamp"),"format":item.get("media_product_type") or item.get("media_type") or "UNKNOWN","metrics":counters}
+    with ThreadPoolExecutor(max_workers=5) as pool:rows=[x for x in pool.map(one,page["data"][:5]) if x]
+    partial=partial or len(rows)!=len(page["data"]) or any(v is None for x in rows for v in x["metrics"].values())
+    return {"state":"PARTIAL" if partial else "OBSERVED","account":{"followers":metric(actor.get("followers_count")),"media_count":metric(actor.get("media_count"))},
+            "posts":rows,"scope":"Latest five media entries; cumulative counters and available lifetime Insights. Missing fields are unknown."}
+
+def analytics_run(table,day,slot,now,collectors,clock=lambda:datetime.now(IST)):
+    local=now.astimezone(IST)
+    if day!=local.date().isoformat() or slot not in ANALYTICS_SLOTS:return {"status":"REJECTED"}
+    start=datetime.fromisoformat(day+"T"+slot[:2]+":"+slot[2:]+":00+05:30")
+    if not timedelta(0)<=local-start<timedelta(minutes=30):return {"status":"OUTSIDE_CHECKPOINT"}
+    # This is NOT the daily community-review result. A distinct suffix under
+    # the existing engagement result namespace keeps the permission bounded.
+    key="nickfury#result#"+day+"#analytics-"+slot+"#engagement"
+    expiry=int(now.timestamp())+TTL
+    base={"day":day,"slot":slot,"producer":"Captain America","kind":"native_social_metrics_v1"}
+    try:table.put_item(Item={"pk":key,"status":"RUNNING","data":json.dumps(base),"expires":expiry},ConditionExpression="attribute_not_exists(pk)")
+    except ClientError as exc:
+        if exc.response["Error"]["Code"]=="ConditionalCheckFailedException":return {"status":"ALREADY_CLAIMED"}
+        raise
+    def guarded(item):
+        ch,fn=item
+        try:return ch,fn(now)
+        except Exception as exc:
+            code=getattr(exc,"code",None)
+            return ch,{"state":"UNAVAILABLE","reason":type(exc).__name__,"http_status":code if type(code) is int and 400<=code<=599 else None,"account":{},"posts":[]}
+    with ThreadPoolExecutor(max_workers=2) as pool:channels=dict(pool.map(guarded,collectors.items()))
+    channels["LinkedIn"]={"state":"NOT_CONNECTED","reason":"Native company analytics credential not accessible to this runtime","account":{},"posts":[]}
+    report={**base,"observed_at":now.isoformat(),"completed_at":clock().isoformat(),"channels":channels}
+    state="OBSERVED" if any(x["state"] in ("OBSERVED","PARTIAL") for x in channels.values()) else "BLOCKED"
+    record={**base,"status":state,"report":report,"report_sha256":digest(report)}
+    table.put_item(Item={"pk":key,"status":state,"data":json.dumps(record,ensure_ascii=False),"expires":expiry},ConditionExpression="#s=:running",ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues={":running":"RUNNING"})
+    return {"status":state,"day":day,"slot":slot,"coverage":{k:v["state"] for k,v in channels.items()}}
+
 def handler(event,context):
     import boto3
+    if isinstance(event,dict) and set(event)=={"action","day","slot"} and event["action"]=="captain_america_analytics":
+        ssm=boto3.client("ssm")
+        result=analytics_run(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),event["day"],event["slot"],datetime.now(IST),{"YouTube":lambda n:metrics_youtube(ssm,n),"Instagram":lambda n:metrics_instagram(ssm,n)})
+        print(json.dumps(result));return result
     if not isinstance(event,dict) or set(event)!={"action","day"} or event["action"]!="captain_america_engagement":
         return {"status":"REJECTED"}
     ssm=boto3.client("ssm")

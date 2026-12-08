@@ -90,6 +90,18 @@ def performance_history(table,now):
             continue
     return observations[:18]
 
+def social_history(plan,now):
+    value=plan.get("previous_day_social")
+    day=(now.astimezone(IST).date()-timedelta(days=1)).isoformat()
+    if not isinstance(value,dict) or value.get("day")!=day or value.get("expected")!=4:return []
+    out=[]
+    for channel in CHANNELS:
+        source=value.get("channels",{}).get(channel,{})
+        if source.get("state") not in ("OBSERVED","PARTIAL") or not 1<=source.get("observed_checkpoints",0)<=4:continue
+        # Source is manager-validated, same-slot comparison, or baseline only.
+        out.append({"kind":"native_social_checkpoint_summary","day":day,"channel":channel,**source})
+    return out
+
 def bounded_text(value,limit):
     if not isinstance(value,str) or not 5<=len(value.strip())<=limit or re.search(r"https?://|www\.|@|[<>]|\bguarantee(?:d|s)?\b|\d+\s*%|(?:₹|\$)\s*\d",value,re.I):
         raise ValueError("invalid strategy text")
@@ -103,6 +115,7 @@ def model_strategy(client,signals,history):
         "experiment_hypothesis, history_indices (array of integer indices actually used). "
         "Use only supplied evidence; headline is not proof of underlying claims. Audience and service offer are supplied for each signal. "
         "No fabricated results, pricing, guarantees, links, personal data or unsupported statistics. If no performance data, history_indices must be empty. "
+        "Use yesterday native_social_checkpoint_summary records when available: cite at least one in history_indices and adapt channel_directions for each observed channel. Compare same-slot deltas only; lifetime metrics are baselines. Do not compare raw metrics across platforms or formats; negative changes may be counter corrections. Keep business inquiries primary. "
         "Compare only similar channel, format and observation windows; the supplied metrics may not establish causality. "
         "Each prose field 5-350 characters; CTA must be a single low-pressure question. "
         "Inputs: "+json.dumps({"options":options,"history":[dict(x,index=i) for i,x in enumerate(history)]},ensure_ascii=False))
@@ -129,6 +142,9 @@ def brief_from(research,now,reasoner,history=()):
     used=choice["history_indices"]
     if not isinstance(used,list) or not all(type(i) is int and 0<=i<len(history) for i in used) or len(set(used))!=len(used):
         raise ValueError("unobserved performance references")
+    native=[i for i,x in enumerate(history) if x.get("kind")=="native_social_checkpoint_summary"]
+    if native and not any(i in native for i in used):
+        raise ValueError("strategy must reference observed native performance")
     dirs=choice["channel_directions"]
     if not isinstance(dirs,dict) or set(dirs)!=set(CHANNELS):
         raise ValueError("missing channel")
@@ -154,7 +170,7 @@ def brief_from(research,now,reasoner,history=()):
                        "Community interest is not proof of purchase intent",
                        "Underlying claims require Iron Man source verification",
                        "No invented client stories, numerical savings, pricing or delivery guarantees",
-                       "Competitor and native social data unavailable unless separately connected"],
+                       "Native social measurements are bounded observations, not causal evidence; missing data is unknown"],
         "coverage":report.get("coverage",{}),"buyer_candidates_count":len(report.get("buyer_candidates",[]))
     }
 
@@ -182,7 +198,7 @@ def run(table,day,now,clock=lambda:datetime.now(IST),reasoner=None):
     try:
         if reasoner is None:
             raise ValueError("AI reasoner unavailable")
-        history=performance_history(table,now)
+        history=social_history(plan,now)+performance_history(table,now)
         brief=brief_from(research["result"],now,reasoner,history)
         e={k:brief[k] for k in ("audience","offer","campaign_objective","research_sha256")}
         e["brief_sha256"]=digest(brief)

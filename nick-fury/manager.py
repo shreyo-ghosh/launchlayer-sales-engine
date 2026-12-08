@@ -270,6 +270,86 @@ def diagnostics(table,now):
                 out.append({"day":day,"agent":owner,"status":"UNAVAILABLE"})
     return out
 
+ANALYTICS_SLOTS=("0700","1100","1500","1930")
+SOCIAL_CHANNELS=("LinkedIn","Instagram","YouTube")
+def analytics_key(day,slot):
+    return "nickfury#result#"+day+"#analytics-"+slot+"#engagement"
+
+def analytics_observation(table,day,slot):
+    row=table.get_item(Key={"pk":analytics_key(day,slot)},ConsistentRead=True).get("Item",{})
+    if not row:return {"state":"NOT_RUN"}
+    if row.get("status")=="RUNNING":return {"state":"RUNNING"}
+    value=json.loads(row["data"]);report=value.get("report")
+    if value.get("producer")!="Captain America" or value.get("kind")!="native_social_metrics_v1" or value.get("day")!=day or value.get("slot")!=slot or value.get("status") not in ("OBSERVED","BLOCKED") or row.get("status")!=value["status"] or not isinstance(report,dict) or digest(report)!=value.get("report_sha256"):
+        return {"state":"EVIDENCE_REJECTED"}
+    if report.get("day")!=day or report.get("slot")!=slot or report.get("producer")!="Captain America" or report.get("kind")!="native_social_metrics_v1":return {"state":"EVIDENCE_REJECTED"}
+    start=datetime.fromisoformat(day+"T"+slot[:2]+":"+slot[2:]+":00+05:30")
+    observed=datetime.fromisoformat(report["observed_at"])
+    if observed.utcoffset() is None or not timedelta(0)<=observed-start<timedelta(minutes=30):return {"state":"EVIDENCE_REJECTED"}
+    return {"state":value["status"],"report":report,"sha256":value["report_sha256"]}
+
+def social_counts(value):
+    return {k:v for k,v in value.items() if k in ("followers","subscribers","views","video_count","media_count","likes","comments","reach","saved","shares") and type(v) is int and 0<=v<=10**15} if isinstance(value,dict) else {}
+
+def social_delta(before,after):
+    a,b=social_counts(before),social_counts(after)
+    return {k:b[k]-a[k] for k in sorted(a.keys()&b.keys())}
+
+def social_compare(previous,current,channel):
+    if not previous.get("report") or not current.get("report"):return None
+    a=previous["report"];b=current["report"]
+    elapsed=(datetime.fromisoformat(b["observed_at"])-datetime.fromisoformat(a["observed_at"])).total_seconds()/3600
+    if not 23.5<=elapsed<=24.5:return None
+    x=a["channels"].get(channel,{});y=b["channels"].get(channel,{})
+    if any(v.get("state") not in ("OBSERVED","PARTIAL") for v in (x,y)):return None
+    old={p["id"]:p for p in x.get("posts",[]) if isinstance(p,dict) and "id" in p}
+    posts=[]
+    for p in y.get("posts",[])[:10]:
+        prior=old.get(p["id"])
+        if prior is None or prior.get("format")!=p.get("format"):continue
+        delta=social_delta(prior.get("metrics"),p.get("metrics"))
+        if delta:posts.append({"id":p["id"],"format":p.get("format"),"published":p.get("published"),"delta":delta,"latest":social_counts(p.get("metrics"))})
+    account=social_delta(x.get("account"),y.get("account"))
+    if not account and not posts:return None
+    return {"hours":round(elapsed,2),"account_delta":account,"matched_posts":posts,"scope":"Same checkpoint, same account and same post IDs; signed counter changes, not unique reach or causal effects."}
+
+def social_day(table,day):
+    previous=(datetime.fromisoformat(day)-timedelta(days=1)).date().isoformat()
+    checks=[]
+    for slot in ANALYTICS_SLOTS:
+        try:
+            current=analytics_observation(table,day,slot)
+            prior=analytics_observation(table,previous,slot)
+            report=current.get("report",{})
+            channels={}
+            for ch in SOCIAL_CHANNELS:
+                src=report.get("channels",{}).get(ch,{})
+                posts=[{"id":p["id"],"title":str(p.get("title",""))[:120],"format":p.get("format"),"published":p.get("published"),"metrics":social_counts(p.get("metrics"))} for p in src.get("posts",[])[:10]]
+                channels[ch]={"state":src.get("state","NOT_OBSERVED"),"account":social_counts(src.get("account")),"posts":posts,"comparison":social_compare(prior,current,ch),"reason":src.get("reason")}
+            checks.append({"slot":slot,"state":current["state"],"observed_at":report.get("observed_at"),"channels":channels})
+        except Exception:checks.append({"slot":slot,"state":"UNAVAILABLE","channels":{}})
+    return {"day":day,"checkpoints":checks,"observed":sum(c["state"]=="OBSERVED" for c in checks),"expected":4}
+
+def social_strategy_evidence(table,day):
+    prev=(datetime.fromisoformat(day)-timedelta(days=1)).date().isoformat()
+    data=social_day(table,prev)
+    summary={"day":prev,"observed":data["observed"],"expected":4,"channels":{}}
+    # Per-channel use latest observed checkpoint; record coverage of all four.
+    # Keep the actual same-slot 24h comparison and latest metrics separate.
+    for ch in SOCIAL_CHANNELS:
+        available=[c for c in data["checkpoints"] if c.get("channels",{}).get(ch,{}).get("state") in ("OBSERVED","PARTIAL")]
+        if not available:
+            summary["channels"][ch]={"state":"UNAVAILABLE","observed_checkpoints":0};continue
+        latest=available[-1];source=latest["channels"][ch]
+        comparable=[c for c in available if c["channels"][ch].get("comparison")]
+        comparison=comparable[-1]["channels"][ch]["comparison"] if comparable else None
+        # One compact per-platform evidence record, no raw captions in model data.
+        summary["channels"][ch]={"state":source["state"],"observed_checkpoints":len(available),
+            "latest_slot":latest["slot"],"observed_at":latest["observed_at"],"account":source["account"],
+            "posts":[{k:p[k] for k in ("id","format","published","metrics")} for p in source["posts"][:5]],
+            "comparison_slot":comparable[-1]["slot"] if comparable else None,"comparison":comparison}
+    return summary
+
 def tick(table,legacy,now):
     day=now.astimezone(IST).date().isoformat()
     key=key_for(day)
@@ -277,6 +357,8 @@ def tick(table,legacy,now):
     revision=int(row.get("rev",0))
     plan=json.loads(row["data"]) if row.get("data") else make_plan(now,load_snapshot(legacy))
     plan=advance(plan,now,lambda d,s:read_result(table,d,s))
+    try:plan["previous_day_social"]=social_strategy_evidence(table,day)
+    except Exception:plan["previous_day_social"]=None
     try:plan["buyer_summary"]=buyer_summary(table,day)
     except Exception:plan["buyer_summary"]=None
     item={"pk":key,"rev":revision+1,"data":json.dumps(plan,ensure_ascii=False),"expires":int(now.timestamp())+TTL}
@@ -371,6 +453,8 @@ def handler(event,context):
             except Exception:
                 pass
             plan["diagnostics"]=diagnostics(table,now)
+            plan["social_analytics"]=social_day(table,day)
+            plan["previous_day_social"]=social_strategy_evidence(table,day)
             return api_reply(200,{"status":"MANAGED","plan":plan})
         except Exception:
             return api_reply(502,{"error":"Nick Fury status unavailable"})
@@ -390,6 +474,15 @@ def handler(event,context):
                 result[stage+"_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
             except Exception:
                 result[stage+"_dispatch"]="FAILED"
+    # Four independent checkpoints; existing manager schedule and invocation role.
+    if result.get("status")=="MANAGED" and os.environ.get("CAPTAIN_AMERICA_FUNCTION"):
+        slot=now.strftime("%H%M")
+        if slot in ANALYTICS_SLOTS:
+            try:
+                if not table.get_item(Key={"pk":analytics_key(result["day"],slot)},ConsistentRead=True).get("Item"):
+                    response=boto3.client("lambda").invoke(FunctionName=os.environ["CAPTAIN_AMERICA_FUNCTION"],InvocationType="Event",Payload=json.dumps({"action":"captain_america_analytics","day":result["day"],"slot":slot}).encode())
+                    result["analytics_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
+            except Exception:result["analytics_dispatch"]="FAILED"
     # Buyer discovery is independent of editorial research and never sends messages.
     if result.get("status")=="MANAGED" and os.environ.get("BLACK_WIDOW_FUNCTION") and now.strftime("%H:%M")>="07:15":
         try:

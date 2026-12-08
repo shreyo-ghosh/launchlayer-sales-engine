@@ -394,6 +394,23 @@ async function refreshNickFury(){
    }
   }
   if(Array.isArray(plan.diagnostics)){const diag=node('details','');diag.append(node('summary','Historical content and attribution diagnostics'));for(const d of plan.diagnostics)diag.append(node('p',d.day+' · '+d.agent+' · '+d.status+(d.failure_stage?' · '+d.failure_stage:'')+(d.http_status?' · HTTP '+d.http_status:'')+(d.reason?' · '+d.reason:''),'muted'));tasks.append(diag)}
+  if(plan.social_analytics){
+   const social=plan.social_analytics,section=node('details','');section.open=true;
+   section.append(node('summary','Native social analytics · four daily checkpoints'),node('p',social.day+' · '+social.observed+'/4 checkpoints observed · 07:00, 11:00, 15:00, 19:30 IST','muted'));
+   for(const c of social.checkpoints||[]){
+    const detail=node('details','');detail.append(node('summary',c.slot.slice(0,2)+':'+c.slot.slice(2)+' · '+c.state+(c.observed_at?' · '+c.observed_at:'')));
+    for(const [channel,s] of Object.entries(c.channels||{})){
+     detail.append(node('h3',channel+' · '+s.state),node('p',s.reason||Object.entries(s.account||{}).map(([k,v])=>k+': '+v).join(' · ')||'No account metrics','muted'));
+     for(const p of s.posts||[])detail.append(node('p',(p.title||p.id)+' · '+Object.entries(p.metrics||{}).map(([k,v])=>k+': '+v).join(' · ')));
+     if(s.comparison){detail.append(node('p','Same checkpoint change over '+s.comparison.hours+' hours · '+Object.entries(s.comparison.account_delta||{}).map(([k,v])=>k+': '+(v>0?'+':'')+v).join(' · '),'muted'));for(const p of s.comparison.matched_posts||[])detail.append(node('p',p.id+' · '+Object.entries(p.delta).map(([k,v])=>k+': '+(v>0?'+':'')+v).join(' · '),'muted'))}
+     else detail.append(node('p','24-hour comparison unavailable; no baseline or matched metrics.','muted'));
+    }section.append(detail)
+   }
+   const prior=plan.previous_day_social;
+   if(prior){section.append(node('h3','Next strategy evidence · '+prior.day),node('p',prior.observed+'/4 previous-day checkpoints observed.'));for(const [ch,s] of Object.entries(prior.channels||{}))section.append(node('p',ch+' · '+s.state+' · '+s.observed_checkpoints+'/4 observed checkpoints'+(s.comparison_slot?' · same-slot comparison '+s.comparison_slot:''),'muted'))}
+   tasks.append(section)
+  }
+
   const buyers=plan.buyer_discovery;
   if(buyers?.report){
    const section=node('details','');section.open=true;const report=buyers.report,coverage=Object.values(report.coverage||{});
