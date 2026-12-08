@@ -423,13 +423,46 @@ def provider_probe(client,body,now):
     except Exception:
         return api_reply(502,{"error":"Provider check unavailable; no automatic retry"})
 
+def content_recovery_state(table,plan,day):
+    # Only current failed content before any downstream result is eligible.
+    tasks={t["stage"]:t for t in plan.get("tasks",[])}
+    row=table.get_item(Key={"pk":"nickfury#result#"+day+"#content"},ConsistentRead=True).get("Item",{})
+    raw=row.get("data")
+    if not isinstance(raw,str) or len(raw)>8000:return {"state":"UNAVAILABLE"},None
+    value=json.loads(raw)
+    if not isinstance(value,dict) or value.get("assignment_id")!=day+":content" or value.get("producer")!="Spider-Man" or value.get("stage")!="content":return {"state":"UNAVAILABLE"},None
+    if "recovery" in value:
+        recovery=value["recovery"]
+        old=recovery.get("previous_failure",{})
+        return {"state":"ATTEMPT_USED","result_status":value.get("status"),"http_status":value.get("http_status"),"previous_http_status":old.get("http_status")},None
+    if tasks.get("content",{}).get("status")!="BLOCKED" or any(tasks.get(st,{}).get("status")=="COMPLETE" for st in ("quality","approval","publication")):
+        return {"state":"NOT_ELIGIBLE"},None
+    if value.get("status")!="BLOCKED" or row.get("status")!="BLOCKED" or value.get("failure_stage")!="gemini_request" or value.get("http_status") not in (403,503) or "drafts" in value or "evidence" in value:
+        return {"state":"NOT_ELIGIBLE"},None
+    for stage in ("quality","approval","publication"):
+        if read_result(table,day,stage) is not None:return {"state":"DOWNSTREAM_EXISTS"},None
+    return {"state":"RETRY_AVAILABLE","day":day,"http_status":value["http_status"],"failure_sha256":digest(value)},raw
+
+def request_content_recovery(table,client,body,now):
+    day=now.date().isoformat()
+    if set(body)!={"action","day","failure_sha256","confirm_free_tier"} or body.get("day")!=day or body.get("confirm_free_tier") is not True or not valid_hash(body.get("failure_sha256")):
+        return api_reply(400,{"error":"Exact current-day failure and explicit free-tier confirmation required"})
+    plan=json.loads(table.get_item(Key={"pk":key_for(day)},ConsistentRead=True).get("Item",{}).get("data","{}"))
+    state,raw=content_recovery_state(table,plan,day)
+    if state["state"]!="RETRY_AVAILABLE" or state["failure_sha256"]!=body["failure_sha256"]:
+        return api_reply(409,{"error":"Failure changed or retry unavailable; refresh"})
+    response=client.invoke(FunctionName=os.environ["SPIDERMAN_FUNCTION"],InvocationType="Event",
+          Payload=json.dumps({"action":"spiderman_recover","day":day,"prior_failure":raw}).encode())
+    if response.get("StatusCode")!=202:return api_reply(502,{"error":"Recovery submission unconfirmed"})
+    return api_reply(202,{"status":"ACCEPTED","day":day,"message":"One controlled generation retry submitted. Refresh mission status; no publishing authorization."})
+
 def handler(event,context):
     import boto3
     now=datetime.now(IST)
     if "requestContext" in event:
         if not authorized(event):
             return api_reply(403,{"error":"Unauthorized account"})
-        # HTTP entry point cannot dispatch operational assignments or mutate state. Only fixed read-only probes.
+        # Owner-only fixed recovery route plus read-only status and probes.
         if event["requestContext"].get("http",{}).get("method")!="POST":
             return api_reply(405,{"error":"Method not allowed"})
         try:
@@ -437,6 +470,10 @@ def handler(event,context):
             if isinstance(body,dict) and body.get("action")=="nick_fury_provider_probe":
                 from botocore.config import Config
                 return provider_probe(boto3.client("lambda",config=Config(connect_timeout=2,read_timeout=10,retries={"total_max_attempts":1})),body,now)
+            if isinstance(body,dict) and body.get("action")=="nick_fury_recover_content":
+                from botocore.config import Config
+                table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
+                return request_content_recovery(table,boto3.client("lambda",config=Config(connect_timeout=2,read_timeout=4,retries={"total_max_attempts":1})),body,now)
             if body!={"action":"nick_fury_status"}:
                 return api_reply(400,{"error":"Read-only status route"})
             day=now.date().isoformat()
@@ -461,6 +498,8 @@ def handler(event,context):
             except Exception:
                 pass
             plan["diagnostics"]=diagnostics(table,now)
+            try:plan["content_recovery"]=content_recovery_state(table,plan,day)[0]
+            except Exception:plan["content_recovery"]={"state":"UNAVAILABLE"}
             plan["social_analytics"]=social_day(table,day)
             plan["previous_day_social"]=social_strategy_evidence(table,day)
             return api_reply(200,{"status":"MANAGED","plan":plan})

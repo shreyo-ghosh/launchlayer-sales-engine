@@ -115,19 +115,42 @@ def generate(ssm,prompt):
         raise ValueError("incomplete Gemini output")
     return "".join(x.get("text","") for x in candidate["content"]["parts"] if not x.get("thought"))
 
-def run(table,day,now,generator,confirmed,clock=lambda:datetime.now(IST)):
+def retryable_failure(value,day):
+    return (isinstance(value,dict) and value.get("assignment_id")==day+":content"
+            and value.get("stage")=="content" and value.get("producer")=="Spider-Man"
+            and value.get("status")=="BLOCKED" and value.get("failure_stage")=="gemini_request"
+            and value.get("http_status") in (403,503) and "recovery" not in value
+            and "drafts" not in value and "evidence" not in value)
+
+def run(table,day,now,generator,confirmed,clock=lambda:datetime.now(IST),prior_failure=None):
     if day!=now.astimezone(IST).date().isoformat():
         return {"status":"REJECTED"}
     row=table.get_item(Key={"pk":"nickfury#plan#"+day},ConsistentRead=True).get("Item",{})
     plan=json.loads(row.get("data","{}"))
     task=next((x for x in plan.get("tasks",[]) if x["stage"]=="content"),{})
-    if task.get("owner")!="Spider-Man" or task.get("status")!="ASSIGNED" or task.get("assignment_id")!=day+":content":
+    recovering=prior_failure is not None
+    if task.get("owner")!="Spider-Man" or task.get("status")!=("BLOCKED" if recovering else "ASSIGNED") or task.get("assignment_id")!=day+":content":
         return {"status":"NO_ASSIGNMENT"}
     key="nickfury#result#"+day+"#content"
     base={"assignment_id":task["assignment_id"],"stage":"content","producer":"Spider-Man"}
     expiry=int(now.timestamp())+TTL
+    condition={"ConditionExpression":"attribute_not_exists(pk)"}
+    if recovering:
+        if not confirmed or not isinstance(prior_failure,str) or len(prior_failure)>8000:
+            return {"status":"RECOVERY_REJECTED"}
+        try:
+            previous=json.loads(prior_failure)
+            if not retryable_failure(previous,day):return {"status":"RECOVERY_REJECTED"}
+            accepted_brief(plan,day,now)
+        except (KeyError,TypeError,ValueError):return {"status":"RECOVERY_REJECTED"}
+        # Exact compare-and-swap on the original failed record. Preserve its
+        # evidence inside the replacement, including while a retry is running.
+        base["recovery"]={"attempt":1,"authorized_by":"admin@launchlayer.in","requested_at":now.isoformat(),
+                          "previous_failure":previous,"previous_sha256":digest(previous)}
+        condition={"ConditionExpression":"#s=:blocked AND #d=:prior","ExpressionAttributeNames":{"#s":"status","#d":"data"},"ExpressionAttributeValues":{":blocked":"BLOCKED",":prior":prior_failure}}
+    running=json.dumps(dict(base,status="RUNNING"))
     try:
-        table.put_item(Item={"pk":key,"data":json.dumps(dict(base,status="RUNNING")),"status":"RUNNING","expires":expiry},ConditionExpression="attribute_not_exists(pk)")
+        table.put_item(Item={"pk":key,"data":running,"status":"RUNNING","expires":expiry},**condition)
     except ClientError as exc:
         if exc.response["Error"]["Code"]=="ConditionalCheckFailedException":
             return {"status":"ALREADY_CLAIMED"}
@@ -154,8 +177,10 @@ def run(table,day,now,generator,confirmed,clock=lambda:datetime.now(IST)):
         if isinstance(getattr(exc,"code",None),int):
             result["http_status"]=exc.code
     result["completed_at"]=clock().isoformat()
-    table.put_item(Item={"pk":key,"status":result["status"],"data":json.dumps(result,ensure_ascii=False),"expires":expiry},
-                   ConditionExpression="#s = :s",ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues={":s":"RUNNING"})
+    finish={"ConditionExpression":"#s = :s","ExpressionAttributeNames":{"#s":"status"},"ExpressionAttributeValues":{":s":"RUNNING"}}
+    if recovering:
+        finish={"ConditionExpression":"#s=:running AND #d=:claimed","ExpressionAttributeNames":{"#s":"status","#d":"data"},"ExpressionAttributeValues":{":running":"RUNNING",":claimed":running}}
+    table.put_item(Item={"pk":key,"status":result["status"],"data":json.dumps(result,ensure_ascii=False),"expires":expiry},**finish)
     return {"status":result["status"],"day":day,"draft_count":len(result.get("drafts",[])),"provider":"Gemini","model":MODEL,"failure_stage":result.get("failure_stage"),"http_status":result.get("http_status")}
 
 def connection_probe(ssm,confirmed,now,opener=None):
@@ -181,6 +206,10 @@ def connection_probe(ssm,confirmed,now,opener=None):
 
 def handler(event,context):
     import boto3
+    if isinstance(event,dict) and set(event)=={"action","day","prior_failure"} and event["action"]=="spiderman_recover":
+        result=run(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),event["day"],datetime.now(IST),
+            lambda prompt:generate(boto3.client("ssm"),prompt),os.environ.get("GEMINI_FREE_TIER_CONFIRMED")=="true",prior_failure=event["prior_failure"])
+        print(json.dumps(result));return result
     if not isinstance(event,dict) or set(event)!={"action","day"} or event["action"] not in ("spiderman_content","spiderman_connection_probe"):
         return {"status":"REJECTED"}
     if event["action"]=="spiderman_connection_probe":
