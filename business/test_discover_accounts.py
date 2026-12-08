@@ -1,5 +1,5 @@
 import unittest
-from discover_accounts import collect,account_queue
+from discover_accounts import collect,account_queue,buyer_queue
 class AccountDiscoveryTest(unittest.TestCase):
     def test_board_hypothesis(self):
         target=[{"domain":"example.com","board_token":"example","owner_verified":True}]
@@ -12,3 +12,8 @@ class AccountDiscoveryTest(unittest.TestCase):
     def test_queue(self):
         data={"companies":{"c":{"name":"Example","domain":"example.com"}},"contacts":{"x":{"company_id":"c"}},"activities":{"m":{"contact_id":"x","direction":"OUTBOUND"}},"deals":{}}
         self.assertEqual(account_queue(data)[0]["next_action"],"RECONCILE_EXISTING_THREAD")
+    def test_partial_buyer_report(self):
+        self.assertIsNone(buyer_queue(None)["candidate_count"])
+        r=buyer_queue({"coverage":{"one":"UNAVAILABLE"},"procurement_coverage":"PARTIAL","candidates":[],"procurement_candidates":[]})
+        self.assertEqual(r["state"],"PARTIAL")
+        self.assertIsNone(r["candidate_count"])

@@ -58,10 +58,19 @@ def account_queue(data):
                     "next_action":"REVIEW_INBOUND" if inbound else "RECONCILE_EXISTING_THREAD" if outbound else "RESEARCH_ACCOUNT_FIT",
                     "send_authorized":False})
     return sorted(out,key=lambda x:(-x["inbound"],-x["outbound"],x["domain"]))
+def buyer_queue(report):
+    if report is None:return {"state":"NOT_OBSERVED","candidate_count":None,"items":[]}
+    coverage=report.get("coverage",{})
+    complete=bool(coverage) and all(x=="OK" for x in coverage.values()) and report.get("procurement_coverage")=="OBSERVED"
+    items=[]
+    for key,action in (("candidates","VERIFY_PUBLIC_REQUEST"),("procurement_candidates","VERIFY_TENDER_ELIGIBILITY")):
+        for row in report.get(key,[])[:20]:
+            items.append({"reference":row["reference"],"url":row["url"],"topic":row["topic"],"posted":row["posted"],"next_action":action,"send_authorized":False})
+    return {"state":"OBSERVED" if complete else "PARTIAL","candidate_count":len(items) if complete else None,"items":items,"scope":"Bounded public requests only; not qualified leads"}
 def main():
-    p=parser(__doc__);p.add_argument("--boards",type=Path);a=p.parse_args()
+    p=parser(__doc__);p.add_argument("--boards",type=Path);p.add_argument("--refresh-public-requests",action="store_true");a=p.parse_args()
     def report():
-        _,_,crm=connect(a.owner)
+        _,table,crm=connect(a.owner)
         data,rev=crm.read()
         if not rev:return {"state":"NOT_MIGRATED"}
         targets=[]
@@ -69,6 +78,19 @@ def main():
             path=a.boards.resolve()
             if ROOT in path.parents or path.stat().st_size>16000: raise ValueError("private board input")
             targets=json.loads(path.read_text())
-        return {"state":"OBSERVED","accounts":account_queue(data),"public_board_signals":collect(targets,now().isoformat()),"send_authorized":False}
+        at=now()
+        try:
+            if a.refresh_public_requests:
+                import sys
+                sys.path.insert(0,str(ROOT/"nick-fury"))
+                import black_widow as bw
+                report=bw.discover_buyers(at,procurement=bw.fts_releases)
+            else:
+                import native_sales_tick as tick
+                import gmail_outbound as o
+                report=tick.discovery(table,at.astimezone(o.IST).date().isoformat(),at)
+            requests=buyer_queue(report)
+        except Exception:requests={"state":"HELD","candidate_count":None,"items":[]}
+        return {"state":"OBSERVED","accounts":account_queue(data),"public_board_signals":collect(targets,at.isoformat()),"public_requests":requests,"send_authorized":False}
     run_private(a.private_output,report)
 if __name__=="__main__":main()
