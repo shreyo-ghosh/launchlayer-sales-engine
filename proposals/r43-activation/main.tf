@@ -32,6 +32,7 @@ locals {
   workflow = "arn:aws:dynamodb:ap-south-1:${local.account}:table/launchlayer-friday-next"
   ledger   = "arn:aws:dynamodb:ap-south-1:${local.account}:table/launchlayer-sales-dev-ledger"
   owner    = var.owner_principal
+
   review_keys = [
     "${local.owner}#crm-v1",
     "${local.owner}#sales-review-v1",
@@ -47,6 +48,7 @@ resource "aws_cloudwatch_log_group" "worker" {
 
 resource "aws_iam_role" "worker" {
   name = local.name
+
   assume_role_policy = jsonencode({
     Version   = "2012-10-17"
     Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "lambda.amazonaws.com" } }]
@@ -56,6 +58,7 @@ resource "aws_iam_role" "worker" {
 resource "aws_iam_role_policy" "review_only" {
   name = "r43-native-sales-review-only"
   role = aws_iam_role.worker.id
+
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -97,6 +100,7 @@ resource "aws_lambda_function_event_invoke_config" "worker" {
 resource "aws_iam_role_policy" "manager_dispatch" {
   name = "r43-dispatch-daredevil-only"
   role = "launchlayer-nick-fury"
+
   policy = jsonencode({
     Version   = "2012-10-17"
     Statement = [{ Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.worker.arn }]
@@ -106,8 +110,9 @@ resource "aws_iam_role_policy" "manager_dispatch" {
 resource "aws_iam_role_policy" "vision_native" {
   name = "r43-native-crm-read-only"
   role = "launchlayer-vision"
+
   policy = jsonencode({
-    Version = "2012-10-17"
+    Version   = "2012-10-17"
     Statement = [{ Effect = "Allow", Action = "dynamodb:GetItem", Resource = local.workflow, Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["${local.owner}#crm-v1"] }, Null = { "dynamodb:LeadingKeys" = "false" } } }]
   })
 }
