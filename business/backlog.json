@@ -1,0 +1,349 @@
+{
+  "schema": 1,
+  "budget_inr_monthly": 300,
+  "budget_is_cap": false,
+  "baseline": "1e7af9093b56fdd2b2d8256b68252a39d14330c8",
+  "sprints": [
+    {
+      "id": "S1",
+      "branch": "thor/r44-infrastructure",
+      "owner": "Iron Man / Nick Fury",
+      "activation_dependencies": [],
+      "tasks": [
+        {
+          "id": "S1-01",
+          "title": "Remove reserved concurrency",
+          "state": "OPEN"
+        },
+        {
+          "id": "S1-02",
+          "title": "Reconcile existing Lambda environments",
+          "state": "OPEN"
+        },
+        {
+          "id": "S1-03",
+          "title": "Daredevil multi-file CI/CD",
+          "state": "OPEN"
+        },
+        {
+          "id": "S1-04",
+          "title": "Observe real scheduled slot",
+          "state": "OPEN"
+        },
+        {
+          "id": "S1-05",
+          "title": "Test throttle and duplicate behavior",
+          "state": "OPEN"
+        },
+        {
+          "id": "S1-06",
+          "title": "Establish business findings register",
+          "state": "OPEN"
+        }
+      ]
+    },
+    {
+      "id": "S2",
+      "branch": "black-widow/r44-discovery",
+      "owner": "Black Widow / Doctor Strange",
+      "activation_dependencies": [],
+      "tasks": [
+        {
+          "id": "S2-01",
+          "title": "Agency prospecting",
+          "state": "OPEN"
+        },
+        {
+          "id": "S2-02",
+          "title": "Authorized source adapters",
+          "state": "OPEN"
+        },
+        {
+          "id": "S2-03",
+          "title": "Lead evidence registry",
+          "state": "OPEN"
+        },
+        {
+          "id": "S2-04",
+          "title": "Deterministic scoring",
+          "state": "OPEN"
+        },
+        {
+          "id": "S2-05",
+          "title": "Deduplication",
+          "state": "OPEN"
+        },
+        {
+          "id": "S2-06",
+          "title": "Review 12 existing accounts privately",
+          "state": "OPEN"
+        },
+        {
+          "id": "S2-07",
+          "title": "Service catalogue",
+          "state": "OPEN"
+        }
+      ]
+    },
+    {
+      "id": "S3",
+      "branch": "daredevil/r45-sales",
+      "owner": "Daredevil / FRIDAY",
+      "activation_dependencies": [
+        "S1",
+        "S2"
+      ],
+      "tasks": [
+        {
+          "id": "S3-01",
+          "title": "Verify send credential",
+          "state": "OPEN"
+        },
+        {
+          "id": "S3-02",
+          "title": "Review scoped IAM",
+          "state": "OPEN"
+        },
+        {
+          "id": "S3-03",
+          "title": "Recipient eligibility",
+          "state": "OPEN"
+        },
+        {
+          "id": "S3-04",
+          "title": "Personalized drafts",
+          "state": "OPEN"
+        },
+        {
+          "id": "S3-05",
+          "title": "Exact owner authorization",
+          "state": "OPEN"
+        },
+        {
+          "id": "S3-06",
+          "title": "Suppression and duplicate tests",
+          "state": "OPEN"
+        },
+        {
+          "id": "S3-07",
+          "title": "Authorized live canary",
+          "state": "OPEN"
+        }
+      ]
+    },
+    {
+      "id": "S4",
+      "branch": "daredevil/r45-followups",
+      "owner": "Daredevil / Captain America",
+      "activation_dependencies": [
+        "S3"
+      ],
+      "tasks": [
+        {
+          "id": "S4-01",
+          "title": "Threaded transport",
+          "state": "OPEN"
+        },
+        {
+          "id": "S4-02",
+          "title": "Due-date scheduling",
+          "state": "OPEN"
+        },
+        {
+          "id": "S4-03",
+          "title": "Reply and opt-out stops",
+          "state": "OPEN"
+        },
+        {
+          "id": "S4-04",
+          "title": "Inbound action queue",
+          "state": "OPEN"
+        },
+        {
+          "id": "S4-05",
+          "title": "Response classification",
+          "state": "OPEN"
+        },
+        {
+          "id": "S4-06",
+          "title": "Legacy overlap prevention",
+          "state": "OPEN"
+        }
+      ]
+    },
+    {
+      "id": "S5",
+      "branch": "friday/r46-conversion",
+      "owner": "Doctor Strange / Iron Man / FRIDAY",
+      "activation_dependencies": [],
+      "tasks": [
+        {
+          "id": "S5-01",
+          "title": "Opportunity lifecycle",
+          "state": "OPEN"
+        },
+        {
+          "id": "S5-02",
+          "title": "Qualification checklist",
+          "state": "OPEN"
+        },
+        {
+          "id": "S5-03",
+          "title": "Discovery call preparation",
+          "state": "OPEN"
+        },
+        {
+          "id": "S5-04",
+          "title": "Scoped proposal",
+          "state": "OPEN"
+        },
+        {
+          "id": "S5-05",
+          "title": "Margin validation",
+          "state": "OPEN"
+        },
+        {
+          "id": "S5-06",
+          "title": "Negotiation tracking",
+          "state": "OPEN"
+        },
+        {
+          "id": "S5-07",
+          "title": "Executive action queue",
+          "state": "OPEN"
+        }
+      ]
+    },
+    {
+      "id": "S6",
+      "branch": "marketing/r47-growth",
+      "owner": "Spider-Man / Hawkeye",
+      "activation_dependencies": [
+        "S5"
+      ],
+      "tasks": [
+        {
+          "id": "S6-01",
+          "title": "Buyer campaigns",
+          "state": "OPEN"
+        },
+        {
+          "id": "S6-02",
+          "title": "Partnership landing page",
+          "state": "OPEN"
+        },
+        {
+          "id": "S6-03",
+          "title": "Cloud cost landing page",
+          "state": "OPEN"
+        },
+        {
+          "id": "S6-04",
+          "title": "Verified proof of work",
+          "state": "OPEN"
+        },
+        {
+          "id": "S6-05",
+          "title": "Campaign tracking",
+          "state": "OPEN"
+        },
+        {
+          "id": "S6-06",
+          "title": "Company-page distribution",
+          "state": "OPEN"
+        }
+      ]
+    },
+    {
+      "id": "S7",
+      "branch": "vision/r48-revenue",
+      "owner": "Vision",
+      "activation_dependencies": [
+        "S5"
+      ],
+      "tasks": [
+        {
+          "id": "S7-01",
+          "title": "Contract and invoice records",
+          "state": "OPEN"
+        },
+        {
+          "id": "S7-02",
+          "title": "Verified payments",
+          "state": "OPEN"
+        },
+        {
+          "id": "S7-03",
+          "title": "Conversion reporting",
+          "state": "OPEN"
+        },
+        {
+          "id": "S7-04",
+          "title": "Campaign attribution",
+          "state": "OPEN"
+        },
+        {
+          "id": "S7-05",
+          "title": "Project cost coverage",
+          "state": "OPEN"
+        },
+        {
+          "id": "S7-06",
+          "title": "Commercial dashboard",
+          "state": "OPEN"
+        }
+      ]
+    },
+    {
+      "id": "S8",
+      "branch": "thor/r50-business-review",
+      "owner": "THOR",
+      "activation_dependencies": [
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "S6",
+        "S7"
+      ],
+      "tasks": [
+        {
+          "id": "S8-01",
+          "title": "Recurring business review",
+          "state": "OPEN"
+        },
+        {
+          "id": "S8-02",
+          "title": "End-to-end acceptance",
+          "state": "OPEN"
+        },
+        {
+          "id": "S8-03",
+          "title": "Agent performance",
+          "state": "OPEN"
+        },
+        {
+          "id": "S8-04",
+          "title": "Cost and security review",
+          "state": "OPEN"
+        },
+        {
+          "id": "S8-05",
+          "title": "Legacy retirement review",
+          "state": "OPEN"
+        },
+        {
+          "id": "S8-06",
+          "title": "Independent evidence closure",
+          "state": "OPEN"
+        },
+        {
+          "id": "S8-07",
+          "title": "Next backlog",
+          "state": "OPEN"
+        }
+      ]
+    }
+  ]
+}
