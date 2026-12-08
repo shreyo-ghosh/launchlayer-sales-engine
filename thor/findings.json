@@ -1,0 +1,142 @@
+{
+  "schema": 1,
+  "baseline_release": "261bd76b5ef30565b3dff4c01db10b142190ec0e",
+  "findings": [
+    {
+      "id": "THOR-001",
+      "title": "Sales execution not operational",
+      "severity": "critical",
+      "phase": "T2",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-002",
+      "title": "Global publication dependencies",
+      "severity": "critical",
+      "phase": "T1",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-003",
+      "title": "Same-day editorial correction missing",
+      "severity": "critical",
+      "phase": "T1",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-004",
+      "title": "Suppression not durable across workflows",
+      "severity": "critical",
+      "phase": "T1",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-005",
+      "title": "Production acceptance incomplete",
+      "severity": "critical",
+      "phase": "T6",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-006",
+      "title": "Limited buyer discovery",
+      "severity": "high",
+      "phase": "T2",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-007",
+      "title": "Manual LinkedIn engagement",
+      "severity": "high",
+      "phase": "T4",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-008",
+      "title": "Browser-dependent media rendering",
+      "severity": "high",
+      "phase": "T3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-009",
+      "title": "Silent preview video",
+      "severity": "high",
+      "phase": "T3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-010",
+      "title": "AWS expenditure unverified",
+      "severity": "high",
+      "phase": "T5",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-011",
+      "title": "Legacy workflow coexistence",
+      "severity": "high",
+      "phase": "T6",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-012",
+      "title": "Publication observation time attribution",
+      "severity": "high",
+      "phase": "T5",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-013",
+      "title": "Sales ledger capacity",
+      "severity": "high",
+      "phase": "T1",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-014",
+      "title": "Follow-up execution missing",
+      "severity": "high",
+      "phase": "T2",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-015",
+      "title": "Publora dependency",
+      "severity": "high",
+      "phase": "T3",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-016",
+      "title": "Revenue baseline absent",
+      "severity": "high",
+      "phase": "T5",
+      "state": "OPEN",
+      "closure_evidence": null
+    },
+    {
+      "id": "THOR-017",
+      "title": "Inconsistent checklist arithmetic",
+      "severity": "high",
+      "phase": "T0",
+      "state": "OPEN",
+      "closure_evidence": null
+    }
+  ]
+}

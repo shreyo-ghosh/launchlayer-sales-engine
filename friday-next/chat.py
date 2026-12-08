@@ -358,9 +358,36 @@ def sales_summary(items,now=None):
             "crm_linked_owner_reported":sum("crm_link" in x for x in items),
             "scope":"Owner-reported review records, not verified CRM or mailbox events"}
 
+def suppression_keys(key,payload):
+    # Only hashed canonical targets are retained, not draft text or addresses.
+    targets=[("source",payload["source"].rstrip("/"))]
+    if payload.get("recipient"):targets.append(("recipient",payload["recipient"].lower()))
+    return [key+"#sales-suppression-v1#"+kind+"#"+fingerprint(value) for kind,value in targets]
+
+def sales_suppressed(table,key,payload):
+    return any(bool(table.get_item(Key={"pk":pk},ConsistentRead=True).get("Item")) for pk in suppression_keys(key,payload))
+
+def persist_suppression(table,key,payload,reason,now):
+    # Monotonic hold, no TTL. A partially successful write also holds future actions.
+    # No delete or auto-clear route; explicit reviewed retention policy required.
+    for pk in suppression_keys(key,payload):
+        try:
+            table.put_item(Item={"pk":pk,"kind":"SALES_SUPPRESSION_V1","reason":reason,"recorded_at":now.isoformat()},
+                           ConditionExpression="attribute_not_exists(pk)")
+        except ClientError as exc:
+            if exc.response["Error"]["Code"]!="ConditionalCheckFailedException":raise
+
 def sales_action(table,key,body,now):
     action=body["action"]
     items,rev=sales_read(table,key,now)
+    # Project existing persistent holds into the private review. Old local stops
+    # remain effective and are migrated when observed before ledger expiration.
+    for item in items:
+        if item.get("stop"):
+            persist_suppression(table,key,item["payload"],item["stop"]["reason"],now)
+        elif sales_suppressed(table,key,item["payload"]):
+            item["stop"]={"reason":"DURABLE_HOLD","note":"Previously recorded suppression","observed_at":now.isoformat()}
+            if item.get("pipeline"):item["pipeline"]["follow_up"]=None
     if action=="sales_read":
         if set(body)!={"action"}:return reply(400,{"error":"Unexpected fields"})
         return reply(200,{"items":items,"revision":rev,"summary":sales_summary(items,now),"sending_enabled":False})
@@ -371,6 +398,8 @@ def sales_action(table,key,body,now):
         try:p=sales_payload(body["payload"])
         except ValueError:return reply(400,{"error":"Invalid source, channel, recipient or draft fields"})
         ident=fingerprint(p)
+        if sales_suppressed(table,key,p):
+            return reply(409,{"error":"Durable suppression: source or recipient held"})
         if any(x["id"]==ident for x in items):
             return reply(409,{"error":"Exact draft already exists; reload"})
         if any(x.get("stop") and (x["payload"]["source"].rstrip("/")==p["source"].rstrip("/") or p["recipient"] and x["payload"]["recipient"]==p["recipient"]) for x in items):
@@ -444,6 +473,7 @@ def sales_action(table,key,body,now):
         elif action=="sales_stop":
             if body["reason"] not in ("OPT_OUT","NOT_INTERESTED","BOUNCE","OWNER_HOLD"):
                 return reply(400,{"error":"Unknown stop reason"})
+            persist_suppression(table,key,item["payload"],body["reason"],now)
             for x in items:
                 if x["payload"]["source"].rstrip("/")==item["payload"]["source"].rstrip("/") or item["payload"]["recipient"] and x["payload"]["recipient"]==item["payload"]["recipient"]:
                     if not x.get("stop"):

@@ -69,6 +69,7 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <div class="row"><label for="salesSubject">Subject</label><input id="salesSubject" maxlength="160"></div>
 <label for="salesBody">Exact draft or bid notes</label><textarea id="salesBody" rows="5" maxlength="3000"></textarea><button type="button" id="salesSave">Save private draft</button>
 <div id="salesReviewItems"></div></section>
+<section id="thorPanel"><h2>Thor · Independent audit</h2><p class="muted">Engineering gate runs in GitHub Actions before code release. Production and business approval remain separate and unverified until supported by evidence.</p><p><a href="https://github.com/shreyo-ghosh/launchlayer-sales-engine/actions/workflows/avengers-cd.yml" target="_blank" rel="noopener noreferrer">Inspect Thor engineering gate results</a> · <a href="https://github.com/shreyo-ghosh/launchlayer-sales-engine/blob/main/thor/findings.json" target="_blank" rel="noopener noreferrer">Open findings register</a></p><p id="thorState" class="muted">No independent runtime verdict received.</p></section>
 <section id="nickFuryPanel"><div class="bar"><h2>Nick Fury · Daily mission control</h2><button id="nickFuryRefresh" type="button">Load today's assignments</button></div><p class="muted">Assignments are not proof of execution. Completion requires accepted evidence; publishing requires a matching approved draft.</p><p id="nickFuryState" role="status" class="muted">Awaiting authenticated manager report.</p><div id="nickFuryTasks"></div><div id="nickFuryEscalations"></div></section>
 <section id="spidermanPanel"><div class="bar"><h2>Spider-Man · Daily content studio</h2><button id="spidermanRefresh" type="button">Refresh drafts</button></div><p id="spidermanState" class="muted" role="status">Awaiting authenticated editorial status.</p><div id="spidermanDrafts"></div></section>
 <section id="geminiWeek" hidden><div class="bar"><h2>Gemini drafts</h2><small>10–13 Dec 2026</small></div>
@@ -489,6 +490,12 @@ async function refreshNickFury(){
   if(data.status!=='MANAGED'||!data.plan){el('nickFuryState').textContent='No daily manager run recorded.';return}
   const plan=data.plan,summary=plan.summary;
   renderContentRecovery(plan.content_recovery);
+  if(plan.channel_readiness){
+   const diagnostic=node('details','');diagnostic.open=true;diagnostic.append(node('summary','Per-channel readiness · diagnostic only'),node('p',plan.channel_readiness.scope,'muted'));
+   for(const [ch,x] of Object.entries(plan.channel_readiness.channels||{}))diagnostic.append(node('p',ch+' · review '+x.technical_review+' · '+x.approval+' · '+x.publication));
+   if(plan.revision_readiness)diagnostic.append(node('p','Editorial: '+plan.revision_readiness.state+' · '+plan.revision_readiness.scope,'muted'));
+   tasks.append(diagnostic)
+  }
   el('nickFuryState').textContent=plan.day+' · '+summary.complete+'/'+summary.total+' completed · '+summary.overdue+' overdue · updated '+plan.updated;
   tasks.append(node('p',plan.objective,'muted'));
   for(const t of plan.tasks){const row=node('article','');row.append(node('strong',t.owner+' · '+t.stage),node('p',t.status+' · '+t.start+'–'+t.deadline+' IST'+(t.overdue?' · overdue':'')+(t.blocker?' · '+t.blocker:''),'muted'));tasks.append(row);

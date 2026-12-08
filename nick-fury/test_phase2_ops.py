@@ -35,3 +35,9 @@ class OpsTests(unittest.TestCase):
         self.assertEqual(r["buyer_discovery"]["public_requests"],2)
         self.assertIsNone(r["buyer_discovery"]["qualified_leads"])
         self.assertEqual(r["buyer_discovery"]["conversion_attribution"],"NOT_ESTABLISHED")
+
+    def test_channel_projection_never_approves(self):
+        plan={"tasks":[],"day":DAY}
+        r=m.channel_readiness(plan)
+        self.assertTrue(all(x["technical_review"]=="UNVERIFIED" and x["approval"]=="GLOBAL_GATE_UNCHANGED" for x in r["channels"].values()))
+        self.assertFalse(m.revision_readiness(plan)["automatic_revision_enabled"])

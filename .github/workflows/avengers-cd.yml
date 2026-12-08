@@ -55,8 +55,25 @@ jobs:
             terraform -chdir="$module" init -backend=false -input=false
             terraform -chdir="$module" validate
           done
+  thor:
+    name: Thor engineering gate
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install boto3
+      - run: python -m unittest discover -s thor -v
+      - run: python thor/auditor.py --release "${{ github.sha }}"
   release:
-    needs: ci
+    needs: [ci, thor]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.AVENGERS_CD_PAUSED != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15

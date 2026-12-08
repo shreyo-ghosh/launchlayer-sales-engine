@@ -298,6 +298,43 @@ def diagnostics(table,now):
                 out.append({"day":day,"agent":owner,"status":"UNAVAILABLE"})
     return out
 
+def channel_readiness(plan):
+    """Read-only channel projection. Never grants approval or authorizes publication."""
+    tasks={t["stage"]:t for t in plan.get("tasks",[])}
+    content=tasks.get("content",{});quality=tasks.get("quality",{})
+    c=content.get("result",{});q=quality.get("result",{})
+    review=q.get("review") or quality.get("quality_review") or {}
+    drafts=c.get("drafts",[]);e=c.get("evidence",{})
+    ref=quality.get("quality_feedback",{}) if quality.get("status")=="BLOCKED" else q.get("review_reference",{})
+    if quality.get("status")=="COMPLETE" and not ref:
+        ref=q.get("evidence",{})
+    bound=(content.get("status")=="COMPLETE" and isinstance(drafts,list) and digest(drafts)==e.get("draft_fingerprint")
+           and digest(e)==c.get("evidence_sha256") and ref.get("draft_fingerprint")==e.get("draft_fingerprint")
+           and ref.get("review_sha256")==digest(review))
+    channels={}
+    for ch in ("LinkedIn","Instagram","YouTube"):
+        matches=[r for r in review.get("channels",[]) if r.get("channel")==ch] if bound else []
+        outcome=matches[0].get("outcome") if len(matches)==1 else None
+        channels[ch]={"technical_review":outcome if outcome in ("PASS","REVISE") else "UNVERIFIED",
+                      "approval":"GLOBAL_GATE_UNCHANGED","publication":"NOT_VERIFIED",
+                      "media_required":ch!="LinkedIn"}
+    delivery=plan.get("hawkeye",{}).get("linkedin",{})
+    if (bound and delivery.get("status")=="PUBLISHED" and delivery.get("day")==plan.get("day") and delivery.get("target")=="linkedin-143744064"
+        and delivery.get("draft_fingerprint")==e.get("draft_fingerprint") and isinstance(delivery.get("provider_post_id"),str)
+        and delivery["provider_post_id"].startswith(("urn:li:share:","urn:li:ugcPost:"))):
+        channels["LinkedIn"]["publication"]="PROVIDER_REPORTED"
+    return {"channels":channels,"scope":"Diagnostic only. Independent channel approval and dispatch not yet enabled."}
+
+def revision_readiness(plan):
+    tasks={t["stage"]:t for t in plan.get("tasks",[])}
+    q=tasks.get("quality",{});ref=q.get("quality_feedback",{})
+    review=q.get("quality_review",{})
+    ready=(q.get("status")=="BLOCKED" and bool(ref) and ref.get("review_sha256")==digest(review)
+           and review.get("outcome")=="REVISE" and any(x.get("outcome")=="REVISE" for x in review.get("channels",[]))
+           and not any(tasks.get(s,{}).get("status")=="COMPLETE" for s in ("approval","publication")))
+    return {"state":"REVISION_REQUIRED" if ready else "NOT_ELIGIBLE_OR_UNVERIFIED",
+            "automatic_revision_enabled":False,"scope":"Same-day revision execution pending; no model call or approval change."}
+
 def editorial_calendar(now):
     """Proposed weekly cadence; not provider reservations or publication permission."""
     start=now.astimezone(IST).date()
@@ -538,6 +575,8 @@ def handler(event,context):
                 pass
             plan["diagnostics"]=diagnostics(table,now)
             plan["editorial_calendar"]=editorial_calendar(now)
+            plan["channel_readiness"]=channel_readiness(plan)
+            plan["revision_readiness"]=revision_readiness(plan)
             try:plan["content_recovery"]=content_recovery_state(table,plan,day)[0]
             except Exception:plan["content_recovery"]={"state":"UNAVAILABLE"}
             plan["social_analytics"]=social_day(table,day)

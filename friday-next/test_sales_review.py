@@ -68,3 +68,15 @@ class SalesTests(unittest.TestCase):
         self.assertEqual(self.call("sales_track",revision=8,stage="REPLIED",**fields)[0],409)
         self.assertEqual(self.call("sales_create",revision=8,payload={**p,"body":"Different draft."})[0],409)
         with self.assertRaises(ValueError):chat.sales_payload({**p,"channel":"EMAIL_DRAFT","recipient":"buyer@example.com"})
+
+    def test_durable_hold_survives_review_expiry(self):
+        p={**P,"channel":"EMAIL_DRAFT","recipient":"buyer@example.com"}
+        _,r=self.call("sales_create",revision=0,payload=p)
+        ident=r["items"][0]["id"]
+        self.assertEqual(self.call("sales_stop",revision=1,id=ident,reason="OPT_OUT",note="Buyer requested no future communications.",confirm=True)[0],200)
+        holds=[v for k,v in self.t.rows.items() if "#sales-suppression-v1#" in k]
+        self.assertEqual(len(holds),2)
+        self.assertTrue(all("expires" not in v and "buyer@example.com" not in json.dumps(v) for v in holds))
+        del self.t.rows[KEY+"#sales-review-v1"]
+        self.assertEqual(self.call("sales_create",revision=0,payload={**p,"source":"https://news.ycombinator.com/item?id=456"})[0],409)
+        self.assertEqual(self.call("sales_create",revision=0,payload={**P,"body":"New text"})[0],409)
