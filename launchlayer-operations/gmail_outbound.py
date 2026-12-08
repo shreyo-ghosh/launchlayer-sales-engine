@@ -96,6 +96,11 @@ def build_message(row):
     msg["From"], msg["To"], msg["Subject"] = MAILBOX, addr, p["subject"]
     msg["Message-ID"] = "<launchlayer-" + hashlib.sha256(row["pk"].encode()).hexdigest() + "@launchlayer.in>"
     msg.set_content(p["body"])
+    if "body_html" in p:
+        import sales_signature as signature
+        if p.get("signature_version")!=signature.VERSION or p["body_html"]!=signature.render(p["body"]):
+            raise PermissionError("signature or reviewed HTML mismatch")
+        msg.add_alternative(p["body_html"],subtype="html")
     return base64.urlsafe_b64encode(msg.as_bytes()).decode()
 
 
@@ -145,7 +150,7 @@ def execute(store, key, transport, reviewed_hash, *, eligible, quota, enabled=Fa
         response = transport.send(raw)
         if not isinstance(response.get("id"), str) or not response["id"]:
             raise ValueError("provider message ID missing")
-        store.apply(key, "SENT", claim_id=claim, provider_id=response["id"])
+        store.apply(key, "SENT", claim_id=claim, provider_id=response["id"], thread_id=response.get("threadId"))
         return {"status": "SENT", "provider_id": response["id"],
                 "thread_id": response.get("threadId")}
     except Exception:
