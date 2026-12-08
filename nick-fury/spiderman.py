@@ -204,6 +204,13 @@ def run(table,day,now,generator,confirmed,clock=lambda:datetime.now(IST),prior_f
         raw=generator(prompt)
         failure_stage="draft_validation"
         drafts=validate(raw,brief["cta"])
+        # Deterministic first-party destination, never a model-generated URL.
+        # Included in the reviewed and owner-approved copy fingerprint.
+        tag="ll-li-"+day
+        link="https://calendly.com/launchlayer-techh/30min?utm_source=linkedin&utm_medium=organic_social&utm_campaign=delivery_review&utm_content="+tag
+        linkedin=drafts[0]
+        suffix="\n\n"+brief["cta"]
+        linkedin["copy"]=linkedin["copy"][:-len(suffix)]+"\n\nBook a delivery review: "+link+suffix
         e={"provider":"Gemini","model":MODEL,"channels":list(CHANNELS),"draft_fingerprint":digest(drafts),
             "strategy_sha256":digest(brief),"research_sha256":brief["research_sha256"]}
         result.update(status="COMPLETE",drafts=drafts,evidence=e,evidence_sha256=digest(e),

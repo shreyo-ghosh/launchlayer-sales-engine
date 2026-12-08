@@ -43,7 +43,11 @@ class HawkeyeTests(unittest.TestCase):
         self.assertEqual([x.args[0] for x in api.call_args_list],["platform-connections","account-context"])
     def test_publication_exact_approval_and_no_duplicate(self):
         table,plan=fixture();copy,fp=h.reviewed_copy(plan,DAY);api=provider(copy)
-        self.assertEqual(h.publish(table,DAY,NOW,api,True,fp)["status"],"PUBLISHED")
+        result=h.publish(table,DAY,NOW,api,True,fp)
+        self.assertEqual(result["status"],"PUBLISHED")
+        self.assertEqual(result["campaign"],"ll-li-"+DAY)
+        self.assertIn("utm_content=ll-li-"+DAY,copy)
+        self.assertEqual(result["published_observed_at"],NOW.isoformat())
         self.assertEqual(h.publish(table,DAY,NOW,api,True,fp)["status"],"ALREADY_RESERVED")
         self.assertEqual(sum(x.args[0]=="create-post" for x in api.call_args_list),1)
     def test_approval_and_legacy_block(self):

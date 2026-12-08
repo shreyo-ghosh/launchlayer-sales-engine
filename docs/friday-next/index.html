@@ -62,7 +62,7 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <p id="executiveState" role="status" class="muted">Awaiting authenticated executive report.</p><div id="executiveSummary"></div><div class="row"><button type="button" id="briefingPrompt">Ask for daily briefing</button><button type="button" id="salesPrompt">Ask for sales figures</button></div><p class="muted">Accepted ledger evidence, not live provider or Lambda health. Missing metrics are unknown. No approval or publication from chat.</p></section>
 <section id="providerCheckPanel"><h2>FRIDAY · AWS connection checks</h2><p class="muted">Owner-triggered, read-only. Verify the deployed credentials for Vision and Spider-Man. This does not generate content, verify email consent or send anything.</p><div class="row"><button type="button" id="commercialProbe">Check HubSpot & Calendly</button><button type="button" id="contentProbe">Check Gemini metadata</button></div><p id="providerCheckState" role="status" class="muted">Not checked in this session.</p><div id="providerCheckResults"></div></section><section id="contentRecoveryPanel"><h2>FRIDAY · Spider-Man recovery</h2><p class="muted">One credential retry, followed only if validation fails by one explicitly approved draft repair. Confirm free generation quota before each attempt. Private drafts only; technical review and publication approval remain required.</p><p id="contentRecoveryState" role="status">Load today’s assignments to check recovery availability.</p><button id="contentRecoveryRetry" type="button" disabled>Retry Spider-Man once</button><button id="contentRecoveryRefresh" type="button">Refresh assignment status</button></section>
 <section id="salesReviewPanel"><div class="bar"><h2>FRIDAY · Sales review centre</h2><button type="button" id="salesReviewRefresh">Refresh reviews</button></div>
-<p class="muted">Private owner-reviewed drafts. Email approval is pending independent eligibility verification; no sending or submission from this screen. Verify the original request before approving.</p><p id="salesReviewState" role="status" class="muted">Awaiting sign-in.</p>
+<p class="muted">Private owner-reviewed drafts. Email approval is pending independent eligibility verification; no sending or submission from this screen. Verify the original request before approving. LinkedIn public posts may be queued for manual engagement; no automatic comments. Record qualification and follow-ups after approval.</p><p id="salesReviewState" role="status" class="muted">Awaiting sign-in.</p>
 <div class="row"><label for="salesSource">Public request URL</label><input id="salesSource" type="url" maxlength="200" placeholder="https://news.ycombinator.com/item?id=..."></div>
 <div class="row"><label for="salesChannel">Response channel</label><select id="salesChannel"><option value="PUBLIC_RESPONSE">Manual public response</option><option value="TENDER_REVIEW">Official tender review</option><option value="EMAIL_DRAFT">Email draft (held)</option></select></div>
 <div class="row"><label for="salesRecipient">Verified email (email draft only)</label><input id="salesRecipient" type="email" maxlength="254"></div>
@@ -214,7 +214,7 @@ el('forget').onclick=async ()=>{
 };
 let ssoConfig, ssoExpiry=0, chatRevision=0, operationsAvailable=false;const ssoKey='friday.next.pkce';
 async function request(action,data={},token=access){
- if(!['status','history','ask','spiderman_status','executive_status','sales_read','sales_create','sales_decide'].includes(action))throw Error('This action requires the existing operational dashboard.');
+ if(!['status','history','ask','spiderman_status','executive_status','sales_read','sales_create','sales_decide','sales_track'].includes(action))throw Error('This action requires the existing operational dashboard.');
  if(!token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session expired'),{status:401});
  const body=action==='ask'?{action,message:data.message,revision:chatRevision}:action.startsWith('sales_')?{...data,action}:{action};
  const response=await fetch(ssoConfig.endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store'});
@@ -235,7 +235,7 @@ function renderSalesReview(report){
  salesRevision=report.revision;
  const list=el('salesReviewItems');list.replaceChildren();
  const s=report.summary||{};
- el('salesReviewState').textContent=(s.DRAFT||0)+' draft · '+(s.APPROVED_MANUAL_RESPONSE||0)+' approved manual · '+(s.APPROVED_PENDING_ELIGIBILITY||0)+' email held · '+(s.REJECTED||0)+' rejected · sending disabled';
+ el('salesReviewState').textContent=(s.DRAFT||0)+' draft · '+(s.APPROVED_MANUAL_RESPONSE||0)+' approved manual · '+(s.APPROVED_PENDING_ELIGIBILITY||0)+' email held · '+(s.REJECTED||0)+' rejected · '+(s.pipeline_QUALIFIED||0)+' qualified (owner reported) · sending disabled';
  for(const item of report.items||[]){
   const p=item.payload,card=node('article','');
   card.append(node('strong',p.subject+' · '+item.status),node('p',p.channel+' · '+(p.recipient||'No email recipient')+' · '+item.created_at,'muted'),node('p',p.source),node('pre',p.body));
@@ -246,6 +246,21 @@ function renderSalesReview(report){
      if(!window.confirm(decision==='APPROVE'?'I reviewed the exact draft and source. This does not authorize automatic email or a tender submission.':'Reject this exact draft?'))return;
      await salesCall('sales_decide',{revision:salesRevision,id:item.id,decision,confirm:true})
     };card.append(btn);
+   }
+  }
+  if(item.status==='APPROVED_MANUAL_RESPONSE'){
+   const pipeline=item.pipeline||{},stage=pipeline.stage||'';
+   if(stage)card.append(node('p','Pipeline: '+stage+' · next action: '+(pipeline.follow_up||'none')+' · owner reported','muted'),node('p',pipeline.note||''));
+   const transitions={'':['QUALIFIED','DISQUALIFIED'],QUALIFIED:['CONTACTED','DISQUALIFIED'],CONTACTED:['REPLIED','LOST'],REPLIED:['DISCOVERY_BOOKED','LOST'],DISCOVERY_BOOKED:['PROPOSAL','LOST'],PROPOSAL:['WON','LOST']};
+   for(const next of transitions[stage]||[]){
+    const btn=node('button','Record '+next.toLowerCase().replaceAll('_',' '));btn.type='button';
+    btn.onclick=async()=>{
+     const note=window.prompt('Evidence observed by you (buyer identity, fit, or actual conversation; no secrets):');if(!note)return;
+     const terminal=['DISQUALIFIED','WON','LOST'].includes(next);
+     const follow=terminal?'':window.prompt('Next action date (YYYY-MM-DD):');if(follow===null||(!terminal&&!follow))return;
+     if(!window.confirm('Record this manual observation? No message will be sent.'))return;
+     await salesCall('sales_track',{revision:salesRevision,id:item.id,stage:next,note,follow_up:follow,confirm:true})
+    };card.append(btn)
    }
   }
   if(item.status==='APPROVED_PENDING_ELIGIBILITY')card.append(node('p','Held: recipient permission, mailbox history and CRM opt-out checks are not verified here.','muted'));

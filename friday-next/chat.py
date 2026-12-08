@@ -293,8 +293,11 @@ def read_operations(db):
 # existing user#* IAM scope is sufficient. No provider credentials or sends.
 SALES_TTL=45*86400
 SALES_LIMIT=30
-SALES_ACTIONS={"sales_read","sales_create","sales_decide"}
+SALES_ACTIONS={"sales_read","sales_create","sales_decide","sales_track"}
 SALES_URL=re.compile(r"https://(?:news\.ycombinator\.com/item\?id=[0-9]{1,12}|www\.find-tender\.service\.gov\.uk/Notice/[0-9]{6}-[0-9]{4})")
+SALES_LINKEDIN=re.compile(r"https://www\.linkedin\.com/(?:posts/[A-Za-z0-9_-]{8,170}|feed/update/urn:li:activity:[0-9]{8,25})/?")
+SALES_STAGES=("QUALIFIED","DISQUALIFIED","CONTACTED","REPLIED","DISCOVERY_BOOKED","PROPOSAL","WON","LOST")
+SALES_TRANSITIONS={None:("QUALIFIED","DISQUALIFIED"),"QUALIFIED":("CONTACTED","DISQUALIFIED"),"CONTACTED":("REPLIED","LOST"),"REPLIED":("DISCOVERY_BOOKED","LOST"),"DISCOVERY_BOOKED":("PROPOSAL","LOST"),"PROPOSAL":("WON","LOST")}
 SALES_EMAIL=re.compile(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,63}")
 SALES_ID=re.compile(r"[0-9a-f]{64}")
 
@@ -314,7 +317,8 @@ def sales_payload(raw):
     p=dict(raw)
     if not all(isinstance(v,str) for v in p.values()):
         raise ValueError("draft fields must be text")
-    if not SALES_URL.fullmatch(p["source"]) or p["channel"] not in ("PUBLIC_RESPONSE","TENDER_REVIEW","EMAIL_DRAFT"):
+    linkedin=bool(SALES_LINKEDIN.fullmatch(p["source"]))
+    if (not SALES_URL.fullmatch(p["source"]) and not linkedin) or p["channel"] not in ("PUBLIC_RESPONSE","TENDER_REVIEW","EMAIL_DRAFT") or linkedin and p["channel"]!="PUBLIC_RESPONSE":
         raise ValueError("unsupported source or channel")
     if p["source"].startswith("https://www.find-tender.") and p["channel"]!="TENDER_REVIEW":
         raise ValueError("tender must use official submission process")
@@ -331,7 +335,8 @@ def sales_payload(raw):
 
 def sales_summary(items):
     states=("DRAFT","APPROVED_MANUAL_RESPONSE","APPROVED_PENDING_ELIGIBILITY","REJECTED")
-    return {state:sum(x.get("status")==state for x in items) for state in states}
+    return {**{state:sum(x.get("status")==state for x in items) for state in states},
+            **{"pipeline_"+stage:sum(x.get("pipeline",{}).get("stage")==stage for x in items) for stage in SALES_STAGES}}
 
 def sales_action(table,key,body,now):
     action=body["action"]
@@ -362,6 +367,28 @@ def sales_action(table,key,body,now):
         item["status"]="REJECTED" if body["decision"]=="REJECT" else ("APPROVED_PENDING_ELIGIBILITY" if item["payload"]["channel"]=="EMAIL_DRAFT" else "APPROVED_MANUAL_RESPONSE")
         item["decided_at"]=now.isoformat()
         item["decided_by"]=MAILBOX
+    elif action=="sales_track":
+        if set(body)!={"action","revision","id","stage","note","follow_up","confirm"} or body.get("confirm") is not True or not isinstance(body.get("id"),str) or not SALES_ID.fullmatch(body["id"]):
+            return reply(400,{"error":"Exact confirmed tracking update required"})
+        item=next((x for x in items if x["id"]==body["id"]),None)
+        if not item or item["status"]!="APPROVED_MANUAL_RESPONSE" or fingerprint(item["payload"])!=item["id"]:
+            return reply(409,{"error":"Only approved manual responses can enter this pipeline; held email stays held"})
+        old=item.get("pipeline",{});stage=body.get("stage");note=body.get("note");due=body.get("follow_up")
+        if stage not in SALES_TRANSITIONS.get(old.get("stage"),()) or not isinstance(note,str) or not 12<=len(note.strip())<=500 or not isinstance(due,str):
+            return reply(400,{"error":"Invalid pipeline transition or missing evidence note"})
+        if stage in ("DISQUALIFIED","WON","LOST") and due:
+            return reply(400,{"error":"Closed stage cannot have follow-up"})
+        if stage not in ("DISQUALIFIED","WON","LOST") and not due:
+            return reply(400,{"error":"Next action date required"})
+        if due:
+            try:
+                d=datetime.strptime(due,"%Y-%m-%d").date()
+                if d.isoformat()!=due or not now.date()<=d<=now.date()+timedelta(days=90):raise ValueError()
+            except ValueError:return reply(400,{"error":"Follow-up date must be within 90 days"})
+        history=old.get("history",[])
+        if len(history)>=12:return reply(409,{"error":"Pipeline history full"})
+        entry={"stage":stage,"note":note.strip(),"follow_up":due or None,"observed_at":now.isoformat(),"provenance":"OWNER_REPORTED_NOT_INDEPENDENTLY_VERIFIED"}
+        item["pipeline"]={**entry,"history":[*history,entry]}
     else:return reply(400,{"error":"Unknown review action"})
     encoded=json.dumps(items,ensure_ascii=False)
     if len(encoded.encode("utf-8"))>200_000:

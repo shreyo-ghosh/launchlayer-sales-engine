@@ -38,3 +38,18 @@ class SalesTests(unittest.TestCase):
         self.call("sales_create",revision=0,payload=P)
         r=chat.sales_action(self.t,"user#other",{"action":"sales_read"},NOW)
         self.assertEqual(json.loads(r["body"])["items"],[])
+
+    def test_manual_linkedin_and_pipeline(self):
+        p={**P,"source":"https://www.linkedin.com/feed/update/urn:li:activity:1234567890123456789/"}
+        _,r=self.call("sales_create",revision=0,payload=p)
+        ident=r["items"][0]["id"]
+        _,r=self.call("sales_decide",revision=1,id=ident,decision="APPROVE",confirm=True)
+        fields={"id":ident,"note":"Owner checked the buyer request and service fit.","follow_up":"2026-12-09","confirm":True}
+        self.assertEqual(self.call("sales_track",revision=2,stage="WON",**fields)[0],400)
+        code,r=self.call("sales_track",revision=2,stage="QUALIFIED",**fields)
+        self.assertEqual(code,200)
+        self.assertEqual(r["summary"]["pipeline_QUALIFIED"],1)
+        self.assertFalse(r["sending_enabled"])
+        self.assertEqual(r["items"][0]["payload"],p)
+        self.assertEqual(self.call("sales_track",revision=3,stage="CONTACTED",**fields)[0],200)
+        with self.assertRaises(ValueError):chat.sales_payload({**p,"channel":"EMAIL_DRAFT","recipient":"buyer@example.com"})

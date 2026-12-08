@@ -150,6 +150,9 @@ def publish(table,day,now,api,legacy_disabled,approval_hash):
         return {"status":"BLOCKED","reason":"existing scheduled posts must be reconciled before cutover"}
     key=delivery_key(day);expiry=int(now.timestamp())+TTL
     base={"day":day,"channel":"LinkedIn","target":LINKEDIN,"draft_fingerprint":fingerprint,"approved_at":now.isoformat(),"copy_sha256":digest(copy)}
+    tag="ll-li-"+day
+    link="https://calendly.com/launchlayer-techh/30min?utm_source=linkedin&utm_medium=organic_social&utm_campaign=delivery_review&utm_content="+tag
+    if copy.count(link)==1:base["campaign"]=tag
     try:
         table.put_item(Item={"pk":key,"data":json.dumps(dict(base,status="RESERVED")),"status":"RESERVED","expires":expiry},ConditionExpression="attribute_not_exists(pk)")
     except ClientError as exc:
@@ -189,6 +192,10 @@ def reconcile(table,day,now,api):
     except Exception:
         return {"status":"SUBMITTED","reason":"delivery verification unavailable; no resend"}
     result.update(observed,checked_at=now.isoformat())
+    if observed["status"]=="PUBLISHED":
+        # Earliest possible actual publication is the approved submission time;
+        # verification time can lag a real booking. Do not claim exact publish time.
+        result["published_observed_at"]=now.isoformat()
     if observed["status"]!="SUBMITTED":
         try:
             record_delivery(table,key,result,int(now.timestamp())+TTL,"SUBMITTED")

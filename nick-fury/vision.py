@@ -218,15 +218,39 @@ def report_for(plan,tracked,ledger_state,now,collectors):
                 "Views, likes, proposals, qualified leads and AWS spend are not measured here. No causal or cross-format performance inference.",
                 "Discovered public requests and tenders are pipeline signals only; no verified linkage to bookings or revenue."]}
 
+def native_campaigns(table,now):
+    # Existing delivery-key read permissions; bounded 30-day lookup.
+    dates=[(now.astimezone(IST).date()-timedelta(days=n)).isoformat() for n in range(31)]
+    def read(day):
+        row=table.get_item(Key={"pk":"nickfury#delivery#"+day+"#linkedin"},ConsistentRead=True).get("Item",{})
+        d=json.loads(row.get("data","{}"))
+        if not d:return None
+        tag="ll-li-"+day
+        if d.get("day")!=day or d.get("channel")!="LinkedIn" or d.get("target")!="linkedin-143744064" or d.get("status")!="PUBLISHED" or d.get("campaign")!=tag or not re.fullmatch(r"urn:li:(?:share|ugcPost):[0-9]+",d.get("provider_post_id","")):return None
+        at=date(d["published_observed_at"])
+        if not timedelta(0)<=now-at<=timedelta(days=30):return None
+        return {"campaign":tag,"channel":"LinkedIn","published_at":at.isoformat(),"provider_post_id":d["provider_post_id"],"provenance":"Hawkeye provider-confirmed; observation time, not exact publication time"}
+    def guarded(day):
+        try:return read(day),True
+        except Exception:return None,False
+    with ThreadPoolExecutor(max_workers=6) as pool:results=list(pool.map(guarded,dates))
+    return [p for p,ok in results if p],all(ok for p,ok in results)
+
 def build_report(table,legacy,plan,day,now,collectors):
     try:tracked=campaigns(legacy,now);state="OBSERVED"
     except Exception:tracked=[];state="UNAVAILABLE"
+    native,complete=native_campaigns(table,now)
+    groups={}
+    for post in tracked+native:groups.setdefault(post["campaign"],[]).append(post)
+    tracked=sorted((posts[0] for posts in groups.values() if len(posts)==1),key=lambda p:p["published_at"],reverse=True)[:50]
+    if not complete or (state!="OBSERVED" and native):state="PARTIAL"
     report=report_for(plan,tracked,state,now,collectors)
+    report["native_campaign_coverage"]="OBSERVED" if complete else "PARTIAL"
     try:
         item=table.get_item(Key={"pk":"nickfury#delivery#"+day+"#linkedin"},ConsistentRead=True).get("Item",{})
         delivery=json.loads(item.get("data","{}"))
         if delivery.get("day")==day and delivery.get("channel")=="LinkedIn" and delivery.get("target")=="linkedin-143744064" and delivery.get("status")=="PUBLISHED" and re.fullmatch(r"urn:li:(?:share|ugcPost):[0-9]+",delivery.get("provider_post_id","")):
-            report["hawkeye_delivery"]={"state":"REPORTED_PUBLISHED","channel":"LinkedIn","provider_post_id":delivery["provider_post_id"],"attribution":"NOT_TAGGED"}
+            report["hawkeye_delivery"]={"state":"REPORTED_PUBLISHED","channel":"LinkedIn","provider_post_id":delivery["provider_post_id"],"attribution":"TAGGED" if any(p["campaign"]==delivery.get("campaign") for p in native) else "NOT_TAGGED"}
         else:
             report["hawkeye_delivery"]={"state":delivery.get("status","NOT_OBSERVED"),"attribution":"NOT_ESTABLISHED"}
     except Exception:

@@ -57,6 +57,20 @@ class VisionTests(unittest.TestCase):
         report=v.build_report(table,legacy,plan,DAY,NOW,{"Calendly":calendar})
         self.assertIsNone(report["coverage"]["Calendly"]["matched_bookings"])
         self.assertEqual(report["metrics"],[])
+    def test_new_hawkeye_delivery_attribution(self):
+        table,legacy,plan=fixture()
+        day=(NOW-timedelta(days=4)).date().isoformat()
+        tag="ll-li-"+day
+        d={"day":day,"channel":"LinkedIn","target":"linkedin-143744064","status":"PUBLISHED","campaign":tag,"provider_post_id":"urn:li:share:456","published_observed_at":(NOW-timedelta(days=4)).isoformat()}
+        table.rows["nickfury#delivery#"+day+"#linkedin"]={"data":json.dumps(d)}
+        def observed(now,posts):
+            self.assertIn(tag,[p["campaign"] for p in posts])
+            return {"state":"OBSERVED","matched_bookings":1,"matches":[{"campaign":tag,"at":(NOW-timedelta(days=3,hours=1)).isoformat()}]}
+        report=v.build_report(table,legacy,plan,DAY,NOW,{"Calendly":observed})
+        self.assertEqual(report["native_campaign_coverage"],"OBSERVED")
+        self.assertTrue(any(x["reference"]==tag and x["bookings"]==1 for x in report["metrics"]))
+        d["status"]="SUBMITTED";table.rows["nickfury#delivery#"+day+"#linkedin"]["data"]=json.dumps(d)
+        self.assertEqual(v.native_campaigns(table,NOW)[0],[])
     def test_calendar_exact_tags_and_pagination(self):
         _,legacy,_=fixture()
         ssm=Mock()
