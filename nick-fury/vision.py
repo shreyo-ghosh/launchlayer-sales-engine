@@ -85,6 +85,16 @@ def campaigns(legacy,now):
         raise ValueError("too many campaign observations for bounded report")
     return sorted(tracked,key=lambda x:x["published_at"],reverse=True)
 
+OFFER_TAGS={"r5-partner-pilot":"agency_partnership","r5-cost-assessment":"cloud_cost_assessment"}
+MAX_CALENDAR_EVENTS=25
+
+def classify_offer(tags,created_at,now):
+    if not isinstance(tags,dict):return None
+    if (tags.get("utm_source"),tags.get("utm_medium"),tags.get("utm_campaign"))!=("website","website","r5_offer"):return None
+    tag=tags.get("utm_content")
+    if tag not in OFFER_TAGS or date(created_at)>now:return None
+    return OFFER_TAGS[tag]
+
 def calendar(ssm,now,tracked,read=request):
     token=credential(ssm,"/launchlayer/calendly/read-token")
     def get(path):return read("calendar",path,token)
@@ -94,9 +104,9 @@ def calendar(ssm,now,tracked,read=request):
     start=(now-timedelta(days=30)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     events=get("scheduled_events?"+urlencode({"user":user["uri"],"min_start_time":start,"status":"active","count":100}))
     rows=events["collection"]
-    if events["pagination"].get("next_page") or len(rows)>4:
+    if events["pagination"].get("next_page") or len(rows)>MAX_CALENDAR_EVENTS:
         raise ValueError("calendar window exceeds bound")
-    known={p["campaign"]:p for p in tracked};matches=[];seen=set()
+    known={p["campaign"]:p for p in tracked};matches=[];offer_matches=[];seen=set()
     for event in rows:
         uri=event["uri"]
         if not re.fullmatch(r"https://api.calendly.com/scheduled_events/[A-Za-z0-9-]+",uri):
@@ -105,7 +115,15 @@ def calendar(ssm,now,tracked,read=request):
         if guests["pagination"].get("next_page"):
             raise ValueError("incomplete invitee window")
         for guest in guests["collection"]:
-            tags=guest.get("tracking") or {};tag=tags.get("utm_content")
+            ref=guest.get("uri")
+            if not isinstance(ref,str) or not ref or ref in seen:
+                continue
+            tags=guest.get("tracking") or {}
+            offer=classify_offer(tags,guest["created_at"],now)
+            if offer:
+                seen.add(ref);offer_matches.append({"offer":offer,"campaign":tags.get("utm_content"),"source":"website","at":date(guest["created_at"]).isoformat()})
+                continue
+            tag=tags.get("utm_content")
             if not isinstance(tag,str) or tag not in known:
                 continue
             post=known[tag]
@@ -114,11 +132,9 @@ def calendar(ssm,now,tracked,read=request):
             at=date(guest["created_at"])
             if not date(post["published_at"])<=at<=now:
                 continue
-            ref=guest["uri"]
-            if not isinstance(ref,str) or not ref or ref in seen:
-                continue
             seen.add(ref);matches.append({"campaign":tag,"at":at.isoformat()})
     return {"state":"OBSERVED","active_events":len(rows),"matched_bookings":len(matches),"matches":matches,
+            "offer_bookings":len(offer_matches),"offer_matches":offer_matches,
             "scope":"Active events starting since 30 days ago, including future events; active invitees only"}
 
 def crm(ssm,now,tracked,read=request):
@@ -212,7 +228,7 @@ def report_for(plan,tracked,ledger_state,now,collectors):
                             "qualified":None,"bookings":bookings,"proposals":None,"wins":wins})
     # Most recent campaigns first; bounded history contract for Doctor Strange.
     metrics=metrics[:6]
-    coverage={name:{k:v for k,v in data.items() if k!="matches"} for name,data in sources.items()}
+    coverage={name:{k:v for k,v in data.items() if k not in ("matches","offer_matches")} for name,data in sources.items()}
     if ledger_state!="OBSERVED":
         for name in ("Calendly","HubSpot","NativeCRM"):
             for field in ("matched_bookings","matched_wins","attributed_deal_value","matched_deals_missing_value"):

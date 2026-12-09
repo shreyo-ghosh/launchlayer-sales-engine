@@ -61,7 +61,7 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <section id="executivePanel"><div class="bar"><h2>FRIDAY · Executive overview</h2><button type="button" id="executiveRefresh">Refresh briefing</button></div>
 <p id="executiveState" role="status" class="muted">Awaiting authenticated executive report.</p><div id="executiveSummary"></div><div class="row"><button type="button" id="briefingPrompt">Ask for daily briefing</button><button type="button" id="salesPrompt">Ask for sales figures</button></div><p class="muted">Accepted ledger evidence, not live provider or Lambda health. Missing metrics are unknown. No approval or publication from chat.</p></section>
 <section id="providerCheckPanel"><h2>FRIDAY · AWS connection checks</h2><p class="muted">Owner-triggered, read-only. Verify the deployed credentials for Vision and Spider-Man. This does not generate content, verify email consent or send anything.</p><div class="row"><button type="button" id="commercialProbe">Check HubSpot & Calendly</button><button type="button" id="contentProbe">Check Gemini metadata</button></div><p id="providerCheckState" role="status" class="muted">Not checked in this session.</p><div id="providerCheckResults"></div></section><section id="contentRecoveryPanel"><h2>FRIDAY · Spider-Man recovery</h2><p class="muted">One credential retry, followed only if validation fails by one explicitly approved draft repair. Confirm free generation quota before each attempt. Private drafts only; technical review and publication approval remain required.</p><p id="contentRecoveryState" role="status">Load today’s assignments to check recovery availability.</p><button id="contentRecoveryRetry" type="button" disabled>Retry Spider-Man once</button><button id="contentRecoveryRefresh" type="button">Refresh assignment status</button></section>
-<section id="r5BusinessPanel"><div class="bar"><h2>R5 · Commercial command centre</h2><button type="button" id="r5Refresh">Refresh business evidence</button></div><p class="muted">Private owner-scoped candidate leads and deal actions. No permission inferred and no sending.</p><div id="r5Report" aria-live="polite"></div><h3>Import reviewed lead evidence</h3><label for="r5File">Private JSON array (up to 50 candidates)</label><input id="r5File" type="file" accept=".json,application/json"><label for="r5Mode">Evidence operation</label><select id="r5Mode"><option value="import">New lead import</option><option value="refresh">Refresh existing evidence</option></select><button type="button" id="r5Preview">Preview</button><button type="button" id="r5Commit" disabled>Confirm exact registry import</button><p id="r5State" role="status"></p><div id="r5Proposal" aria-live="polite"></div><h3>THOR · Business review</h3><button type="button" id="r5ThorRefresh">Review business evidence</button><div id="r5ThorReport" aria-live="polite"></div></section>
+<section id="r5BusinessPanel"><div class="bar"><h2>R5 · Commercial command centre</h2><button type="button" id="r5Refresh">Refresh business evidence</button></div><p class="muted">Private owner-scoped candidate leads and deal actions. No permission inferred and no sending.</p><div id="r5Report" aria-live="polite"></div><h3>Import reviewed lead evidence</h3><label for="r5File">Private JSON array (up to 50 candidates)</label><input id="r5File" type="file" accept=".json,application/json"><label for="r5Mode">Evidence operation</label><select id="r5Mode"><option value="import">New lead import</option><option value="refresh">Refresh existing evidence</option></select><button type="button" id="r5Preview">Preview</button><button type="button" id="r5Commit" disabled>Confirm exact registry import</button><p id="r5State" role="status"></p><div id="r5Proposal" aria-live="polite"></div><h3>THOR · Business review</h3><button type="button" id="r5ThorRefresh">Review business evidence</button><div id="r5ThorReport" aria-live="polite"></div><h3>10X Growth &amp; Monetization</h3><button type="button" id="r5GrowthRefresh">Refresh monetization &amp; reserve</button><div id="r5GrowthReport" aria-live="polite"></div></section>
 <section id="nativeCRMPanel"><div class="bar"><h2>LaunchLayer · Native CRM</h2><button type="button" id="nativeCRMRefresh">Refresh CRM</button></div><p id="nativeCRMState" role="status" class="muted">Awaiting private CRM data.</p><div id="nativeCRMReport"></div><h3>Private migration</h3><label for="crmFile">Select the private migration JSON</label><input id="crmFile" type="file" accept=".json,application/json"><button type="button" id="crmPreview">Preview import</button><button type="button" id="crmImport" disabled>Confirm exact import</button><p id="crmImportState" role="status"></p><h3>Runtime acceptance</h3><button type="button" id="crmRuntimeRefresh">Check Daredevil runtime</button><div id="crmRuntimeReport"></div><h3>Deals</h3><button type="button" id="crmDealsRefresh">Load companies and deals</button><div id="crmDeals"></div><p class="muted">Source: private native DynamoDB records. Imported contacts are not permission to send; recorded deals are not cash receipts.</p></section>
 <section id="salesReviewPanel"><div class="bar"><h2>FRIDAY · Sales review centre</h2><button type="button" id="salesReviewRefresh">Refresh reviews</button></div>
 <p class="muted">Private owner-reviewed drafts. Email approval is pending independent eligibility verification; no sending or submission from this screen. Verify the original request before approving. LinkedIn public posts may be queued for manual engagement; no automatic comments. Record qualification and follow-ups after approval.</p><p id="salesReviewState" role="status" class="muted">Awaiting sign-in.</p>
@@ -220,9 +220,9 @@ el('forget').onclick=async ()=>{
 };
 let ssoConfig, ssoExpiry=0, chatRevision=0, operationsAvailable=false;const ssoKey='friday.next.pkce';
 async function request(action,data={},token=access){
- if(!['status','history','ask','spiderman_status','executive_status','native_crm_status','native_crm_runtime_status','native_crm_list','native_crm_import_preview','native_crm_import_commit','native_crm_deal_create','native_crm_deal_stage','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive','sales_authorize_send'].includes(action))throw Error('This action requires the existing operational dashboard.');
+ if(!['status','history','ask','spiderman_status','executive_status','native_crm_status','native_crm_runtime_status','native_crm_list','native_crm_import_preview','native_crm_import_commit','native_crm_deal_create','native_crm_deal_stage','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive','sales_authorize_send','r5_business_view','r5_leads_preview','r5_leads_commit','r5_proposal_preview','r5_thor_view','r5_refresh_preview','r5_refresh_commit','r5_lead_promote_preview','r5_lead_promote_commit','r5_receipt_preview','r5_receipt_commit','r5_growth_view','r5_growth_snapshot_preview','r5_growth_snapshot_commit','r5_content_pack_create','r5_asset_approve_commit'].includes(action))throw Error('This action requires the existing operational dashboard.');
  if(!token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session expired'),{status:401});
- const body=action==='ask'?{action,message:data.message,revision:chatRevision}:(action.startsWith('sales_')||action.startsWith('native_crm_'))?{...data,action}:{action};
+ const body=action==='ask'?{action,message:data.message,revision:chatRevision}:(action.startsWith('sales_')||action.startsWith('native_crm_')||action.startsWith('r5_'))?{...data,action}:{action};
  const response=await fetch(ssoConfig.endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store'});
  if(!response.ok)throw Object.assign(Error((await response.json().catch(()=>({}))).error||'Request unavailable.'),{status:response.status});
  const result=await response.json();if(access!==token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session ended'),{status:401});
@@ -329,17 +329,28 @@ async function refreshNativeCRM(){
 }
 
 let r5Pending=null;
-function r5Reset(){r5Pending=null;el('r5File').value='';el('r5Commit').disabled=true;el('r5State').textContent='';el('r5Report').replaceChildren();el('r5Proposal').replaceChildren();el('r5ThorReport').replaceChildren()}
+function r5Reset(){r5Pending=null;el('r5File').value='';el('r5Commit').disabled=true;el('r5State').textContent='';el('r5Report').replaceChildren();el('r5Proposal').replaceChildren();el('r5ThorReport').replaceChildren();if(el('r5GrowthReport'))el('r5GrowthReport').replaceChildren()}
 async function r5Refresh(){
  const token=access;if(!token)return;const area=el('r5Report');area.replaceChildren(node('p','Reading private commercial evidence…'));
  try{const r=await request('r5_business_view',{},token);if(access!==token)return;
-  area.replaceChildren(node('p','CRM: '+r.state+' · Lead registry: '+r.lead_state),node('p','Cash received: unknown · Project cost: unknown · Budget target: INR '+r.budget_target_inr));
+  const cashText=r.cash_received?Object.entries(r.cash_received).map(([c,v])=>c+' '+v).join(', '):'unknown';
+  area.replaceChildren(node('p','CRM: '+r.state+' · Lead registry: '+r.lead_state),node('p','Cash received: '+cashText+' · Project cost: unknown · Budget target: INR '+r.budget_target_inr));
   for(const [stage,values] of Object.entries(r.stages||{}))area.append(node('p',stage+': '+values.count+' · '+Object.entries(values.known_value).map(([c,v])=>c+' '+v).join(', ')+' · missing values: '+values.missing_value));
   area.append(node('h3','Candidate leads'));
-  for(const lead of r.leads||[]){const card=node('article','');card.append(node('strong',lead.domain+' · '+lead.score+'/100'),node('p',lead.intent_kind+' · '+lead.next_action+' · Permission '+lead.permission),node('p',lead.source_url,'muted'),node('p',lead.observed_at,'muted'));area.append(card)}
+  for(const lead of r.leads||[]){const card=node('article','');card.append(node('strong',lead.domain+' · '+lead.score+'/100'),node('p',lead.intent_kind+' · '+lead.next_action+' · Permission '+lead.permission),node('p',lead.source_url,'muted'),node('p',lead.observed_at,'muted'));const promote=node('button','Promote to CRM deal');promote.type='button';promote.onclick=()=>r5Promote(lead,token);card.append(promote);area.append(card)}
   area.append(node('h3','Deal actions'));
   for(const d of r.deal_actions||[]){const card=node('article','');card.append(node('strong',d.name+' · '+d.stage));const button=node('button','Preview commercial proposal');button.type='button';button.disabled=!['INR','USD','GBP','EUR'].includes(d.currency);button.onclick=()=>r5Quote(d,token);card.append(button);area.append(card)}
  }catch(e){if(access===token)area.replaceChildren(node('p','Commercial evidence unavailable: '+e.message))}
+}
+async function r5Promote(lead,token){
+ if(access!==token)return;const company_name=prompt('Company name for '+lead.domain,lead.domain);if(!company_name)return;
+ const deal_name=prompt('Opportunity name','AWS cost assessment — '+lead.domain);if(!deal_name)return;
+ const currency=(prompt('Currency (INR, USD, GBP, EUR)','INR')||'').trim().toUpperCase();if(!['INR','USD','GBP','EUR'].includes(currency))return;
+ try{const p=await request('r5_lead_promote_preview',{lead_id:lead.id,company_name,deal_name,currency},token);if(access!==token)return;
+  if(!confirm('Promote lead to native CRM company '+p.company_id+' and deal '+p.deal_id+'? No email permission is inferred.'))return;
+  await request('r5_lead_promote_commit',{lead_id:lead.id,company_name,deal_name,currency,revision:p.revision,digest:p.digest,confirm:true},token);
+  if(access===token)await r5Refresh();
+ }catch(e){if(access===token)el('r5State').textContent=e.message}
 }
 async function r5Quote(d,token){
  if(access!==token)return;const scope=prompt('Proposed scope (no credentials or secrets)');if(!scope)return;
@@ -361,6 +372,18 @@ el('r5ThorRefresh').onclick=async()=>{
  const q=r.scheduled_discovery;if(q){area.append(node('h4','Latest scheduled buyer proposals · '+q.slot),node('p',q.state+' · count: '+(q.candidate_count??'unknown')));for(const p of q.items||[])area.append(node('p',p.topic+' · '+p.next_action+' · '+p.url,'muted'))}
  for(const a of r.actions)area.append(node('p',a));
  area.append(node('p','No independent finding closure; no sending. '+r.scope,'muted'));
+ }catch(e){if(access===token)area.replaceChildren(node('p',e.message))}
+};
+el('r5GrowthRefresh').onclick=async()=>{
+ const token=access;if(!token)return;const area=el('r5GrowthReport');area.replaceChildren(node('p','Loading 10X growth & monetization readiness…'));
+ try{const r=await request('r5_growth_view',{},token);if(access!==token)return;
+  const yt=r.monetization.YouTube,ig=r.monetization.Instagram,li=r.monetization.LinkedIn;
+  area.replaceChildren(
+   node('p','YouTube YPP AdSense: subs '+(yt.ypp_tier2_adsense.subs_pct??'unknown')+'% · watch hrs '+(yt.ypp_tier2_adsense.watch_hours_pct??'unknown')+'% · fastest path: '+yt.recommended_path),
+   node('p','Instagram Creator: 10K progress '+(ig.creator_10k_pct??'unknown')+'% · save+share rate '+(ig.save_share_rate_pct??'unknown')+'%'),
+   node('p','LinkedIn Day-1 Monetization: ready · qualified inquiries '+(li.qualified_inquiries??'unknown')),
+   node('p','Approved reserve: YouTube '+r.approved_reserve.YouTube+' · Instagram '+r.approved_reserve.Instagram+' · LinkedIn '+r.approved_reserve.LinkedIn+' · 10X packs: '+r.pack_count,'muted')
+  );
  }catch(e){if(access===token)area.replaceChildren(node('p',e.message))}
 };
 el('r5File').onchange=el('r5Mode').onchange=()=>{r5Pending=null;el('r5Commit').disabled=true;el('r5State').textContent='Preview required.'};
