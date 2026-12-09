@@ -1,6 +1,6 @@
 import json
 import unittest
-from datetime import datetime
+from datetime import datetime,timedelta
 from unittest.mock import Mock
 import hawkeye as h
 import manager as m
@@ -26,6 +26,13 @@ def provider(copy,scheduled=0):
             return {"connections":[{"platformId":target,"tokenStatus":"expired" if channel=="Instagram" else "valid","connectionStatus":"reconnect_required" if channel=="Instagram" else "active"} for channel,target in h.PAGES.items()]}
         if path=="account-context":
             return {"context":{"features":{"publishing":True},"quotas":{"monthlyPosts":{"scope":"account","remaining":8,"connections":[]},"scheduledPosts":{"used":scheduled,"remaining":3-scheduled}}}}
+        if path==h.QUEUE_PATH:
+            assert payload is None and idempotency is None
+            posts=[{"postGroupId":f"{n+1:024x}","status":"scheduled",
+                    "scheduledTime":(NOW+timedelta(days=n+1)).isoformat(),
+                    "platforms":[{"platformId":h.LINKEDIN,"platform":"linkedin","status":"scheduled"}]}
+                   for n in range(scheduled)]
+            return {"posts":posts,"pagination":{"page":1,"totalItems":len(posts),"hasNextPage":False}}
         if path=="create-post":
             assert payload=={"content":copy,"platforms":[h.LINKEDIN],"publishNow":True}
             assert len(idempotency)==64
@@ -43,7 +50,26 @@ class HawkeyeTests(unittest.TestCase):
         self.assertFalse(r["channels"]["Instagram"]["ready"])
         self.assertEqual(r["channels"]["YouTube"]["media_status"],"RENDERED_VIDEO_REQUIRED")
         self.assertEqual(r["reviewed_draft_fingerprint"],fp)
-        self.assertEqual([x.args[0] for x in api.call_args_list],["platform-connections","account-context"])
+        self.assertEqual(r["queue"]["state"],"OBSERVED")
+        self.assertEqual(r["queue"]["channels"]["LinkedIn"]["scheduled_7d"],3)
+        self.assertEqual(r["queue"]["channels"]["Instagram"]["scheduled_7d"],0)
+        self.assertEqual([x.args for x in api.call_args_list],
+                         [("platform-connections",),("account-context",),(h.QUEUE_PATH,)])
+        self.assertTrue(all(not x.kwargs for x in api.call_args_list))
+    def test_inventory_failure_preserves_readiness_without_write(self):
+        table,plan=fixture();copy,fp=h.reviewed_copy(plan,DAY);api=provider(copy)
+        original=api.side_effect
+        def fail(path,*args):
+            if path==h.QUEUE_PATH:raise TimeoutError()
+            return original(path,*args)
+        api.side_effect=fail
+        r=h.preflight(table,DAY,NOW,api,False)
+        self.assertEqual(r["status"],"CHECKED")
+        self.assertTrue(r["channels"]["LinkedIn"]["ready"])
+        self.assertEqual(r["queue"]["state"],"UNAVAILABLE")
+        self.assertEqual([x.args for x in api.call_args_list],
+                         [("platform-connections",),("account-context",),(h.QUEUE_PATH,)])
+        self.assertTrue(all(not x.kwargs for x in api.call_args_list))
     def test_publication_exact_approval_and_no_duplicate(self):
         table,plan=fixture();copy,fp=h.reviewed_copy(plan,DAY);api=provider(copy)
         result=h.publish(table,DAY,NOW,api,True,plan['channel_approvals']['LinkedIn']['fingerprint'])
