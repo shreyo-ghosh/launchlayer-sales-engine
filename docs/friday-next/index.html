@@ -595,6 +595,72 @@ function mediaControls(draft,day,quality){
  };
  return wrap
 }
+// BEGIN R10.2 GROWTH MODEL (pure, tested with synthetic fixtures)
+function growthRows(plan){
+ const groups=new Map(),windows=[1,24,48,72,168],channels=['YouTube','Instagram'];
+ function add(ch,g,title){
+  if(!channels.includes(ch)||!g||g.channel!==ch||typeof g.post_id!=='string'||!g.post_id||g.source!=='native_social_metrics_v1')return;
+  const observed=Date.parse(g.observed_at),published=Date.parse(g.published_at);
+  if(!Number.isFinite(observed)||!Number.isFinite(published)||observed<published||typeof g.age_hours!=='number'||!Number.isFinite(g.age_hours)||Math.abs(g.age_hours-(observed-published)/3600000)>.011)return;
+  const key=ch+'|'+g.post_id+'|'+g.published_at+'|'+String(g.format);
+  if(!groups.has(key))groups.set(key,{channel:ch,id:g.post_id,title:'',format:g.format||'UNKNOWN',latest:null,points:{}});
+  const row=groups.get(key);
+  if(typeof title==='string'&&title)row.title=title.slice(0,120);
+  if(!row.latest||observed>Date.parse(row.latest.observed_at))row.latest=g;
+  const w=g.checkpoint_hours,age=(observed-published)/3600000;
+  if(windows.includes(w)&&age>=w&&age<=w+(w===1?1:6)){
+   const prior=row.points[w];
+   if(!prior||observed<Date.parse(prior.observed_at))row.points[w]=g;
+  }
+ }
+ for(const [ch,s] of Object.entries(plan.previous_day_social?.channels||{})){
+  for(const check of s.trajectory||[])for(const p of check.posts||[]){
+   if(p.growth?.post_id===p.id)add(ch,p.growth,'')
+  }
+ }
+ for(const check of plan.social_analytics?.checkpoints||[])for(const [ch,s] of Object.entries(check.channels||{})){
+  if(!['OBSERVED','PARTIAL'].includes(s.state))continue;
+  const posts=new Map((s.posts||[]).map(p=>[p.id,p]));
+  for(const g of s.growth_observations||[]){const p=posts.get(g?.post_id);if(p&&p.published===g.published_at&&p.format===g.format)add(ch,g,p.title)}
+ }
+ return Array.from(groups.values()).sort((a,b)=>Date.parse(b.latest.observed_at)-Date.parse(a.latest.observed_at));
+}
+function growthCount(value){return Number.isSafeInteger(value)&&value>=0?value.toLocaleString('en-IN'):'Unknown'}
+function growthRecommendation(row){
+ if(row.format==='VIDEO_UNCLASSIFIED')return 'Confirm Short or long-form classification and obtain Studio retention evidence before comparing against Shorts goals.';
+ if(row.channel==='YouTube')return 'Obtain stayed-to-watch, engaged views, average percentage viewed and feed exposure before diagnosing the hook.';
+ return 'Obtain authorized Reel watch-time and retention evidence; do not infer retention from reach or views.';
+}
+// END R10.2 GROWTH MODEL
+function renderGrowthIntelligence(plan){
+ const section=node('details','');section.open=true;
+ section.append(node('summary','R10.2 · FRIDAY Growth Intelligence / Operation 5K'),
+  node('p','Read-only · owner-authenticated native observations from today and previous day only. No paid API, publishing, or extra scheduler.','muted'),
+  node('p','Experimental Shorts targets: 5,000 views, 50% initial / 65% stretch stayed-to-watch, 85% average viewed. Not algorithm thresholds or guarantees.','muted'));
+ const rows=growthRows(plan);
+ if(!rows.length)section.append(node('p','No valid video observations available in the current report. Refresh authenticated mission control; do not interpret missing as zero.','muted'));
+ for(const ch of ['YouTube','Instagram']){
+  const subset=rows.filter(r=>r.channel===ch);
+  section.append(node('h3',ch+' · '+subset.length+' observed video/media records'));
+  if(!subset.length)section.append(node('p','No observed records in this report; connection or coverage may be unavailable.','muted'));
+  for(const r of subset.slice(0,10)){
+   const detail=node('details','');detail.append(node('summary',(r.title||r.id)+' · '+r.format));
+   const g=r.latest;
+   detail.append(node('p','Latest observation: '+g.observed_at+' · age '+g.age_hours+'h · source '+g.source,'muted'),
+    node('p','Views '+growthCount(g.views)+' · reach '+growthCount(g.reach)+' · shares '+growthCount(g.shares)+' · saves '+growthCount(g.saves)));
+   if(r.channel==='YouTube'&&r.format==='SHORT'&&Number.isSafeInteger(g.views)&&g.views>=0){
+    detail.append(node('p','Operation 5K: '+(g.views/50).toFixed(1)+'% of aspirational view goal; observed age '+g.age_hours+'h.','muted'))
+   }
+   detail.append(node('p','Feed exposure, engaged views, stayed-to-watch, swipe-away and average viewed/watch duration: unknown from current collector.','muted'));
+   for(const w of [1,24,48,72,168]){
+    const point=r.points[w];
+    detail.append(node('p',w+'h checkpoint · '+(point?'observed at '+point.age_hours+'h · views '+growthCount(point.views):'not observed in report; no backfill'),'muted'));
+   }
+   detail.append(node('strong','Next evidence request'),node('p',growthRecommendation(r),'muted'));section.append(detail)
+  }
+ }
+ return section;
+}
 async function refreshNickFury(){
  const token=access;if(!token||Date.now()>=ssoExpiry)return;
  const button=el('nickFuryRefresh');button.disabled=true;el('nickFuryState').textContent='Loading private mission report…';
@@ -700,6 +766,7 @@ async function refreshNickFury(){
    for(const entry of plan.editorial_calendar.days||[])calendar.append(node('p',entry.day+' · '+entry.formats.join(' / ')));
    tasks.append(calendar)
   }
+  tasks.append(renderGrowthIntelligence(plan));
   if(plan.social_analytics){
    const social=plan.social_analytics,section=node('details','');section.open=true;
    section.append(node('summary','Native social analytics · four daily checkpoints'),node('p',social.day+' · '+social.observed+'/4 checkpoints observed · 07:00, 11:00, 15:00, 19:30 IST','muted'));

@@ -519,10 +519,10 @@ def growth_observation(channel, post, observed_at):
     # Daily collector cannot guarantee an exact one-hour snapshot.
     checkpoint = next((w for w in windows if w <= hours <= w + (1 if w == 1 else 6)), None)
     metrics = social_counts(post.get("metrics"))
-    return {"channel": channel, "format": post.get("format"), "published_at": post["published"],
+    return {"channel": channel, "post_id": post.get("id"), "format": post.get("format"), "published_at": post["published"],
             "observed_at": observed_at, "age_hours": round(hours, 2), "checkpoint_hours": checkpoint,
             "source": "native_social_metrics_v1", "views": metrics.get("views"),
-            "shares": metrics.get("shares"), "saves": metrics.get("saved"),
+            "shares": metrics.get("shares"), "saves": metrics.get("saved"), "reach": metrics.get("reach"),
             "feed_exposure": None, "engaged_views": None, "stayed_to_watch": None,
             "swiped_away": None, "average_percentage_viewed": None, "average_view_duration": None,
             "next_action": "REQUEST_AUTHORIZED_RETENTION_EVIDENCE" if channel in ("YouTube", "Instagram") else "REVIEW_AVAILABLE_METRICS"}
