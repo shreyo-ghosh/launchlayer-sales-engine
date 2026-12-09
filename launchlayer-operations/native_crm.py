@@ -18,6 +18,8 @@ SCHEMA=1
 SUB="native-r4.1"
 STAGES=("QUALIFIED","DISCOVERY","PROPOSAL","WON","LOST")
 LIMITS={"companies":100,"contacts":150,"deals":100,"activities":400}
+OPTOUT_RE=re.compile(r"\b(unsubscribe|opt[\s-]?out|stop emailing|remove me|do not contact|do not email|not interested)\b",re.I)
+BOUNCE_RE=re.compile(r"(mailer-daemon|delivery status notification|undeliverable|address not found|bounce)",re.I)
 def utc():return datetime.now(timezone.utc)
 def owner_key(owner):
     if not isinstance(owner,str) or not re.fullmatch(r"user#[A-Za-z0-9_-]{1,128}",owner):raise ValueError("verified FRIDAY principal required")
@@ -190,14 +192,72 @@ class CRM:
                     elif frm==[email] and "SENT" not in labels and any(a in to for a in (o.MAILBOX,"launchlayer.techh@gmail.com")):direction="INBOUND"
                     else:raise ValueError("ambiguous participant")
                     at=datetime.fromtimestamp(int(msg["internalDate"])/1000,timezone.utc).isoformat()
-                    batch.append({"email":email,"provider_id":pid,"thread_id":provider_id(msg["threadId"]),"direction":direction,"at":at,"subject":bounded(" ".join(vals("subject")),200)})
+                    subj=bounded(" ".join(vals("subject")),200)
+                    batch.append({"email":email,"provider_id":pid,"thread_id":provider_id(msg["threadId"]),"direction":direction,"at":at,"subject":subj,"opt_out":direction=="INBOUND" and (bool(OPTOUT_RE.search(subj)) or bool(BOUNCE_RE.search(subj)))})
                 # Validate whole contact batch before merging; no partial contact import.
-                candidate={**data,"activities":dict(data["activities"])}
-                for activity in batch:self.add_activity(candidate,activity)
+                candidate={**data,"contacts":{k:dict(v) for k,v in data["contacts"].items()},"activities":dict(data["activities"])}
+                for activity in batch:
+                    opt_out=activity.pop("opt_out",False)
+                    self.add_activity(candidate,activity)
+                    if opt_out:
+                        cid_opt=ident("contact",email)
+                        if cid_opt in candidate["contacts"]:
+                            candidate["contacts"][cid_opt]["permission"]="SUPPRESSED"
+                            counts["auto_suppressed"]=counts.get("auto_suppressed",0)+1
                 data=candidate;counts["activities_observed"]+=len(batch)
             except Exception:counts["held"]+=1
         if confirm:self.save(data,rev)
         return {"state":"RECORDED" if confirm else "PREVIEW",**counts,"followup_execution":False}
+    def suppress_contact(self,email,reason="OPT_OUT",*,ledger=None):
+        email=e.address(email);data,rev=self.read();cid=ident("contact",email);now=self.clock().isoformat()
+        if cid in data["contacts"]:
+            data["contacts"][cid]["permission"]="SUPPRESSED"
+            data["contacts"][cid]["suppressed_reason"]=bounded(reason,100)
+            if rev:self.save(data,rev)
+        owner=self.key[:-len("#crm-v1")]
+        try:
+            self.table.put_item(Item={"pk":e.friday_recipient_key(owner,email),"reason":bounded(reason,100),"at":now,"expires":int(self.clock().timestamp())+365*86400})
+        except Exception:
+            pass
+        if ledger is not None:
+            ledger.put_item(Item={"pk":e.SUPPRESS+e.hash_text(email),"reason":bounded(reason,100),"email":email,"at":now})
+        return {"state":"SUPPRESSED","contact_id":cid}
+    def engaged_thread_candidates(self,*,min_followup_days=3,max_auto_followups=2):
+        data,rev=self.read()
+        if not rev:return []
+        out=[];now=self.clock()
+        for cid,c in sorted(data["contacts"].items()):
+            email=c.get("email")
+            if not email or c.get("permission")=="SUPPRESSED":continue
+            rows=sorted([a for a in data["activities"].values() if a["contact_id"]==cid],key=lambda x:x["at"])
+            if not rows:continue
+            inbound=[a for a in rows if a["direction"]=="INBOUND"]
+            outbound=[a for a in rows if a["direction"]=="OUTBOUND"]
+            if not inbound:continue
+            last=rows[-1]
+            if last["direction"]=="INBOUND":
+                out.append({"kind":"WARM_REPLY","contact_id":cid,"email":email,"thread_id":last["thread_id"],"last_provider_id":last["provider_id"],"subject":last["subject"],"last_at":last["at"],"permission":c.get("permission")})
+            elif len(outbound)<=max_auto_followups and (now-datetime.fromisoformat(last["at"]))>=timedelta(days=min_followup_days):
+                out.append({"kind":"WARM_FOLLOWUP","contact_id":cid,"email":email,"thread_id":last["thread_id"],"last_provider_id":last["provider_id"],"subject":last["subject"],"last_at":last["at"],"permission":c.get("permission")})
+        return out
+    def enrich_companies(self,candidates,*,confirm=False):
+        data,rev=self.read()
+        if not rev:return {"state":"NOT_MIGRATED","added":0}
+        added=0;skipped=0
+        for row in candidates:
+            if len(data["companies"])>=LIMITS["companies"]:break
+            try:
+                dom=domain(row["domain"])
+                key=ident("company",dom)
+                if key in data["companies"]:skipped+=1;continue
+                name=bounded(row.get("name") or dom,200)
+                sid=provider_id(str(row.get("source_id") or key[:24]))
+                data["companies"][key]={"domain":dom,"name":name,"source_id":sid,"source":"ENRICHED_OBSERVATION"}
+                added+=1
+            except Exception:
+                continue
+        if confirm and added:self.save(data,rev)
+        return {"state":"ENRICHED" if (confirm and added) else "PREVIEW","added":added,"skipped_duplicate":skipped,"permission_inferred":False}
     def followup_review(self):
         data,rev=self.read()
         if not rev:return {"state":"NOT_MIGRATED"}

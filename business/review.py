@@ -15,6 +15,6 @@ def review(metrics):
     cost=money(metrics.get("project_cost_inr"))
     if cost is None or metrics.get("cost_coverage_verified") is not True:
         findings.append({"id":"THOR-BIZ-005","state":"EVIDENCE_REQUIRED","remedy":"Verify project cost coverage and INR conversion"})
-    elif cost>Decimal(300):
+    elif cost>Decimal(500):
         findings.append({"id":"THOR-BIZ-005","state":"REVIEW_REQUIRED","remedy":"Review spend and halt discretionary expansion"})
     return {"state":"ADVISORY","findings":findings,"independent_closures":0}

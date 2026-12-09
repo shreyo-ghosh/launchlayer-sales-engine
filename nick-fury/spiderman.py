@@ -12,6 +12,25 @@ TTL=45*86400
 MODEL="gemini-3.1-flash-lite"
 CHANNELS=("LinkedIn","Instagram","YouTube")
 
+def _autonomy_record_gemini(table,now):
+    month=now.astimezone(IST).strftime("%Y-%m")
+    pk="nickfury#autonomy#spend-v1#"+month
+    try:
+        row=table.get_item(Key={"pk":pk},ConsistentRead=True).get("Item")
+        rev=int(row.get("rev",0)) if row else 0
+        rec=json.loads(row["data"]) if row and row.get("data") else {"schema":1,"month":month,"lambda_invocations":0,"ddb_reads":0,"ddb_writes":0,"bedrock_calls":0,"bedrock_input_tokens":0,"bedrock_output_tokens":0,"gemini_free_calls":0,"ce_calls":0,"millipaise":0}
+        rec["lambda_invocations"]=rec.get("lambda_invocations",0)+1
+        rec["ddb_reads"]=rec.get("ddb_reads",0)+2
+        rec["ddb_writes"]=rec.get("ddb_writes",0)+2
+        rec["gemini_free_calls"]=rec.get("gemini_free_calls",0)+1
+        rec["millipaise"]=rec.get("millipaise",0)+36
+        args={"Item":{"pk":pk,"rev":rev+1,"data":json.dumps(rec,ensure_ascii=False),"expires":int(now.timestamp())+120*86400},
+              "ConditionExpression":"attribute_not_exists(pk)" if rev==0 else "rev = :rev"}
+        if rev:args["ExpressionAttributeValues"]={":rev":rev}
+        table.put_item(**args)
+    except Exception:
+        pass
+
 def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
 
@@ -248,6 +267,7 @@ def run(table,day,now,generator,confirmed,clock=lambda:datetime.now(IST),prior_f
         if feedback:result["prior_editorial_feedback"]={"day":feedback[0]["review_day"],"channels":[x["channel"] for x in feedback],"sha256":digest(feedback)}
         failure_stage="gemini_request"
         raw=generator(prompt)
+        _autonomy_record_gemini(table,now)
         failure_stage="draft_validation"
         drafts=validate(raw,brief["cta"])
         # Deterministic first-party destination, never a model-generated URL.

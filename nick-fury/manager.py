@@ -1271,5 +1271,21 @@ def handler(event,context):
                 result["hawkeye_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
         except Exception:
             result["hawkeye_dispatch"]="FAILED"
+    # Autonomous social reserve publisher & comment responder (default OFF).
+    if result.get("status")=="MANAGED" and os.environ.get("AUTONOMY_ENABLED")=="true":
+        if os.environ.get("AUTO_PUBLISH_ENABLED")=="true" and os.environ.get("HAWKEYE_FUNCTION"):
+            try:
+                resp=boto3.client("lambda").invoke(FunctionName=os.environ["HAWKEYE_FUNCTION"],InvocationType="Event",
+                    Payload=json.dumps({"action":"hawkeye_auto_publish","day":result["day"]}).encode())
+                result["hawkeye_auto_dispatch"]="ACCEPTED" if resp.get("StatusCode")==202 else "UNCONFIRMED"
+            except Exception:
+                result["hawkeye_auto_dispatch"]="FAILED"
+        if os.environ.get("AUTO_COMMENT_ENABLED")=="true" and os.environ.get("CAPTAIN_AMERICA_FUNCTION"):
+            try:
+                resp=boto3.client("lambda").invoke(FunctionName=os.environ["CAPTAIN_AMERICA_FUNCTION"],InvocationType="Event",
+                    Payload=json.dumps({"action":"captain_america_auto_respond","day":result["day"]}).encode())
+                result["captain_auto_dispatch"]="ACCEPTED" if resp.get("StatusCode")==202 else "UNCONFIRMED"
+            except Exception:
+                result["captain_auto_dispatch"]="FAILED"
     print(json.dumps(result))
     return result

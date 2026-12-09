@@ -9,7 +9,7 @@ Additive, review-only development on isolated branches. Existing CRM v1 is autho
 - Observation: OBSERVED/PARTIAL/UNAVAILABLE/HELD/NOT_OBSERVED; incomplete counts null, verified zero permitted.
 - Sending: existing exact approval, separate fresh send authorization, explicit permission, suppression, recipient locking, daily cap across first-contact and follow-up. No bypass or uncertain retry. No automatic sends in prototypes.
 - Storage: owner-private keys, bounded CAS, backward-compatible migration, no TTL on consent/suppression. No production schema changes until review.
-- Budget: INR 300/month target, not an enforced cap. No new paid services or provider credits without approval.
+- Budget: INR 500/month target (with a 90% automated hard stop on autonomous paid AI calls; not an AWS billing cap). No new paid services or provider credits without approval.
 - Branches are based on this shared foundation. PRs target main, merge foundation first; rebase/merge reviewed changes, rerun CI and THOR. Serialize shared production changes. Never commit secrets, PII, plans or state.
 - Each sprint must supply unit tests, dependency review, private live evidence and rollback plan. A draft PR is not acceptance. Existing signed independent THOR closure remains required.
 - Offline first: python -m unittest discover -s business -v. No AWS calls, model calls, or sends from these modules.

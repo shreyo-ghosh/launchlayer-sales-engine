@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "budget_inr_monthly": 300,
+  "budget_inr_monthly": 500,
   "budget_is_cap": false,
   "baseline": "1e7af9093b56fdd2b2d8256b68252a39d14330c8",
   "sprints": [

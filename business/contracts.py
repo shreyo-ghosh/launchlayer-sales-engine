@@ -5,7 +5,7 @@ import re
 STATES = ("OBSERVED", "PARTIAL", "UNAVAILABLE", "HELD", "NOT_OBSERVED")
 DEAL_STAGES = ("QUALIFIED", "DISCOVERY", "PROPOSAL", "WON", "LOST")
 PERMISSIONS = ("UNKNOWN", "SUPPRESSED", "EXPLICIT_EMAIL_PERMISSION")
-BUDGET_INR = 300
+BUDGET_INR = 500
 def aware(value):
     if not isinstance(value, str):
         raise ValueError("timestamp")
