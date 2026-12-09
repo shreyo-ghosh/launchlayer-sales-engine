@@ -504,6 +504,30 @@ def social_compare(previous,current,channel):
     if not account and not posts:return None
     return {"hours":round(elapsed,2),"account_delta":account,"matched_posts":posts,"scope":"Same checkpoint, same account and same post IDs; signed counter changes, not unique reach or causal effects."}
 
+def growth_observation(channel, post, observed_at):
+    """Comparable-age observation; never infer missing retention from views."""
+    try:
+        observed = datetime.fromisoformat(observed_at)
+        published = datetime.fromisoformat(post["published"])
+        if observed.utcoffset() is None or published.utcoffset() is None or observed < published:
+            return None
+        hours = (observed - published).total_seconds() / 3600
+    except (KeyError, TypeError, ValueError):
+        return None
+    windows = (1, 24, 48, 72, 168)
+    # Report nearest due checkpoint only within a bounded late window.
+    # Daily collector cannot guarantee an exact one-hour snapshot.
+    checkpoint = next((w for w in windows if w <= hours <= w + (1 if w == 1 else 6)), None)
+    metrics = social_counts(post.get("metrics"))
+    return {"channel": channel, "format": post.get("format"), "published_at": post["published"],
+            "observed_at": observed_at, "age_hours": round(hours, 2), "checkpoint_hours": checkpoint,
+            "source": "native_social_metrics_v1", "views": metrics.get("views"),
+            "shares": metrics.get("shares"), "saves": metrics.get("saved"),
+            "feed_exposure": None, "engaged_views": None, "stayed_to_watch": None,
+            "swiped_away": None, "average_percentage_viewed": None, "average_view_duration": None,
+            "next_action": "REQUEST_AUTHORIZED_RETENTION_EVIDENCE" if channel in ("YouTube", "Instagram") else "REVIEW_AVAILABLE_METRICS"}
+
+
 def social_day(table,day):
     previous=(datetime.fromisoformat(day)-timedelta(days=1)).date().isoformat()
     checks=[]
@@ -516,7 +540,7 @@ def social_day(table,day):
             for ch in SOCIAL_CHANNELS:
                 src=report.get("channels",{}).get(ch,{})
                 posts=[{"id":p["id"],"title":str(p.get("title",""))[:120],"format":p.get("format"),"published":p.get("published"),"metrics":social_counts(p.get("metrics"))} for p in src.get("posts",[])[:10]]
-                channels[ch]={"state":src.get("state","NOT_OBSERVED"),"account":social_counts(src.get("account")),"posts":posts,"comparison":social_compare(prior,current,ch),"reason":src.get("reason")}
+                channels[ch]={"state":src.get("state","NOT_OBSERVED"),"account":social_counts(src.get("account")),"posts":posts,"growth_observations":[g for p in posts if (g:=growth_observation(ch,p,report.get("observed_at"))) is not None],"comparison":social_compare(prior,current,ch),"reason":src.get("reason")}
             checks.append({"slot":slot,"state":current["state"],"observed_at":report.get("observed_at"),"channels":channels})
         except Exception:checks.append({"slot":slot,"state":"UNAVAILABLE","channels":{}})
     return {"day":day,"checkpoints":checks,"observed":sum(c["state"]=="OBSERVED" for c in checks),"expected":4}
@@ -541,7 +565,7 @@ def social_strategy_evidence(table,day):
         for check in available:
             measured=check["channels"][ch]
             trajectory.append({"slot":check["slot"],"observed_at":check["observed_at"],
-                "account":measured["account"],"posts":[{"id":p["id"],"metrics":p["metrics"]} for p in measured["posts"] if p["id"] in tracked]})
+                "account":measured["account"],"posts":[{"id":p["id"],"metrics":p["metrics"],"growth":growth_observation(ch,p,check["observed_at"])} for p in measured["posts"] if p["id"] in tracked]})
         # No raw captions in model data.
         summary["channels"][ch]={"state":source["state"],"observed_checkpoints":len(available),"trajectory":trajectory,
             "latest_slot":latest["slot"],"observed_at":latest["observed_at"],"account":source["account"],
@@ -614,6 +638,18 @@ def pepper_policy(now: datetime, channels: Mapping, assets: list[dict], *, budge
             kind = asset.get("kind")
             if kind == "video":
                 if asset.get("thor_final_review") != fp or type(asset.get("thor_score")) is not int or not 95 <= asset["thor_score"] <= 100:
+                    continue
+                # R10.1: actual rendered opening evidence, not script scoring.
+                opening = asset.get("thor_opening_review")
+                dimensions = ("specificity", "curiosity", "visible_proof", "truthfulness", "audience_fit")
+                if (not isinstance(opening, dict) or opening.get("fingerprint") != fp
+                    or opening.get("reviewer") != "THOR" or opening.get("stage") != "FINAL_MEDIA"
+                    or opening.get("critical_defects") is not False):
+                    continue
+                scores = opening.get("scores")
+                if (not isinstance(scores, dict) or set(scores) != set(dimensions)
+                    or any(type(scores[k]) is not int or not 0 <= scores[k] <= 4 for k in dimensions)
+                    or sum(scores.values()) < 18):
                     continue
             elif kind != "text" or channel != "LinkedIn":
                 continue
