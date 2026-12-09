@@ -17,6 +17,22 @@ class FlowHandoffTests(unittest.TestCase):
         self.assertEqual(packet["creative_standard"],"launchlayer-engineering-dialogue-v1")
         contract=packet["production_contract"]
         self.assertEqual([x["id"] for x in contract["shots"]],["hook","diagnosis","mechanism","action","close"])
+        self.assertEqual(contract["target_seconds"],[15,25])
+        experiment=contract["experiment"]
+        self.assertEqual(experiment["candidate_count"],5)
+        self.assertEqual(experiment["research_examples"],3)
+        self.assertEqual(experiment["minimum"],18)
+        self.assertEqual(experiment["demo_by_second"],3)
+        self.assertEqual(experiment["outro_max_seconds"],1)
+        self.assertTrue(experiment["independent_final_opening_review"])
+        self.assertFalse(experiment["critical_defects_allowed"])
+        shots=contract["shots"]
+        self.assertEqual(shots[0]["seconds"],[0,1])
+        self.assertEqual(shots[-1]["seconds"][1]-shots[-1]["seconds"][0],1)
+        for left,right in zip(shots,shots[1:]):
+            self.assertEqual(left["seconds"][1],right["seconds"][0])
+        self.assertIn("five distinct truthful hooks",packet["prompt"])
+        self.assertIn("1/24/48/72 hour",packet["prompt"])
         self.assertEqual(contract["generation_budget"]["proposed_daily_cap"],50)
         self.assertTrue(contract["generation_budget"]["stop_if_balance_or_cost_unknown"])
         self.assertTrue(contract["generation_budget"]["monthly_reserve_requires_owner_approval"])
