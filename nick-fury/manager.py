@@ -628,6 +628,100 @@ def pepper_policy(now: datetime, channels: Mapping, assets: list[dict], *, budge
 
 PEPPER_TARGETS={"LinkedIn":"linkedin-143744064","Instagram":"instagram-17841476097716229","YouTube":"youtube-UCOafZATka7QRig0GFKX9n6w"}
 
+
+def reserve_manifest(plan,day,now):
+    """Construct exact reviewed LinkedIn reserve evidence, not publish authority."""
+    token,copy,batch=channel_token(plan,day,"LinkedIn")
+    approval=plan.get("channel_approvals",{}).get("LinkedIn",{})
+    approved=datetime.fromisoformat(approval["approved_at"])
+    if (approval.get("fingerprint")!=token or approval.get("batch")!=batch
+        or approval.get("approved_by")!="admin@launchlayer.in"
+        or approved.utcoffset() is None or approved>now
+        or approved.astimezone(IST).date().isoformat()!=day):
+        raise ValueError("exact owner approval required")
+    return {"version":1,"channel":"LinkedIn","kind":"text","source_day":day,
+            "fingerprint":token,"copy_sha256":digest(copy),"batch":batch,
+            "approved_at":approval["approved_at"],"rights_clear":True,
+            "rights_confirmed_by":"admin@launchlayer.in","registered_at":stamp(now)}
+
+def register_reserve(table,body,now):
+    """Authenticated explicit owner rights confirmation; never queues a post."""
+    day=now.astimezone(IST).date().isoformat()
+    if (set(body)!={"action","day","channel","fingerprint","confirm","rights_clear"}
+        or body.get("action")!="nick_fury_register_reserve" or body.get("day")!=day
+        or body.get("channel")!="LinkedIn" or body.get("confirm") is not True
+        or body.get("rights_clear") is not True or not valid_hash(body.get("fingerprint"))):
+        return api_reply(400,{"error":"Exact current-day reviewed text and explicit rights confirmation required"})
+    try:
+        row=table.get_item(Key={"pk":key_for(day)},ConsistentRead=True)["Item"]
+        plan=json.loads(row["data"])
+        manifest=reserve_manifest(plan,day,now)
+        if body["fingerprint"]!=manifest["fingerprint"]:raise ValueError("stale")
+        existing=plan.get("pepper_reserve")
+        if existing is not None:
+            value=existing["manifest"]
+            if existing.get("sha256")!=digest(value) or any(value.get(k)!=v for k,v in manifest.items() if k!="registered_at"):
+                raise ValueError("immutable reserve conflict")
+            return api_reply(200,{"status":"ALREADY_REGISTERED","fingerprint":value["fingerprint"],"published":False})
+        # Same existing CAS-protected daily plan, no wider IAM or independent write path.
+        plan["pepper_reserve"]={"manifest":manifest,"sha256":digest(manifest)}
+        table.put_item(Item={**row,"rev":int(row["rev"])+1,"data":json.dumps(plan,ensure_ascii=False)},
+                       ConditionExpression="rev = :r",ExpressionAttributeValues={":r":int(row["rev"])})
+        return api_reply(200,{"status":"REGISTERED","fingerprint":manifest["fingerprint"],"published":False})
+    except (KeyError,ValueError,TypeError,AttributeError,ClientError):
+        return api_reply(409,{"error":"Reserve evidence unavailable, stale or conflicting; refresh"})
+
+def reserve_projection(table,current,now):
+    """Revalidate at most seven daily manifests; no inference of unused assets."""
+    day=now.astimezone(IST).date()
+    entries=[];coverage=True
+    for offset in range(7):
+        date=(day-timedelta(days=offset)).isoformat()
+        try:
+            if offset==0:plan=current
+            else:
+                row=table.get_item(Key={"pk":key_for(date)},ConsistentRead=True).get("Item",{})
+                if not row:continue
+                plan=json.loads(row["data"])
+            if plan.get("day")!=date:
+                if offset==0 and not plan.get("day"):continue
+                raise ValueError("plan identity")
+            record=plan.get("pepper_reserve")
+            if record is None:continue
+            manifest=record["manifest"]
+            registered=datetime.fromisoformat(manifest["registered_at"])
+            if (registered.utcoffset() is None or not timedelta(0)<=now-registered<timedelta(days=7)
+                or registered.astimezone(IST).date().isoformat()!=date
+                or record.get("sha256")!=digest(manifest)
+                or manifest!=reserve_manifest(plan,date,registered)):
+                raise ValueError("reserve evidence mismatch")
+            delivery=table.get_item(Key={"pk":"nickfury#delivery#"+date+"#linkedin"},ConsistentRead=True).get("Item",{})
+            state="RECONCILIATION_REQUIRED"
+            if delivery:
+                value=json.loads(delivery["data"])
+                if (value.get("day")==date and value.get("channel")=="LinkedIn"
+                    and value.get("target")==PEPPER_TARGETS["LinkedIn"]
+                    and value.get("copy_sha256")==manifest["copy_sha256"]
+                    and value.get("draft_fingerprint")==manifest["batch"]
+                    and delivery.get("status")==value.get("status")
+                    and value.get("status") in ("RESERVED","SUBMITTED","UNCERTAIN","FAILED","PUBLISHED")):
+                    state="NATIVE_DELIVERY_"+value["status"]
+                else:state="DELIVERY_EVIDENCE_MISMATCH";coverage=False
+            entries.append({"source_day":date,"fingerprint":manifest["fingerprint"],
+                            "copy_sha256":manifest["copy_sha256"],"state":state})
+        except Exception:
+            coverage=False
+    duplicates={}
+    for entry in entries:
+        key=entry["copy_sha256"];duplicates[key]=duplicates.get(key,0)+1
+    for entry in entries:
+        entry["duplicate_copy"]=duplicates[entry["copy_sha256"]]>1
+    return {"state":"OBSERVED" if coverage else "PARTIAL","registered_text":len(entries),
+            "requires_reconciliation":sum(e["state"]=="RECONCILIATION_REQUIRED" and not e["duplicate_copy"] for e in entries),
+            "entries":entries,"approved_unused":None,"video_reserve":None,
+            "scope":"Exact owner-confirmed rights and technical review; cross-publisher usage and final video evidence remain unverified."}
+
+
 def pepper_runtime_report(table,plan,now):
     """Read-only continuity review from existing trusted records.
     
@@ -716,6 +810,10 @@ def pepper_runtime_report(table,plan,now):
             "scheduled_7d":inventory.get("scheduled_7d"),"next_scheduled":inventory.get("next_scheduled"),
             "drafts":inventory.get("drafts"),"failed":inventory.get("failed"),"uncertain":inventory.get("uncertain"),
             "final_media_verified":None if ch!="LinkedIn" else "NOT_REQUIRED"}
+    reserve=reserve_projection(table,plan,now)
+    details["LinkedIn"]["registered_reserve_text"]=reserve["registered_text"]
+    if reserve["requires_reconciliation"]:
+        details["LinkedIn"]["work_requests"].append("RECONCILE_REGISTERED_RESERVE_USAGE")
     decisions=pepper_policy(now,states,[],budget_ok=False,inventory_complete=False,monthly_remaining=None)
     for ch in PEPPER_CHANNELS:
         details[ch]["policy"]=decisions[ch]
@@ -723,7 +821,7 @@ def pepper_runtime_report(table,plan,now):
             "preflight_observed_at":preflight.get("observed_at"),"channels":details,
             "budget_verified":False,"inventory_complete":False,"publication_authorized":False,
             "provider_queue_observed":all(d["provider_queue_state"]=="OBSERVED" for d in details.values()),
-            "approved_asset_ledger_verified":False,
+            "approved_asset_ledger_verified":False,"reserve":reserve,
             "scope":"Work requests only; no dispatch, reservation, content approval or public submission.",
             "next_dependency":"Immutable approved asset ledger, native delivery reconciliation, and current budget evidence."}
 
@@ -866,6 +964,8 @@ def handler(event,context):
                 return request_content_recovery(table,boto3.client("lambda",config=Config(connect_timeout=2,read_timeout=4,retries={"total_max_attempts":1})),body,now)
             if isinstance(body,dict) and body.get("action")=="nick_fury_editorial_revision":
                 return revision_request(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),body,now)
+            if isinstance(body,dict) and body.get("action")=="nick_fury_register_reserve":
+                return register_reserve(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),body,now)
             if isinstance(body,dict) and body.get("action") in ("nick_fury_approve_channel","nick_fury_publish_channel"):
                 from botocore.config import Config
                 return owner_channel_action(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),boto3.client("lambda",config=Config(connect_timeout=2,read_timeout=4,retries={"total_max_attempts":1})),body,now)
