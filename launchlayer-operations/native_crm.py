@@ -117,13 +117,24 @@ class CRM:
             contact=data["contacts"].get(ident("contact",e.address(email)))
             return bool(contact and contact_id==ident("contact",email) and contact.get("email")==email and contact.get("permission")=="EXPLICIT_EMAIL_PERMISSION" and e.fresh(contact.get("verified_at"),e.MAX_CONSENT_AGE,self.clock) and e.HEX.fullmatch(contact.get("evidence_sha256","")))
         except Exception:return False
+    def no_prior_outbound(self,contact_id):
+        try:
+            data,_=self.read()
+            return not any(a.get("contact_id")==contact_id and a.get("direction")=="OUTBOUND" for a in data.get("activities",{}).values())
+        except Exception:return False
     def add_activity(self,data,raw):
         if set(raw)!={"email","provider_id","thread_id","direction","at","subject"} or raw["direction"] not in ("OUTBOUND","INBOUND"):raise ValueError("activity fields")
         contact=ident("contact",e.address(raw["email"]))
         if contact not in data["contacts"]:raise ValueError("unknown activity contact")
         pid=provider_id(raw["provider_id"]);key=ident("gmail",pid)
         row={"contact_id":contact,"provider_id":pid,"thread_id":provider_id(raw["thread_id"]),"direction":raw["direction"],"at":time_value(raw["at"]),"subject":bounded(raw["subject"],200)}
-        if key in data["activities"] and data["activities"][key]!=row:raise ValueError("activity conflict")
+        if key in data["activities"]:
+            old=data["activities"][key]
+            if old==row:return
+            same_meta={k:v for k,v in old.items() if k!="at"}=={k:v for k,v in row.items() if k!="at"}
+            if not same_meta or abs((datetime.fromisoformat(old["at"])-datetime.fromisoformat(row["at"])).total_seconds())>60:
+                raise ValueError("activity conflict")
+            return
         data["activities"][key]=row
     def record_confirmed(self,raw):
         data,rev=self.read();self.add_activity(data,raw);self.save(data,rev)

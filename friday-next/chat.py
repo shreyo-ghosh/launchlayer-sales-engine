@@ -690,7 +690,7 @@ def native_crm_status(table,key):
             "scope":"Native CRM records; imported records are not evidence of actual cash received."}
 
 # R5: additive owner-scoped commercial registry. Separate from CRM v1 and consent.
-R5_ACTIONS=("r5_business_view","r5_leads_preview","r5_leads_commit","r5_proposal_preview","r5_thor_view","r5_refresh_preview","r5_refresh_commit")
+R5_ACTIONS=("r5_business_view","r5_leads_preview","r5_leads_commit","r5_proposal_preview","r5_thor_view","r5_refresh_preview","r5_refresh_commit","r5_lead_promote_preview","r5_lead_promote_commit","r5_receipt_preview","r5_receipt_commit","r5_growth_view","r5_growth_snapshot_preview","r5_growth_snapshot_commit","r5_content_pack_create","r5_asset_approve_commit")
 R5_LEAD_LIMIT=200
 def r5_lead_load(table,key):
     row=table.get_item(Key={"pk":key+"#business-leads-v1"},ConsistentRead=True).get("Item")
@@ -770,9 +770,96 @@ def r5_money(value):
     if not isinstance(value,str) or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?",value):raise ValueError("decimal required")
     return Decimal(value)
 
+def r5_growth_load(table,key,suffix):
+    row=table.get_item(Key={"pk":key+suffix},ConsistentRead=True).get("Item")
+    if not row:return {},0
+    data=json.loads(row["data"])
+    if not isinstance(data,dict) or len(data)>R5_LEAD_LIMIT:raise ValueError("growth registry")
+    return data,int(row["rev"])
+
+GROWTH_CHANNELS=("YouTube","Instagram","LinkedIn")
+HOOK_RUBRIC=("specificity","curiosity","visible_proof","truthfulness","audience_fit")
+OFFER_URLS={"r5-cost-assessment":"https://shreyo-ghosh.github.io/launchlayer-sales-engine/cloud-cost-audit/","r5-partner-pilot":"https://shreyo-ghosh.github.io/launchlayer-sales-engine/partners/"}
+
+def r5_monetization_status(snapshots,cash_received):
+    def pct(val,target):
+        if val is None or target<=0:return None
+        return round(min(100.0,(val/target)*100.0),1)
+    yt=snapshots.get("YouTube") or {}
+    subs=yt.get("subscribers_or_followers")
+    wh=yt.get("watch_hours_365d")
+    sv=yt.get("shorts_views_90d")
+    up=yt.get("uploads_90d")
+    t1_watch=pct(wh,3000);t1_shorts=pct(sv,3_000_000)
+    t2_watch=pct(wh,4000);t2_shorts=pct(sv,10_000_000)
+    faster="LONG_FORM_WATCH_HOURS" if (t2_watch or 0)>=(t2_shorts or 0) else "SHORTS_VIEWS"
+    yt_out={"observed_at":yt.get("observed_at"),"subscribers":subs,"uploads_90d":up,"watch_hours_365d":wh,"shorts_views_90d":sv,
+            "ypp_tier1_fan_funding":{"subs_pct":pct(subs,500),"uploads_pct":pct(up,3),"watch_hours_pct":t1_watch,"shorts_views_pct":t1_shorts,"eligible":bool(subs is not None and subs>=500 and up is not None and up>=3 and ((wh is not None and wh>=3000) or (sv is not None and sv>=3_000_000)))},
+            "ypp_tier2_adsense":{"subs_pct":pct(subs,1000),"watch_hours_pct":t2_watch,"shorts_views_pct":t2_shorts,"eligible":bool(subs is not None and subs>=1000 and ((wh is not None and wh>=4000) or (sv is not None and sv>=10_000_000)))},
+            "recommended_path":faster,"stayed_to_watch_pct":yt.get("stayed_to_watch_pct"),"avg_viewed_pct":yt.get("avg_viewed_pct"),
+            "r10_target_gap":{"stayed_to_watch_initial_50":round(50.0-yt["stayed_to_watch_pct"],1) if yt.get("stayed_to_watch_pct") is not None else None,"avg_viewed_85":round(85.0-yt["avg_viewed_pct"],1) if yt.get("avg_viewed_pct") is not None else None},
+            "active_streams":yt.get("monetized_streams",[])}
+    ig=snapshots.get("Instagram") or {}
+    fol=ig.get("subscribers_or_followers");reach=ig.get("reach");saves=ig.get("saves");shares=ig.get("shares")
+    ssr=round(((saves+shares)/reach)*100.0,2) if all(type(x) is int for x in (reach,saves,shares)) and reach>0 else None
+    ig_out={"observed_at":ig.get("observed_at"),"followers":fol,"creator_10k_pct":pct(fol,10000),"reach":reach,"saves":saves,"shares":shares,
+            "save_share_rate_pct":ssr,"viral_benchmark_3pct_met":bool(ssr is not None and ssr>=3.0),"qualified_inquiries":ig.get("qualified_inquiries"),"active_streams":ig.get("monetized_streams",[])}
+    li=snapshots.get("LinkedIn") or {}
+    li_out={"observed_at":li.get("observed_at"),"followers":li.get("subscribers_or_followers"),"reach":li.get("reach"),"saves":li.get("saves"),"shares":li.get("shares"),
+            "qualified_inquiries":li.get("qualified_inquiries"),"day1_monetization_ready":True,"verified_cash":cash_received,"active_streams":li.get("monetized_streams",[])}
+    return {"YouTube":yt_out,"Instagram":ig_out,"LinkedIn":li_out}
+
+def r5_score_hooks(hooks):
+    if not isinstance(hooks,list) or len(hooks)!=5:raise ValueError("exactly 5 hooks required per R10")
+    scored=[]
+    for idx,h in enumerate(hooks):
+        if not isinstance(h,dict) or set(h)!={"text","scores"}:raise ValueError("hook fields")
+        text=crm_bounded(h["text"],220)
+        sc=h["scores"]
+        if not isinstance(sc,dict) or set(sc)!=set(HOOK_RUBRIC) or any(type(sc[k]) is not int or not 0<=sc[k]<=4 for k in HOOK_RUBRIC):raise ValueError("hook rubric 0-4 integers required")
+        total=sum(sc.values())
+        scored.append({"index":idx,"text":text,"scores":sc,"total":total,"passed":total>=18})
+    best=max(scored,key=lambda x:(x["total"],-x["index"]))
+    return scored,best if best["passed"] else None
+
+def r5_build_10x_pack(topic,symptom,lab_proof,offer_tag,dm_keyword,winner,now):
+    from urllib.parse import urlencode
+    base=OFFER_URLS[offer_tag]
+    def utm(src,med):return base+"?"+urlencode({"utm_source":src,"utm_medium":med,"utm_campaign":"r5_offer","utm_content":offer_tag})
+    pack_id=crm_ident("pack",topic+":"+offer_tag+":"+now.date().isoformat())
+    return {"pack_id":pack_id,"created_at":now.astimezone(IST).isoformat(),"topic":topic,"offer_tag":offer_tag,"winning_hook":winner["text"],"hook_score":winner["total"],
+            "publish_authorized":False,"assets":[
+                {"channel":"LinkedIn","format":"authority_post","title":topic+" — diagnostic teardown","hook":winner["text"],"body":f"{winner['text']}\n\nSymptom: {symptom}\nLab proof: {lab_proof}\n\nWant this audit framework for your client AWS account?","pinned_comment_cta":f"Full scope & booking: {utm('linkedin','organic_social')}"},
+                {"channel":"LinkedIn","format":"carousel_6_slide","slides":[winner["text"],"1. The hidden bill/reliability symptom: "+symptom,"2. How to isolate root cause in 5 minutes","3. Labeled lab proof: "+lab_proof,"4. Top 3 safe remediation checks","5. Book a bounded white-label assessment: "+utm("linkedin","carousel")]},
+                {"channel":"YouTube","format":"long_form_8_12m_ypp","goal":"Accelerate 4,000 watch-hour YPP AdSense threshold at high B2B Cloud/DevOps RPM","title":f"{topic}: Real AWS Lab Teardown ({symptom[:45]})","chapters":["00:00 Hook & real symptom","00:45 Why standard dashboards miss this","02:30 Live sandbox lab walkthrough: "+lab_proof,"06:30 Safe fix & verification","09:00 Free checklist + bounded audit CTA"],"description_cta":utm("youtube","long_form")},
+                {"channel":"YouTube","format":"short_variant_a_15_25s","timing":{"0_1s":winner["text"],"1_3s":"Show symptom: "+symptom,"3_18s":"Lab demo: "+lab_proof,"18_22s":"Pinned link for full teardown"},"cta_url":utm("youtube","shorts")},
+                {"channel":"YouTube","format":"short_variant_b_ab_test","variable":"Opening hook","timing":{"0_1s":"Stop guessing on "+topic+" — check this 1 metric first","1_3s":symptom,"3_18s":lab_proof,"18_22s":"Full 10-min walkthrough linked below"},"cta_url":utm("youtube","shorts")},
+                {"channel":"Instagram","format":"reel_dm_funnel_15_25s","hook":winner["text"],"demo":lab_proof,"caption":f"{symptom}. Comment '{dm_keyword}' and I'll send the redacted checklist + teardown link.","dm_keyword":dm_keyword,"cta_url":utm("instagram","reels")},
+                {"channel":"Instagram","format":"story_3_frame_poll","frames":["Poll: Have you seen "+symptom+" on a client AWS bill? (Yes / Not yet)","Proof screenshot: "+lab_proof,"Link sticker: "+utm("instagram","stories")]},
+                {"channel":"CrossPlatform","format":"lead_magnet_digital_product_bridge","asset_name":f"{topic} Redacted Diagnostic Checklist","monetization_ladder":["Free checklist (email/CRM capture)","Low-ticket Terraform/FinOps template kit","Bounded white-label AWS assessment","Monthly agency FinOps retainer"],"cta_url":utm("website","website")}
+            ]}
+
+def r5_receipts_load(table,key):
+    row=table.get_item(Key={"pk":key+"#business-receipts-v1"},ConsistentRead=True).get("Item")
+    if not row:return {},0
+    data=json.loads(row["data"])
+    if not isinstance(data,dict) or len(data)>R5_LEAD_LIMIT:raise ValueError("receipt registry")
+    return data,int(row["rev"])
+
+def r5_cash_totals(receipts):
+    if not receipts:return None
+    totals={}
+    for item in receipts.values():
+        cur=item["currency"];amt=r5_money(item["amount"])
+        if cur not in ("INR","USD","GBP","EUR") or amt<=0:raise ValueError("receipt amount")
+        totals[cur]=totals.get(cur,Decimal(0))+amt
+    return {c:str(v) for c,v in sorted(totals.items())}
+
 def r5_thor_view(table,key,now):
     leads,lead_rev=r5_lead_load(table,key)
     data,crm_rev=crm_load(table,key)
+    receipts,_=r5_receipts_load(table,key)
+    cash=r5_cash_totals(receipts)
     fresh=0
     for row in leads.values():
         at=datetime.fromisoformat(row["observed_at"])
@@ -789,7 +876,7 @@ def r5_thor_view(table,key,now):
     elif open_deals==0:actions.append("Review existing account conversations and qualify actual buyer needs.")
     else:actions.append("Review open deal scope, next step and proposal economics.")
     actions.append("Reconcile collected cash and project cost from independent evidence.")
-    return {"state":"ADVISORY","day":day,"registry_state":"OBSERVED" if lead_rev else "NOT_OBSERVED","fresh_leads":fresh if lead_rev else None,"stale_leads":len(leads)-fresh if lead_rev else None,"open_deals":open_deals,"lifetime_wins":wins,"slots":slots,"scheduled_discovery":scheduled,"actions":actions,"cash_received":None,"project_cost_inr":None,"budget_target_inr":300,"independent_closures":0,"send_authorized":False,"scope":"Owner records only. Buyer-source coverage and independent acceptance require separate review."}
+    return {"state":"ADVISORY","day":day,"registry_state":"OBSERVED" if lead_rev else "NOT_OBSERVED","fresh_leads":fresh if lead_rev else None,"stale_leads":len(leads)-fresh if lead_rev else None,"open_deals":open_deals,"lifetime_wins":wins,"slots":slots,"scheduled_discovery":scheduled,"actions":actions,"cash_received":cash,"project_cost_inr":None,"budget_target_inr":300,"independent_closures":0,"send_authorized":False,"scope":"Owner records only. Buyer-source coverage and independent acceptance require separate review."}
 
 def r5_business_operation(table,key,body,now):
     action=body["action"]
@@ -811,6 +898,151 @@ def r5_business_operation(table,key,body,now):
             if rev:args["ExpressionAttributeValues"]={":rev":rev}
             table.put_item(**args)
         return reply(200,{"state":"RECORDED","total":len(result),"permission_inferred":False,"sent":0})
+    if action in ("r5_lead_promote_preview","r5_lead_promote_commit"):
+        fields={"action","lead_id","company_name","deal_name","currency"} if action.endswith("preview") else {"action","lead_id","company_name","deal_name","currency","revision","digest","confirm"}
+        if set(body)!=fields:raise ValueError("exact promote request")
+        leads,lead_rev=r5_lead_load(table,key)
+        lead=leads.get(body["lead_id"])
+        if not lead:raise ValueError("unknown lead")
+        data,rev=crm_load(table,key)
+        if not rev:raise ValueError("native CRM not migrated")
+        dom=crm_domain(lead["domain"])
+        company_name=crm_bounded(body["company_name"],200)
+        deal_name=crm_bounded(body["deal_name"],200)
+        cur=body["currency"]
+        if cur not in ("INR","USD","GBP","EUR"):raise ValueError("currency")
+        cid=crm_ident("company",dom)
+        did=crm_ident("deal","lead:"+body["lead_id"])
+        company_exists=cid in data["companies"]
+        deal_exists=did in data["deals"]
+        digest=fingerprint({"owner":key,"lead_id":body["lead_id"],"company_name":company_name,"deal_name":deal_name,"currency":cur,"revision":rev})
+        if action.endswith("preview"):
+            return reply(200,{"state":"PREVIEW","revision":rev,"digest":digest,"company_id":cid,"deal_id":did,"company_exists":company_exists,"deal_exists":deal_exists,"permission_inferred":False,"send_authorized":False})
+        if body["confirm"] is not True or type(body["revision"]) is not int or body["revision"]!=rev or body["digest"]!=digest:return reply(409,{"error":"Exact current preview required"})
+        changed=False
+        if not company_exists:
+            data["companies"][cid]={"domain":dom,"name":company_name,"source_id":body["lead_id"],"source":"r5_lead"}
+            changed=True
+        if not deal_exists:
+            data["deals"][did]={"company_id":cid,"name":deal_name,"stage":"QUALIFIED","amount":None,"currency":cur,"campaign":None,"source_id":body["lead_id"],"source":"r5_lead","updated_at":now.isoformat()}
+            changed=True
+        if changed:
+            raw=json.dumps(data,sort_keys=True,ensure_ascii=False,separators=(",",":"))
+            if len(raw.encode())>200000 or any(len(data[k])>n for k,n in crm_LIMITS.items()):raise ValueError("CRM capacity exceeded")
+            table.put_item(Item={"pk":key+"#crm-v1","rev":rev+1,"data":raw,"updated_at":now.isoformat()},ConditionExpression="rev=:r",ExpressionAttributeValues={":r":rev})
+        return reply(200,{"state":"PROMOTED","company_id":cid,"deal_id":did,"company_created":not company_exists,"deal_created":not deal_exists,"permission_inferred":False,"send_authorized":False})
+    if action in ("r5_receipt_preview","r5_receipt_commit"):
+        fields={"action","receipt_id","deal_id","amount","currency","received_at","evidence_sha256"} if action.endswith("preview") else {"action","receipt_id","deal_id","amount","currency","received_at","evidence_sha256","revision","digest","confirm"}
+        if set(body)!=fields:raise ValueError("exact receipt request")
+        data,crm_rev=crm_load(table,key)
+        if not crm_rev or body["deal_id"] not in data["deals"]:raise ValueError("unknown deal")
+        ref=crm_bounded(body["receipt_id"],80)
+        cur=body["currency"]
+        if cur not in ("INR","USD","GBP","EUR"):raise ValueError("currency")
+        amt=r5_money(body["amount"])
+        if amt<=0:raise ValueError("receipt amount")
+        at=datetime.fromisoformat(body["received_at"])
+        if at.utcoffset() is None or at>now:raise ValueError("receipt timestamp")
+        ev=body["evidence_sha256"]
+        if not isinstance(ev,str) or not re.fullmatch(r"[0-9a-f]{64}",ev):raise ValueError("evidence hash")
+        receipts,rrev=r5_receipts_load(table,key)
+        item={"receipt_id":ref,"deal_id":body["deal_id"],"amount":str(amt),"currency":cur,"received_at":at.astimezone(IST).isoformat(),"evidence_sha256":ev,"verified":True}
+        if ref in receipts and receipts[ref]!=item:raise ValueError("receipt conflict")
+        updated=dict(receipts);updated[ref]=item
+        if len(updated)>R5_LEAD_LIMIT or len(json.dumps(updated,ensure_ascii=False).encode())>160000:raise ValueError("receipt capacity")
+        digest=fingerprint({"owner":key,"receipt":item,"revision":rrev})
+        if action.endswith("preview"):
+            return reply(200,{"state":"PREVIEW","revision":rrev,"digest":digest,"duplicate":ref in receipts,"cash_received":r5_cash_totals(updated),"send_authorized":False})
+        if body["confirm"] is not True or type(body["revision"]) is not int or body["revision"]!=rrev or body["digest"]!=digest:return reply(409,{"error":"Exact current preview required"})
+        if updated!=receipts:
+            args={"Item":{"pk":key+"#business-receipts-v1","rev":rrev+1,"data":json.dumps(updated,ensure_ascii=False),"updated_at":now.isoformat()},"ConditionExpression":"attribute_not_exists(pk)" if rrev==0 else "rev=:rev"}
+            if rrev:args["ExpressionAttributeValues"]={":rev":rrev}
+            table.put_item(**args)
+        return reply(200,{"state":"RECORDED","receipt_count":len(updated),"cash_received":r5_cash_totals(updated),"send_authorized":False})
+    if action=="r5_growth_view":
+        if body!={"action":"r5_growth_view"}:raise ValueError("exact growth view request")
+        snapshots,_=r5_growth_load(table,key,"#growth-snapshots-v1")
+        packs,_=r5_growth_load(table,key,"#growth-packs-v1")
+        assets,_=r5_growth_load(table,key,"#growth-assets-v1")
+        receipts,_=r5_receipts_load(table,key)
+        cash=r5_cash_totals(receipts)
+        reserve={ch:sum(1 for a in assets.values() if a.get("channel")==ch) for ch in GROWTH_CHANNELS}
+        return reply(200,{"state":"OBSERVED","monetization":r5_monetization_status(snapshots,cash),"approved_reserve":reserve,"pack_count":len(packs),"recent_packs":list(packs.values())[-5:],"send_authorized":False,"publish_authorized":False})
+    if action in ("r5_growth_snapshot_preview","r5_growth_snapshot_commit"):
+        opt={"subscribers_or_followers","uploads_90d","watch_hours_365d","shorts_views_90d","stayed_to_watch_pct","avg_viewed_pct","saves","shares","reach","qualified_inquiries","monetized_streams"}
+        req={"action","channel","observed_at"} if action.endswith("preview") else {"action","channel","observed_at","revision","digest","confirm"}
+        if not req.issubset(body) or not set(body).issubset(req|opt):raise ValueError("exact growth snapshot fields")
+        ch=body["channel"]
+        if ch not in GROWTH_CHANNELS:raise ValueError("channel")
+        at=datetime.fromisoformat(body["observed_at"])
+        if at.utcoffset() is None or at>now:raise ValueError("snapshot timestamp")
+        snap={"channel":ch,"observed_at":at.astimezone(IST).isoformat()}
+        for k in ("subscribers_or_followers","uploads_90d","watch_hours_365d","shorts_views_90d","saves","shares","reach","qualified_inquiries"):
+            v=body.get(k)
+            if v is not None:
+                if type(v) is not int or not 0<=v<=10**12:raise ValueError("metric integer")
+                snap[k]=v
+        for k in ("stayed_to_watch_pct","avg_viewed_pct"):
+            v=body.get(k)
+            if v is not None:
+                if type(v) not in (int,float) or not 0<=float(v)<=100:raise ValueError("percentage")
+                snap[k]=round(float(v),2)
+        streams=body.get("monetized_streams",[])
+        allowed_streams={"adsense","sponsorship","affiliate","digital_product","service_pilot"}
+        if not isinstance(streams,list) or any(s not in allowed_streams for s in streams):raise ValueError("monetized streams")
+        snap["monetized_streams"]=sorted(set(streams))
+        snapshots,srev=r5_growth_load(table,key,"#growth-snapshots-v1")
+        updated=dict(snapshots);updated[ch]=snap
+        digest=fingerprint({"owner":key,"snapshot":snap,"revision":srev})
+        if action.endswith("preview"):
+            return reply(200,{"state":"PREVIEW","revision":srev,"digest":digest,"monetization":r5_monetization_status(updated,None),"send_authorized":False})
+        if body["confirm"] is not True or type(body["revision"]) is not int or body["revision"]!=srev or body["digest"]!=digest:return reply(409,{"error":"Exact current preview required"})
+        args={"Item":{"pk":key+"#growth-snapshots-v1","rev":srev+1,"data":json.dumps(updated,ensure_ascii=False),"updated_at":now.isoformat()},"ConditionExpression":"attribute_not_exists(pk)" if srev==0 else "rev=:rev"}
+        if srev:args["ExpressionAttributeValues"]={":rev":srev}
+        table.put_item(**args)
+        return reply(200,{"state":"RECORDED","channel":ch,"monetization":r5_monetization_status(updated,None),"send_authorized":False})
+    if action=="r5_content_pack_create":
+        if set(body)!={"action","topic","symptom","lab_proof","offer_tag","dm_keyword","hooks"}:raise ValueError("exact content pack fields")
+        topic=crm_bounded(body["topic"],100);symptom=crm_bounded(body["symptom"],240);lab_proof=crm_bounded(body["lab_proof"],320)
+        offer_tag=body["offer_tag"]
+        if offer_tag not in OFFER_URLS:raise ValueError("offer tag")
+        dm_keyword=crm_bounded(body["dm_keyword"],24).upper()
+        if not re.fullmatch(r"[A-Z0-9_-]{2,24}",dm_keyword):raise ValueError("dm keyword")
+        scored,winner=r5_score_hooks(body["hooks"])
+        if winner is None:
+            return reply(200,{"state":"HOLD_HOOK_SCORE","required_min":18,"scored_hooks":scored,"pack":None,"publish_authorized":False})
+        pack=r5_build_10x_pack(topic,symptom,lab_proof,offer_tag,dm_keyword,winner,now)
+        packs,prev=r5_growth_load(table,key,"#growth-packs-v1")
+        updated=dict(packs);updated[pack["pack_id"]]=pack
+        if len(updated)>R5_LEAD_LIMIT or len(json.dumps(updated,ensure_ascii=False).encode())>160000:raise ValueError("pack capacity")
+        args={"Item":{"pk":key+"#growth-packs-v1","rev":prev+1,"data":json.dumps(updated,ensure_ascii=False),"updated_at":now.isoformat()},"ConditionExpression":"attribute_not_exists(pk)" if prev==0 else "rev=:rev"}
+        if prev:args["ExpressionAttributeValues"]={":rev":prev}
+        table.put_item(**args)
+        return reply(200,{"state":"PACK_CREATED","scored_hooks":scored,"pack":pack,"asset_count":len(pack["assets"]),"publish_authorized":False})
+    if action=="r5_asset_approve_commit":
+        req={"action","fingerprint","channel","kind","rights_clear","technical_review","owner_approval"}
+        opt={"thor_final_review","thor_score","thor_opening_scores"}
+        if not req.issubset(body) or not set(body).issubset(req|opt):raise ValueError("exact asset fields")
+        fp=body["fingerprint"]
+        if not isinstance(fp,str) or not re.fullmatch(r"[0-9a-f]{64}",fp):raise ValueError("fingerprint")
+        ch=body["channel"];kind=body["kind"]
+        if ch not in GROWTH_CHANNELS or kind not in ("text","video"):raise ValueError("channel/kind")
+        if kind=="text" and ch!="LinkedIn":raise ValueError("text only on LinkedIn")
+        if body["rights_clear"] is not True or body["technical_review"]!=fp or body["owner_approval"]!=fp:raise ValueError("exact review bindings required")
+        asset={"fingerprint":fp,"channel":ch,"kind":kind,"rights_clear":True,"technical_review":fp,"owner_approval":fp,"approved_at":now.astimezone(IST).isoformat()}
+        if kind=="video":
+            ts=body.get("thor_score");oscores=body.get("thor_opening_scores")
+            if body.get("thor_final_review")!=fp or type(ts) is not int or not 95<=ts<=100:raise ValueError("THOR final >=95 required")
+            if not isinstance(oscores,dict) or set(oscores)!=set(HOOK_RUBRIC) or any(type(oscores[k]) is not int or not 0<=oscores[k]<=4 for k in HOOK_RUBRIC) or sum(oscores.values())<18:raise ValueError("THOR opening >=18/20 required")
+            asset["thor_final_review"]=fp;asset["thor_score"]=ts
+            asset["thor_opening_review"]={"fingerprint":fp,"reviewer":"THOR","stage":"FINAL_MEDIA","critical_defects":False,"scores":oscores}
+        assets,arev=r5_growth_load(table,key,"#growth-assets-v1")
+        updated=dict(assets);updated[fp]=asset
+        if len(updated)>R5_LEAD_LIMIT or len(json.dumps(updated,ensure_ascii=False).encode())>160000:raise ValueError("asset capacity")
+        args={"Item":{"pk":key+"#growth-assets-v1","rev":arev+1,"data":json.dumps(updated,ensure_ascii=False),"updated_at":now.isoformat()},"ConditionExpression":"attribute_not_exists(pk)" if arev==0 else "rev=:rev"}
+        if arev:args["ExpressionAttributeValues"]={":rev":arev}
+        table.put_item(**args)
+        return reply(200,{"state":"APPROVED_ASSET_RECORDED","fingerprint":fp,"channel":ch,"reserve_count":sum(1 for a in updated.values() if a.get("channel")==ch),"publish_authorized":False})
     data,rev=crm_load(table,key)
     if action=="r5_proposal_preview":
         if set(body)!={"action","deal_id","scope","deliverables","price","delivery_cost","min_margin_pct","currency"}:raise ValueError("proposal fields")
@@ -834,7 +1066,9 @@ def r5_business_operation(table,key,body,now):
             row["known_value"][cur]=str(Decimal(row["known_value"].get(cur,"0"))+amt)
         except (ValueError,TypeError,KeyError):row["missing_value"]+=1
         if deal["stage"] in ("QUALIFIED","DISCOVERY","PROPOSAL"):actions.append({"id":ident,"name":deal["name"],"stage":deal["stage"],"currency":deal["currency"]})
-    return reply(200,{"state":"OBSERVED" if rev else "NOT_MIGRATED","lead_state":"OBSERVED" if lead_rev else "NOT_OBSERVED","leads":[{"id":k,**v} for k,v in sorted(leads.items(),key=lambda item:(-item[1]["score"],item[0]))],"deal_actions":actions,"stages":stages if rev else None,"cash_received":None,"project_cost_inr":None,"budget_target_inr":300,"send_authorized":False})
+    receipts,_=r5_receipts_load(table,key)
+    cash=r5_cash_totals(receipts)
+    return reply(200,{"state":"OBSERVED" if rev else "NOT_MIGRATED","lead_state":"OBSERVED" if lead_rev else "NOT_OBSERVED","leads":[{"id":k,**v} for k,v in sorted(leads.items(),key=lambda item:(-item[1]["score"],item[0]))],"deal_actions":actions,"stages":stages if rev else None,"cash_received":cash,"project_cost_inr":None,"budget_target_inr":300,"send_authorized":False})
 
 def handler(event, context):
     import boto3

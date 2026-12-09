@@ -183,6 +183,8 @@ class Eligibility:
                 return False
             if row["status"]=="SENDING" and (not claimed or claimed.get("approval_key")!=row["pk"] or claimed.get("claim_id")!=row.get("claim_id")):
                 return False
+            if callable(getattr(type(self.crm),"no_prior_outbound",None)) and self.crm.no_prior_outbound(p["contact_id"]) is not True:
+                return False
             return self.crm.eligible(email,p["contact_id"],p["subscription_id"]) is True and self.mailbox.clear_history(email) is True
         except Exception:
             return False

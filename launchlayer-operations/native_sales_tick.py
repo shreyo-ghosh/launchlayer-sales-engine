@@ -164,7 +164,12 @@ def tick(table,ledger,ssm,owner,*,confirm_sync=False,execute_approved=False,cloc
                 elif r.get("status")=="RECONCILIATION_REQUIRED":uncertain+=1
                 else:held+=1
             except Exception:held+=1
-    return {"state":"OBSERVED","day":day,"discovery":review,"buyer_proposals":proposals,"first_contact_drafts":prepared,"sync":sync,"followups":follow,"sent":sent,"send_held":held,"uncertain":uncertain,"owner_approval_required":True,"crm":crm.summary()}
+    queue=[]
+    for item in follow.get("drafts",[]):
+        queue.append({"priority":1,"kind":"DUE_FOLLOWUP","source":"native_crm","next_action":"REVIEW_FOLLOWUP_DRAFT","ref":item.get("contact_id") or item.get("thread_id"),"send_authorized":False})
+    for item in proposals.get("items",[]):
+        queue.append({"priority":2,"kind":"VERIFIED_REQUEST","source":item.get("source","black_widow"),"next_action":item.get("next_action","VERIFY_PUBLIC_REQUEST"),"ref":item.get("url"),"send_authorized":False})
+    return {"state":"OBSERVED","day":day,"discovery":review,"buyer_proposals":proposals,"first_contact_drafts":prepared,"sync":sync,"followups":follow,"daily_review_queue":queue,"sent":sent,"send_held":held,"uncertain":uncertain,"owner_approval_required":True,"crm":crm.summary()}
 
 def handler(event,context):
     """Optional Lambda entry point; requires reviewed runtime deployment.

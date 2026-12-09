@@ -136,6 +136,7 @@ def main():
     elif any((a.function,a.backup_sha256,a.backup_version,a.expected_live_sha256)):raise SystemExit("STOP: rollback inputs are rollback-only")
     commit=git("rev-parse","HEAD").decode().strip()
     if commit!=current_main():
+        if a.operation=="rollback":raise SystemExit("STOP: rollback cannot run on superseded main revision")
         print("SKIP: superseded main revision");return
     if a.operation!="rollback" and git("diff","--name-only",INFRA_BASELINE,commit,"--","nick-fury","friday-next").decode().splitlines():
         paths=git("diff","--name-only",INFRA_BASELINE,commit,"--","nick-fury","friday-next").decode().splitlines()

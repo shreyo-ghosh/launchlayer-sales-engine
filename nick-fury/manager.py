@@ -752,14 +752,26 @@ def pepper_runtime_report(table,plan,now):
             "scheduled_7d":inventory.get("scheduled_7d"),"next_scheduled":inventory.get("next_scheduled"),
             "drafts":inventory.get("drafts"),"failed":inventory.get("failed"),"uncertain":inventory.get("uncertain"),
             "final_media_verified":None if ch!="LinkedIn" else "NOT_REQUIRED"}
-    decisions=pepper_policy(now,states,[],budget_ok=False,inventory_complete=False,monthly_remaining=None)
+    approved_assets=[]
+    ledger_verified=False
+    try:
+        arow=table.get_item(Key={"pk":"nickfury#delivery#approved-assets-v1"},ConsistentRead=True).get("Item",{})
+        adata=json.loads(arow.get("data","{}"))
+        if adata.get("schema")==1 and isinstance(adata.get("assets"),list) and len(adata["assets"])<=200:
+            if all(isinstance(a,dict) and a.get("channel") in PEPPER_CHANNELS and a.get("rights_clear") is True and isinstance(a.get("fingerprint"),str) and len(a["fingerprint"])==64 and a.get("technical_review")==a["fingerprint"] and a.get("owner_approval")==a["fingerprint"] for a in adata["assets"]):
+                approved_assets=adata["assets"]
+                ledger_verified=True
+    except (KeyError,ValueError,TypeError,AttributeError,ClientError):
+        pass
+    decisions=pepper_policy(now,states,approved_assets,budget_ok=False,inventory_complete=False,monthly_remaining=None)
     for ch in PEPPER_CHANNELS:
         details[ch]["policy"]=decisions[ch]
     return {"owner":"Pepper Potts","state":"READ_ONLY_REVIEW","observed_at":stamp(now),
             "preflight_observed_at":preflight.get("observed_at"),"channels":details,
             "budget_verified":False,"inventory_complete":False,"publication_authorized":False,
             "provider_queue_observed":all(d["provider_queue_state"]=="OBSERVED" for d in details.values()),
-            "approved_asset_ledger_verified":False,
+            "approved_asset_ledger_verified":ledger_verified,
+            "approved_asset_count":len(approved_assets) if ledger_verified else None,
             "scope":"Work requests only; no dispatch, reservation, content approval or public submission.",
             "next_dependency":"Immutable approved asset ledger, native delivery reconciliation, and current budget evidence."}
 
@@ -1028,7 +1040,10 @@ def handler(event,context):
             day=result["day"]
             status=table.get_item(Key={"pk":"nickfury#delivery#"+day+"#status"},ConsistentRead=True).get("Item",{})
             delivery=table.get_item(Key={"pk":"nickfury#delivery#"+day+"#linkedin"},ConsistentRead=True).get("Item",{})
+            yesterday=(now.astimezone(IST).date()-timedelta(days=1)).isoformat()
+            prev_delivery=table.get_item(Key={"pk":"nickfury#delivery#"+yesterday+"#linkedin"},ConsistentRead=True).get("Item",{})
             action=None
+            target_day=day
             # Keep provider preflight fresh without creating a new scheduler.
             stale=True
             try:
@@ -1037,10 +1052,13 @@ def handler(event,context):
             except (KeyError,TypeError,ValueError):pass
             if delivery.get("status")=="SUBMITTED":
                 action="hawkeye_reconcile"
+            elif prev_delivery.get("status")=="SUBMITTED":
+                action="hawkeye_reconcile"
+                target_day=yesterday
             elif stale:
                 action="hawkeye_preflight"
             if action:
-                response=boto3.client("lambda").invoke(FunctionName=os.environ["HAWKEYE_FUNCTION"],InvocationType="Event",Payload=json.dumps({"action":action,"day":day}).encode())
+                response=boto3.client("lambda").invoke(FunctionName=os.environ["HAWKEYE_FUNCTION"],InvocationType="Event",Payload=json.dumps({"action":action,"day":target_day}).encode())
                 result["hawkeye_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
         except Exception:
             result["hawkeye_dispatch"]="FAILED"
