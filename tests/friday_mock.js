@@ -200,6 +200,10 @@ function createMock(opts={}){
    receipts.items[b.receipt_id]={...item,verified:true};receipts.revision++;return ok({state:'RECORDED',receipt_count:Object.keys(receipts.items).length,cash_received:cash(),send_authorized:false})},
   r5_growth_view(b){if(!sameKeys(b,['action']))return bad('growth view fields');const assets=Object.values(growth.assets);
    return ok({state:'OBSERVED',monetization:monetization(st.empty?{}:growth.snaps,cash()),approved_reserve:{YouTube:assets.filter(a=>a.channel==='YouTube').length,Instagram:assets.filter(a=>a.channel==='Instagram').length,LinkedIn:assets.filter(a=>a.channel==='LinkedIn').length},pack_count:Object.keys(growth.packs).length,recent_packs:Object.values(growth.packs).slice(-5),send_authorized:false,publish_authorized:false})},
+  r5_analytics_view(b){if(!sameKeys(b,['action']))return bad('exact analytics request');return ok(analytics())},
+  r5_analytics_refresh(b){if(!sameKeys(b,['action']))return bad('exact analytics request');
+   if(analyticsState.refreshedAt)return ok({...analytics(),refresh:{state:'RATE_LIMITED',retry_after_seconds:1500}});
+   analyticsState.refreshedAt=now;return ok({...analytics(),refresh:{state:'REFRESHED',retry_after_seconds:1800}})},
   r5_growth_snapshot_preview(b){return snapshot(b,false)},
   r5_growth_snapshot_commit(b){return snapshot(b,true)},
   r5_content_pack_create(b){if(!sameKeys(b,['action','topic','symptom','lab_proof','offer_tag','dm_keyword','hooks']))return bad('pack fields');
@@ -215,6 +219,35 @@ function createMock(opts={}){
    else if(opt.some(k=>k in b))return bad('text asset must not carry video review');
    growth.assets[b.fingerprint]={channel:b.channel};return ok({state:'APPROVED_ASSET_RECORDED',fingerprint:b.fingerprint,channel:b.channel,reserve_count:Object.values(growth.assets).filter(a=>a.channel===b.channel).length,publish_authorized:false})}
  };
+ const analyticsState={refreshedAt:0};
+ function analytics(){
+  const off=(label,hint)=>({label,status:'not_connected',metrics:{},fetched_at:null,hint});
+  const base={state:'OBSERVED',schema:'analytics-live-v1',generated_at:iso(now),trends:{},publish_authorized:false,send_authorized:false,scope:'Official read-only APIs and private owner ledgers.'};
+  const kpi=(id,label,unit,value,status,extra={})=>({id,label,unit,value,status,change_24h:null,change_7d:null,...extra});
+  const stages=[['content','Posts published (30d)'],['reach','Views (28d)'],['clicks','Offer-page clicks (30d)'],['bookings','Calls booked (30d)'],['deals','Open deals (now)'],['won','Deals won (30d)'],['cash','Cash received (30d, INR)']];
+  if(st.empty)return {...base,live_enabled:false,last_refresh:{fetched_at:null,next_allowed_at:null},
+   kpis:[kpi('cash_30d','Cash received (30d, INR)','INR',null,'not_connected'),kpi('open_deals','Open deals','deals',null,'not_connected'),kpi('audience','Total followers','people',null,'not_connected')],
+   platforms:{YouTube:off('YouTube','Connect the YouTube Analytics API.'),Instagram:off('Instagram','Connect Instagram Insights.'),LinkedIn:off('LinkedIn','Connect LinkedIn.')},business:{},
+   funnel:stages.map(([stage,label])=>({stage,label,value:null,source:null,conversion_pct:null})),monetization:monetization({},null),freshness:[]};
+  const at=iso(analyticsState.refreshedAt||now-3*3600000),cash30=cash()||{};
+  return {...base,live_enabled:true,last_refresh:{fetched_at:at,next_allowed_at:analyticsState.refreshedAt?iso(analyticsState.refreshedAt+1800000):null},
+   kpis:[kpi('cash_30d','Cash received (30d, INR)','INR',cash30.INR??null,'ok',{by_currency:cash30,change_7d:45000}),kpi('open_deals','Open deals','deals',2,'ok',{by_currency:{INR:'150000',USD:'4000'},change_24h:1}),
+    kpi('bookings_30d','Calls booked (30d)','calls',3,'ok'),kpi('wins_30d','Deals won (30d)','deals',1,'ok'),kpi('audience','Total followers','people',3082,'partial',{complete:false,change_7d:-4}),
+    kpi('views_28d','Views (28d, YouTube + Instagram)','views',41200,'ok',{change_24h:350}),kpi('content_30d','Posts published (30d)','posts',14,'ok'),kpi('emails_sent_7d','Emails sent (7d)','emails',null,'not_connected')],
+   platforms:{YouTube:{label:'YouTube',status:'ok',source:'youtube_analytics',fetched_at:at,metrics:{subscribers:312,views_28d:15800,watch_hours_28d:96,watch_hours_365d:1240,shorts_views_90d:180000,uploads_30d:4,avg_viewed_pct:62},publishing:{published_30d:4,scheduled:2}},
+    Instagram:{label:'Instagram',status:'manual',source:'manual',fetched_at:ago(50),metrics:{followers:1830,reach_28d:25400,saves_28d:410,shares_28d:380}},
+    LinkedIn:off('LinkedIn','Add the LinkedIn token to turn on live numbers.')},
+   business:{pipeline:{status:'ok',source:'native_crm',metrics:{open_deals:2,wins_30d:1,wins_lifetime:1,emails_out_30d:6,replies_in_30d:2}},
+    cash:{status:'ok',source:'verified_receipts',metrics:{receipts:Object.keys(receipts.items).length,receipts_30d:1,cash_total:cash()}},
+    email:{status:'error',metrics:{},reason:'Gmail API 503',hint:'FRIDAY will retry on the next scheduled refresh.'},
+    calendly:{label:'Calendly',status:'ok',metrics:{bookings_30d:3,held_30d:2,upcoming:1,from_offer_pages:1,from_social:2}}},
+   funnel:[{stage:'content',label:'Posts published (30d)',value:14,source:'platforms+publora',conversion_pct:null},{stage:'reach',label:'Views (28d)',value:41200,source:'platforms',conversion_pct:294285.71},
+    {stage:'clicks',label:'Offer-page clicks (30d)',value:null,source:'not_connected',conversion_pct:null},{stage:'bookings',label:'Calls booked (30d)',value:3,source:'calendly_api',conversion_pct:null},
+    {stage:'deals',label:'Open deals (now)',value:2,source:'native_crm',conversion_pct:66.67},{stage:'won',label:'Deals won (30d)',value:1,source:'native_crm',conversion_pct:50},{stage:'cash',label:'Cash received (30d, INR)',value:cash30.INR??null,source:'verified_receipts',conversion_pct:null}],
+   monetization:monetization(growth.snaps,cash()),
+   freshness:[{source:'youtube',label:'YouTube',status:'ok',fetched_at:at,age_minutes:180,reason:null,hint:null},{source:'instagram',label:'Instagram',status:'manual',fetched_at:ago(50),reason:null,hint:null},
+    {source:'linkedin',label:'LinkedIn',status:'not_connected',fetched_at:null,reason:'No token configured',hint:'Add the LinkedIn token to turn on live numbers.'},{source:'email',label:'Email',status:'error',fetched_at:ago(0.5),reason:'Gmail API 503',hint:null}]};
+ }
  function snapshot(b,commit){
   const opt=['subscribers_or_followers','uploads_90d','watch_hours_365d','shorts_views_90d','stayed_to_watch_pct','avg_viewed_pct','saves','shares','reach','qualified_inquiries','monetized_streams'];
   const req=commit?['action','channel','observed_at','revision','digest','confirm']:['action','channel','observed_at'];

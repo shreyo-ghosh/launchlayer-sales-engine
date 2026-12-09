@@ -117,9 +117,23 @@
 
 <section id="view-growth" class="view" role="tabpanel" aria-labelledby="tab-growth" tabindex="-1" hidden>
  <div class="view-head"><div><h1>Content &amp; Growth</h1><p>Grow each channel toward earning money, and keep a reserve of approved posts.</p></div></div>
+ <section class="card" id="analyticsLivePanel" aria-labelledby="analyticsTitle">
+  <div class="card-head"><h2 id="analyticsTitle">Live numbers</h2><button type="button" id="analyticsRefresh">Refresh live data</button></div>
+  <p class="help">Read-only figures from your connected channels and your own records. “—” means unknown, not zero. Nothing is posted or sent from here.</p>
+  <p id="analyticsState" class="muted small" role="status"></p>
+  <div id="analyticsKpis"></div>
+  <h3>From post to payment</h3>
+  <div id="analyticsFunnel"></div>
+  <details id="analyticsMore"><summary>Each channel, earning milestones, your business numbers, and where the data comes from</summary>
+   <h3>Channels</h3><div id="analyticsPlatforms"></div>
+   <h3>Earning milestones</h3><div id="analyticsMoney"></div>
+   <h3>Business</h3><div id="analyticsBusiness"></div>
+   <h3>Data sources</h3><div id="analyticsFreshness"></div>
+  </details>
+ </section>
  <section class="card" id="monetCard" aria-labelledby="monetTitle">
   <h2 id="monetTitle">Road to monetization</h2>
-  <p class="help">Progress toward each platform's earning thresholds, from the numbers you entered below.</p>
+  <p class="help">Progress toward each platform's earning thresholds, from live channel data where connected and otherwise the numbers you entered below.</p>
   <div id="monetization" class="platforms"></div>
  </section>
  <section class="card" id="snapshotCard" aria-labelledby="snapTitle">
@@ -347,7 +361,7 @@ function fmtMoney(cur,amt){const n=Number(amt);if(!Number.isFinite(n))return cur
 const cashText=c=>c&&Object.keys(c).length?Object.entries(c).map(([k,v])=>fmtMoney(k,v)).join(' · '):'None recorded yet';
 function fmtWhen(t){const d=new Date(t);return isNaN(d)?String(t||''):d.toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Kolkata'})+' IST'}
 function fmtDay(s){const d=new Date(String(s)+'T12:00:00+05:30');return isNaN(d)?String(s||''):d.toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short',timeZone:'Asia/Kolkata'})}
-function ago(t){const s=(Date.now()-Date.parse(t))/1000;if(!Number.isFinite(s))return '';if(s<3600)return Math.max(1,Math.round(s/60))+' min ago';if(s<86400)return Math.round(s/3600)+' h ago';return Math.round(s/86400)+' days ago'}
+function ago(t){const s=(Date.now()-Date.parse(t))/1000;if(!Number.isFinite(s))return '';if(s<3600)return Math.max(1,Math.round(s/60))+' min ago';if(s<86400)return Math.round(s/3600)+' h ago';const d=Math.round(s/86400);return d+(d===1?' day ago':' days ago')}
 const istDate=(ms=Date.now())=>new Date(ms+19800000).toISOString().slice(0,10);
 const addDays=n=>istDate(Date.now()+n*86400000);
 function localInput(ms=Date.now()){return new Date(ms-new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,16)}
@@ -373,9 +387,7 @@ function select(options,value){const s=h('select',{});for(const [v,l] of options
 
 // ---------- Session and strict API client ----------
 let ssoConfig,access='',ssoExpiry=0,chatRevision=0,expiryTimer=0;const ssoKey='friday.next.pkce';
-const CHAT_ACTIONS=Object.freeze(['status','history','ask','clear','spiderman_status','executive_status','native_crm_status','native_crm_runtime_status','native_crm_list','native_crm_import_preview','native_crm_import_commit','native_crm_deal_create','native_crm_deal_stage','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive','sales_authorize_send','r5_business_view','r5_leads_preview','r5_leads_commit','r5_proposal_preview','r5_thor_view','r5_refresh_preview','r5_refresh_commit','r5_lead_promote_preview','r5_lead_promote_commit','r5_receipt_preview','r5_receipt_commit','r5_growth_view','r5_growth_snapshot_preview','r5_growth_snapshot_commit','r5_content_pack_create','r5_asset_approve_commit']);
-const FURY_ACTIONS=Object.freeze(['nick_fury_status','nick_fury_provider_probe','nick_fury_recover_content','nick_fury_approve_channel','nick_fury_publish_channel','nick_fury_editorial_revision']);
-const BARE_ACTIONS=Object.freeze(['status','history','spiderman_status','executive_status','native_crm_status','native_crm_runtime_status','native_crm_list','sales_read','r5_business_view','r5_thor_view','r5_growth_view','nick_fury_status']);
+const BARE_ACTIONS=Object.freeze(['status','history','spiderman_status','executive_status','native_crm_status','native_crm_runtime_status','native_crm_list','sales_read','r5_business_view','r5_thor_view','r5_growth_view','r5_analytics_view','r5_analytics_refresh','nick_fury_status']);
 class ApiError extends Error{constructor(message,status){super(message);this.status=status}}
 function friendly(status,msg){
  if(status===409)return 'Something changed since you last checked, so nothing was saved. Please check again.';
@@ -385,8 +397,8 @@ function friendly(status,msg){
  return 'FRIDAY is temporarily unavailable. Nothing was changed — try again in a minute.';
 }
 async function request(action,data={},token=access){
- const fury=FURY_ACTIONS.includes(action);
- if(!fury&&!CHAT_ACTIONS.includes(action))throw new ApiError('This action is not available from the dashboard.',0);
+ if(!['status','history','ask','clear','spiderman_status','executive_status','native_crm_status','native_crm_runtime_status','native_crm_list','native_crm_import_preview','native_crm_import_commit','native_crm_deal_create','native_crm_deal_stage','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive','sales_authorize_send','r5_business_view','r5_leads_preview','r5_leads_commit','r5_proposal_preview','r5_thor_view','r5_refresh_preview','r5_refresh_commit','r5_lead_promote_preview','r5_lead_promote_commit','r5_receipt_preview','r5_receipt_commit','r5_growth_view','r5_growth_snapshot_preview','r5_growth_snapshot_commit','r5_content_pack_create','r5_asset_approve_commit','r5_analytics_view','r5_analytics_refresh','nick_fury_status','nick_fury_provider_probe','nick_fury_recover_content','nick_fury_approve_channel','nick_fury_publish_channel','nick_fury_editorial_revision'].includes(action))throw new ApiError('This action is not available from the dashboard.',0);
+ const fury=action.startsWith('nick_fury_');
  if(!token||Date.now()>=ssoExpiry)throw new ApiError('Your session expired. Please sign in again.',401);
  const body=BARE_ACTIONS.includes(action)?{action}:action==='ask'?{action,message:String(data.message||''),revision:chatRevision}:action==='clear'?{action,confirm:true}:{...data,action};
  const endpoint=fury?ssoConfig.endpoint.replace(/\/chat$/,'/nick-fury'):ssoConfig.endpoint;
@@ -405,7 +417,7 @@ async function request(action,data={},token=access){
 }
 
 // ---------- Data store ----------
-const LOADERS={status:'status',executive:'executive_status',fury:'nick_fury_status',spider:'spiderman_status',sales:'sales_read',business:'r5_business_view',crm:'native_crm_list',crmStatus:'native_crm_status',growth:'r5_growth_view',thor:'r5_thor_view',runtime:'native_crm_runtime_status'};
+const LOADERS={status:'status',executive:'executive_status',fury:'nick_fury_status',spider:'spiderman_status',sales:'sales_read',business:'r5_business_view',crm:'native_crm_list',crmStatus:'native_crm_status',growth:'r5_growth_view',thor:'r5_thor_view',runtime:'native_crm_runtime_status',analytics:'r5_analytics_view'};
 let data={},loadErr={},lastSync=0,renderQueued=false,syncing=false;
 async function load(key,token=access){
  try{const r=await request(LOADERS[key],{},token);if(access!==token)return;data[key]=r;delete loadErr[key]}
@@ -561,7 +573,7 @@ function promoteLead(l){
    const payload={lead_id:l.id,company_name:company.value.trim(),deal_name:deal.value.trim(),currency:cur.value};
    await previewCommit({title:'Create this deal?',preview:'r5_lead_promote_preview',commit:'r5_lead_promote_commit',payload,label:'Create deal',
     rows:p=>[['Company',payload.company_name+(p.company_exists?' (already in CRM)':' (new)')],['Deal',payload.deal_name+(p.deal_exists?' (already exists — nothing new is created)':' (new, Qualified)')],['Currency',payload.currency]],
-    note:'No contact permission is assumed and nothing is sent.',done:async()=>{toast('Deal created for '+payload.company_name+'.');await reload('business','crm','crmStatus','thor')}});
+    note:'No contact permission is assumed and nothing is sent.',done:async()=>{toast('Deal created for '+payload.company_name+'.');await reload('business','crm','crmStatus','thor','analytics')}});
   }}]);
 }
 function renderDeals(){
@@ -611,7 +623,7 @@ el('paymentForm').onsubmit=async e=>{
   await previewCommit({title:'Save this payment?',preview:'r5_receipt_preview',commit:'r5_receipt_commit',payload,label:'Save payment',
    rows:p=>[['Deal',deal?.name||''],['Amount',fmtMoney(payload.currency,payload.amount)],['Received',fmtWhen(payload.received_at)],['Reference',payload.receipt_id],['Proof fingerprint',evidence.slice(0,12)+'…'],['Cash after saving',cashText(p.cash_received)]],
    extra:p=>p.duplicate?[h('p',{class:'notice',text:'This reference is already recorded with these exact details. Saving again changes nothing.'})]:[],
-   done:async()=>{el('paymentForm').reset();el('payWhen').value=localInput();toast('Payment saved. Cash received is updated.');await reload('business','growth','thor')}});
+   done:async()=>{el('paymentForm').reset();el('payWhen').value=localInput();toast('Payment saved. Cash received is updated.');await reload('business','growth','thor','analytics')}});
  });
 };
 function renderSales(){
@@ -776,7 +788,7 @@ el('snapForm').onsubmit=async e=>{
  await startFlow('Save '+payload.channel+' numbers?',()=>previewCommit({title:'Save '+payload.channel+' numbers?',preview:'r5_growth_snapshot_preview',commit:'r5_growth_snapshot_commit',payload,label:'Save numbers',
   rows:()=>[['Channel',payload.channel],['As of',fmtWhen(payload.observed_at)],...SNAP_FIELDS[payload.channel].map(([k,l])=>[l,k in payload?fmtNum(payload[k]):'Unknown (blank)'])],
   extra:p=>[h('h3',{text:'Your progress after saving'}),platformCard(payload.channel,p.monetization?.[payload.channel]||{},true)],
-  done:async()=>{toast(payload.channel+' numbers saved.');await reload('growth');buildSnapFields()}}));
+  done:async()=>{toast(payload.channel+' numbers saved.');await reload('growth','analytics');buildSnapFields()}}));
 };
 function platformCard(ch,m,compact){
  const card=h('div',{class:'platform'});
@@ -801,13 +813,69 @@ function platformCard(ch,m,compact){
 }
 function renderGrowth(){
  const mon=el('monetization');
- if(gate(mon,'growth','Loading progress…')){const m=data.growth.monetization||{};mon.replaceChildren(...['YouTube','Instagram','LinkedIn'].map(c=>platformCard(c,m[c]||{})))}
+ if(gate(mon,'growth','Loading progress…')){const m=data.analytics?.monetization||data.growth.monetization||{};mon.replaceChildren(...['YouTube','Instagram','LinkedIn'].map(c=>platformCard(c,m[c]||{})))}
  if(data.growth&&!snapBuiltFor.endsWith(':data'))buildSnapFields();
  const res=el('reserve');
  if(gate(res,'growth','Loading reserve…')){const r=data.growth.approved_reserve||{};res.replaceChildren(h('div',{class:'metric-grid'},...['LinkedIn','YouTube','Instagram'].map(c=>h('div',{},h('span',{text:c}),h('strong',{text:String(r[c]??0)}),h('span',{text:'approved'})))))
   const packs=data.growth.recent_packs||[];el('packsList').replaceChildren(...(packs.length?[...packs].reverse().map(p=>packView(p,false)):[emptyBox('No content packs yet. Build one above.')]))}
  else el('packsList').replaceChildren();
- renderDraftsToday();renderPosts();
+ renderLive();renderDraftsToday();renderPosts();
+}
+// Live analytics panel: self-contained (analytics* ids and functions); contract = r5_analytics_view / r5_analytics_refresh.
+const analyticsStatus={ok:['Live','ok'],partial:['Partly live','warn'],stale:['Out of date','warn'],error:['Error','bad'],not_connected:['Not connected',''],disabled:['Switched off',''],manual:['Manual snapshot','info']};
+const analyticsPlatformMetrics={YouTube:[['subscribers','Subscribers'],['views_28d','Views (28 days)'],['watch_hours_28d','Watch hours (28 days)'],['watch_hours_365d','Watch hours (12 months)'],['shorts_views_90d','Shorts views (90 days)'],['uploads_30d','Videos published (30 days)'],['uploads_90d','Videos published (90 days)'],['avg_viewed_pct','Average % watched']],
+ Instagram:[['followers','Followers'],['reach_28d','Accounts reached (28 days)'],['views_28d','Views (28 days)'],['saves_28d','Saves (28 days)'],['shares_28d','Shares (28 days)'],['save_share_rate_pct','Saves + shares rate %'],['posts_30d','Posts (30 days)']],
+ LinkedIn:[['followers','Followers'],['impressions_total','Impressions'],['clicks_total','Clicks'],['engagement_rate_pct','Engagement rate %'],['shares_total','Reposts']]};
+const analyticsBusinessMetrics={pipeline:['Sales pipeline',[['open_deals','Open deals'],['wins_30d','Deals won (30 days)'],['wins_lifetime','Deals won (all time)'],['emails_out_30d','Emails sent (30 days)'],['replies_in_30d','Replies received (30 days)']]],
+ cash:['Payments',[['receipts','Payments recorded'],['receipts_30d','Payments (30 days)']]],
+ email:['Email',[['sent_7d','Emails sent (7 days)'],['drafts_staged_7d','Drafts prepared (7 days)'],['slots_observed_7d','Send slots used (7 days)']]],
+ calendly:['Calendly bookings',[['bookings_30d','Calls booked (30 days)'],['held_30d','Calls held (30 days)'],['upcoming','Upcoming calls'],['from_offer_pages','Booked from offer pages'],['from_social','Booked from social posts']]],
+ vision:['Vision report',[['closed_won_deals','Closed-won deals'],['matched_bookings','Bookings matched to deals'],['active_events','Active booking events']]],
+ website:['Website',[['offer_clicks_30d','Offer-page clicks (30 days)']]]};
+function analyticsNode(tag,text,cls){const n=document.createElement(tag);if(text!=null&&text!=='')n.textContent=String(text);if(cls)n.className=cls;return n}
+function analyticsGroup(items,cls){const d=analyticsNode('div','',cls);d.append(...items);return d}
+function analyticsNum(v){if(v==null||v==='')return '—';const n=typeof v==='number'?v:Number(v);return Number.isFinite(n)?n.toLocaleString('en-IN'):String(v)}
+function analyticsValue(v,inr){const t=analyticsNum(v);return inr&&t!=='—'?'₹'+t:t}
+const analyticsPct=v=>v==null||v===''?'—':analyticsNum(v)+'%';
+const analyticsCash=c=>c&&typeof c==='object'&&Object.keys(c).length?Object.entries(c).map(([k,v])=>k+' '+analyticsNum(v)).join(' · '):'None recorded yet';
+function analyticsAgo(t){const s=(Date.now()-Date.parse(t))/1000;if(!t||!Number.isFinite(s))return 'never';if(s<3600)return Math.max(1,Math.round(s/60))+' min ago';if(s<86400)return Math.round(s/3600)+' h ago';const d=Math.round(s/86400);return d+(d===1?' day ago':' days ago')}
+function analyticsWhen(t){const d=new Date(t);return !t||isNaN(d)?'':d.toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Kolkata'})+' IST'}
+function analyticsChip(status){const [t,k]=analyticsStatus[status]||[String(status||'Unknown'),''];return analyticsNode('span',t,'chip '+k)}
+function analyticsChange(k){const p=[];for(const [f,w] of [['change_24h','24h'],['change_7d','7 days']])if(typeof k[f]==='number')p.push((k[f]>=0?'+':'')+analyticsNum(k[f])+' in '+w);return p.join(' · ')}
+function analyticsTile(label,value,note){return analyticsGroup([analyticsNode('span',label),analyticsNode('strong',value),analyticsNode('span',note)])}
+function analyticsRows(rows){const dl=analyticsNode('dl','','kv');for(const [k,v] of rows)dl.append(analyticsNode('dt',k),analyticsNode('dd',v));return dl}
+function analyticsPick(metrics,keys){return keys.filter(([k])=>metrics&&k in metrics).map(([k,l])=>[l,analyticsNum(metrics[k])])}
+function analyticsCard(title,badge,meta,rows,empty){const head=analyticsNode('h3',title);head.append(badge);const c=analyticsGroup([head],'platform');if(meta)c.append(analyticsNode('p',meta,'meta'));c.append(rows.length?analyticsRows(rows):analyticsNode('p',empty,'muted small'));return c}
+function analyticsMilestones(m){
+ const yt=m.YouTube||{},t1=yt.ypp_tier1_fan_funding||{},t2=yt.ypp_tier2_adsense||{},ig=m.Instagram||{},li=m.LinkedIn||{};
+ return [analyticsCard('YouTube',analyticsNode('span',t2.eligible?'Ad revenue unlocked':t1.eligible?'Fan funding unlocked':'Building','chip '+(t1.eligible||t2.eligible?'ok':'info')),'',[['Fan funding · 500 subscribers',analyticsPct(t1.subs_pct)],['Fan funding · 3,000 watch hours',analyticsPct(t1.watch_hours_pct)],['Fan funding · or 3M Shorts views',analyticsPct(t1.shorts_views_pct)],['Ad revenue · 1,000 subscribers',analyticsPct(t2.subs_pct)],['Ad revenue · 4,000 watch hours',analyticsPct(t2.watch_hours_pct)]],''),
+  analyticsCard('Instagram',analyticsNode('span',ig.viral_benchmark_3pct_met?'Shareable content':'Building','chip '+(ig.viral_benchmark_3pct_met?'ok':'info')),'',[['Followers toward 10K',analyticsPct(ig.creator_10k_pct)],['Saves + shares rate (goal 3%)',analyticsPct(ig.save_share_rate_pct)]],''),
+  analyticsCard('LinkedIn',analyticsNode('span','Can earn from day 1','chip ok'),'',[['Followers',analyticsNum(li.followers)],['Cash received',analyticsCash(li.verified_cash)]],'')];
+}
+function renderAnalytics(r){
+ const last=r.last_refresh||{},at=last.fetched_at,next=Date.parse(last.next_allowed_at||'');
+ el('analyticsState').textContent=(at?'Live data collected '+analyticsAgo(at)+'.':'Live data has not been collected yet.')+(r.live_enabled?'':' Live collection is switched off, so figures come from your saved numbers and records.')+(next>Date.now()?' Next live refresh possible after '+analyticsWhen(last.next_allowed_at)+'.':'');
+ el('analyticsKpis').replaceChildren(analyticsGroup((r.kpis||[]).map(k=>analyticsTile(k.label,analyticsValue(k.value,k.unit==='INR'),analyticsChange(k)||(k.status==='ok'?'':(analyticsStatus[k.status]||[''])[0]))),'metric-grid'));
+ el('analyticsFunnel').replaceChildren(analyticsGroup((r.funnel||[]).map(f=>analyticsTile(f.label,analyticsValue(f.value,f.stage==='cash'),f.conversion_pct==null||f.conversion_pct>100?'':analyticsNum(f.conversion_pct)+'% of the step before')),'metric-grid'));
+ el('analyticsPlatforms').replaceChildren(analyticsGroup(Object.entries(r.platforms||{}).map(([name,p])=>{const rows=analyticsPick(p.metrics,analyticsPlatformMetrics[name]||[]);if(p.publishing)rows.push(['Posted by the queue (30 days)',analyticsNum(p.publishing.published_30d)],['Scheduled',analyticsNum(p.publishing.scheduled)]);
+  return analyticsCard(name,analyticsChip(p.status),p.fetched_at?'Numbers from '+analyticsWhen(p.fetched_at):'No numbers yet',rows,p.hint||'Not connected yet.')}),'platforms'));
+ el('analyticsMoney').replaceChildren(analyticsGroup(analyticsMilestones(r.monetization||{}),'platforms'));
+ el('analyticsBusiness').replaceChildren(analyticsGroup(Object.entries(r.business||{}).map(([name,b])=>{const [title,keys]=analyticsBusinessMetrics[name]||[b.label||name,[]],rows=analyticsPick(b.metrics,keys);if(name==='cash'&&b.metrics)rows.push(['Total received',analyticsCash(b.metrics.cash_total)]);
+  return analyticsCard(title,analyticsChip(b.status),'',rows,b.hint||'No data yet.')}),'platforms'));
+ const sources=(r.freshness||[]).map(f=>{const li=analyticsNode('li');li.append(analyticsChip(f.status),analyticsNode('strong',f.label||f.source),analyticsNode('span',' · '+(f.fetched_at?'updated '+analyticsAgo(f.fetched_at):'never updated')+(f.reason?' · '+f.reason:'')));if(f.hint)li.append(analyticsNode('span',' — '+f.hint,'muted small'));return li});
+ el('analyticsFreshness').replaceChildren(sources.length?analyticsGroup(sources,'sources'):analyticsNode('p','No data sources reported yet.','muted small'));
+}
+el('analyticsRefresh').onclick=async()=>{
+ const token=access;if(!token)return;const b=el('analyticsRefresh');b.disabled=true;b.textContent='Refreshing…';
+ try{const r=await request('r5_analytics_refresh',{},token);if(access!==token)return;data.analytics=r;delete loadErr.analytics;
+  toast(r.refresh?.state==='RATE_LIMITED'?'Live numbers were refreshed recently. You can refresh again in '+Math.max(1,Math.ceil((r.refresh.retry_after_seconds||0)/60))+' min.':'Live numbers refreshed.');scheduleRender()}
+ catch(e){if(access===token)toast(e.message,'bad')}
+ finally{b.disabled=false;b.textContent='Refresh live data'}
+};
+const ANALYTICS_PARTS=['analyticsFunnel','analyticsPlatforms','analyticsMoney','analyticsBusiness','analyticsFreshness'];
+function renderLive(){
+ if(gate(el('analyticsKpis'),'analytics','Loading live numbers…'))renderAnalytics(data.analytics);
+ else{el('analyticsState').textContent='';for(const id of ANALYTICS_PARTS)el(id).replaceChildren()}
 }
 function packView(p,open){
  const d=h('details',{open},h('summary',{text:p.topic+' · hook '+p.hook_score+'/20 · '+(p.assets||[]).length+' pieces · '+ago(p.created_at)}),kv([['Offer',OFFER[p.offer_tag]||p.offer_tag],['Winning hook',p.winning_hook]]));
@@ -1133,8 +1201,8 @@ function lock(message){
  if(sheetOpen()){sheetBusy=false;closeSheet()}
  stopAudio();clearTimeout(expiryTimer);
  access='';ssoExpiry=0;chatRevision=0;data={};loadErr={};lastSync=0;chatMessages=[];showAllTodos=false;
- el('dialogue').replaceChildren();el('message').value='';feedback('');resetForms();
- for(const id of ['kpis','todoList','tipsList','cashKpis','pipeline','leadsList','dealsList','salesSummary','salesList','crmSummary','monetization','reserve','packsList','draftsTodayActions','draftsTodayList','postReport','executiveSummary','nickFuryTasks','thorReport','runtimeReport','opsReport','providerCheckResults'])el(id).replaceChildren();
+ el('dialogue').replaceChildren();el('analyticsState').textContent='';el('analyticsMore').open=false;el('message').value='';feedback('');resetForms();
+ for(const id of ['kpis','todoList','tipsList','cashKpis','pipeline','leadsList','dealsList','salesSummary','salesList','crmSummary','monetization','analyticsKpis',...ANALYTICS_PARTS,'reserve','packsList','draftsTodayActions','draftsTodayList','postReport','executiveSummary','nickFuryTasks','thorReport','runtimeReport','opsReport','providerCheckResults'])el(id).replaceChildren();
  el('providerCheckState').textContent='Not checked yet.';el('badge-today').textContent='';
  el('workspace').hidden=true;el('tabs').hidden=true;el('login').hidden=false;el('refresh').hidden=true;el('googleLogout').hidden=true;
  setStatus('Signed out','');el('session').textContent='';el('error').textContent=message||'';

@@ -174,13 +174,21 @@ test('security: no HTML-string sinks, no third-party code, strict CSP', () => {
   for (const k of FORBIDDEN_KEYS) assert.ok(!SCRIPT.includes(k + ':') && !SCRIPT.includes(k + '='), 'script never sets ' + k);
 });
 
+function allowlist() {
+  const m = SCRIPT.match(/if\(!\[([^\]]*)\]\.includes\(action\)\)throw/);
+  assert.ok(m, 'request() starts with one literal allowlist');
+  const all = [...m[1].matchAll(/'([a-z0-9_]+)'/g)].map(x => x[1]);
+  assert.equal(new Set(all).size, all.length, 'allowlist has no duplicates');
+  return {CHAT: all.filter(a => !a.startsWith('nick_fury_')), FURY: all.filter(a => a.startsWith('nick_fury_'))};
+}
+
 function backendActions() {
   const gate = CHAT_PY.match(/if action not in \(([^)]*)\)((?: and action not in [A-Z0-9_]+)+):/);
   assert.ok(gate, 'chat.py action gate found');
   const lit = s => [...s.matchAll(/"([a-z0-9_]+)"/g)].map(m => m[1]);
   const chat = new Set(lit(gate[1]));
   for (const name of [...gate[2].matchAll(/action not in ([A-Z0-9_]+)/g)].map(m => m[1])) {
-    const def = CHAT_PY.match(new RegExp('^' + name + '=[({]([^)}]*)[)}]', 'm'));
+    const def = CHAT_PY.match(new RegExp('^' + name + '\\s*=\\s*[({]([^)}]*)[)}]', 'm'));
     assert.ok(def, 'chat.py defines ' + name);
     lit(def[1]).forEach(a => chat.add(a));
   }
@@ -193,7 +201,7 @@ function backendActions() {
 test('allowlist: request() only knows real backend actions; literals stay inside it', async () => {
   const {chat, fury} = backendActions();
   const P = await boot({search: ''});
-  const CHAT = P.peek('CHAT_ACTIONS'), FURY = P.peek('FURY_ACTIONS'), BARE = P.peek('BARE_ACTIONS'), LOADERS = P.peek('LOADERS');
+  const {CHAT, FURY} = allowlist(), BARE = P.peek('BARE_ACTIONS'), LOADERS = P.peek('LOADERS');
   for (const a of CHAT) assert.ok(chat.has(a), a + ' is not a chat.py action');
   for (const a of FURY) assert.ok(fury.has(a), a + ' is not a nick-fury action');
   const missingChat = [...chat].filter(a => !CHAT.includes(a)), missingFury = [...fury].filter(a => !FURY.includes(a));
@@ -347,7 +355,7 @@ test('lead → deal: inline validation, preview, stale 409 → check again, comm
   assert.match(c.digest, HEX64);
   assert.ok(!P.sheet().open);
   assert.match(P.txt('toasts'), /Deal created for Acme Cloud Ltd\./);
-  assert.deepEqual(P.actionsSince(m).slice(2).sort(), ['native_crm_list', 'native_crm_status', 'r5_business_view', 'r5_thor_view']);
+  assert.deepEqual(P.actionsSince(m).slice(2).sort(), ['native_crm_list', 'native_crm_status', 'r5_analytics_view', 'r5_business_view', 'r5_thor_view']);
 });
 
 test('deals: move stage, proposal preview with validation and edit, add a deal', async () => {
@@ -644,7 +652,38 @@ test('growth: monetization bars and channel numbers preview → commit (with sta
   assert.equal(commits.length, 2);
   assert.deepEqual({...commits[1], digest: 'x'}, {action: 'r5_growth_snapshot_commit', ...payload, revision: 5, digest: 'x', confirm: true});
   assert.match(P.txt('toasts'), /Instagram numbers saved/);
+  assert.ok(P.actionsSince(m).includes('r5_analytics_view'), 'saved numbers refresh the live view');
   assert.equal(P.$('snap-reach').value, '30000');
+});
+
+test('growth: live numbers render; refresh sends an exact bare body and explains the rate limit', async () => {
+  const P = await boot({hash: '#growth'});
+  assert.match(P.txt('analyticsKpis'), /Cash received \(30d, INR\) ₹45,000 \+45,000 in 7 days/);
+  assert.match(P.txt('analyticsKpis'), /Total followers 3,082 -4 in 7 days/);
+  assert.match(P.txt('analyticsKpis'), /Emails sent \(7d\) — Not connected/);
+  assert.match(P.txt('analyticsFunnel'), /Offer-page clicks \(30d\) — .*Deals won \(30d\) 1 50% of the step before/);
+  assert.match(P.txt('analyticsFunnel'), /Views \(28d\) 41,200 Offer-page/, 'a ratio above 100% is not shown as a conversion');
+  assert.match(P.txt('analyticsState'), /^Live data collected 3 h ago\.$/);
+  await P.openDetails('analyticsMore');
+  const detail = P.txt('analyticsMore');
+  assert.match(detail, /YouTube Live .*Subscribers 312 .*Posted by the queue \(30 days\) 4 Scheduled 2/);
+  assert.match(detail, /Instagram Manual snapshot .*Followers 1,830/);
+  assert.match(detail, /LinkedIn Not connected No numbers yet Add the LinkedIn token/);
+  assert.match(detail, /Payments Live .*Total received/);
+  assert.match(detail, /Email Error FRIDAY will retry/);
+  assert.match(detail, /Data sources .*Email · updated 30 min ago · Gmail API 503/);
+  assert.match(detail, /Earning milestones YouTube Building Fan funding · 500 subscribers 62\.4%/);
+  let m = P.mark();
+  await P.click('analyticsRefresh');
+  assert.deepEqual(P.actionsSince(m), ['r5_analytics_refresh']);
+  assert.deepEqual(P.only('r5_analytics_refresh', m), {action: 'r5_analytics_refresh'});
+  assert.match(P.txt('toasts'), /Live numbers refreshed\./);
+  assert.match(P.txt('analyticsState'), /Live data collected 1 min ago\. Next live refresh possible after/);
+  m = P.mark();
+  await P.click('analyticsRefresh');
+  assert.match(P.txt('toasts'), /refreshed recently\. You can refresh again in 25 min/);
+  assert.equal(P.$('analyticsRefresh').disabled, false);
+  assert.equal(P.$('analyticsRefresh').textContent, 'Refresh live data');
 });
 
 test('growth: 10X content pack form with live 18/20 gate and exact payload', async () => {
@@ -847,6 +886,9 @@ test('empty account: every section shows a helpful empty state', async () => {
   assert.match(P.txt('salesList'), /No conversations yet/);
   await P.click('tab-growth');
   assert.match(P.txt('monetization'), /YouTube.*Not entered yet/);
+  assert.match(P.txt('analyticsKpis'), /Cash received \(30d, INR\) — Not connected/);
+  assert.match(P.txt('analyticsState'), /not been collected yet.*switched off/);
+  assert.match(P.txt('analyticsFunnel'), /Posts published \(30d\) —/);
 });
 
 test('load failure shows an error with Try again, which recovers; status pill warns', async () => {
@@ -940,7 +982,7 @@ test('auto-refresh reloads every loader but never while a dialog is open', async
 test('coverage: the UI sends every allowlisted action, and nothing else', () => {
   const sent = new Set(ALL_PAGES.flatMap(p => p.mock.calls.map(c => c.action)));
   const P = ALL_PAGES[0];
-  const allow = new Set([...P.peek('CHAT_ACTIONS'), ...P.peek('FURY_ACTIONS')]);
+  const {CHAT, FURY} = allowlist(), allow = new Set([...CHAT, ...FURY]);
   assert.deepEqual([...allow].filter(a => !sent.has(a)).sort(), [], 'allowlisted but never sent by the UI');
   assert.deepEqual([...sent].filter(a => !allow.has(a)).sort(), [], 'sent but not allowlisted');
 });
