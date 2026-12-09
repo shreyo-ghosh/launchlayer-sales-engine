@@ -7,9 +7,9 @@ from pathlib import Path
 from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parent.parent
-for folder in ("nick-fury", "launchlayer-operations", "friday-next", "bootstrap"):
+for folder in ("friday-next", "nick-fury", "launchlayer-operations", "bootstrap"):
     if str(ROOT / folder) not in sys.path:
-        sys.path.insert(0, str(ROOT / folder))
+        sys.path.append(str(ROOT / folder))
 
 import vision
 import native_crm
