@@ -651,6 +651,15 @@ def pepper_runtime_report(table,plan,now):
         reviewed=channel_readiness(plan)["channels"]
     except (KeyError,ValueError,TypeError,AttributeError):
         reviewed={}
+    queue=preflight.get("queue",{})
+    queue_valid=False
+    try:
+        observed=datetime.fromisoformat(queue["observed_at"])
+        queue_valid=(queue.get("state")=="OBSERVED" and observed.utcoffset() is not None
+                     and timedelta(0)<=now-observed<=timedelta(hours=6)
+                     and isinstance(queue.get("channels"),dict)
+                     and set(queue["channels"])==set(PEPPER_TARGETS))
+    except (KeyError,ValueError,TypeError,AttributeError):pass
     states={}
     details={}
     for ch,target in PEPPER_TARGETS.items():
@@ -681,9 +690,31 @@ def pepper_runtime_report(table,plan,now):
         elif health=="UNKNOWN":actions.append("VERIFY_CONNECTION")
         if quota is None:actions.append("VERIFY_CAPACITY")
         elif quota==0:actions.append("PREPARE_ONLY_NO_CAPACITY")
-        actions.extend(["RECONCILE_QUEUE_AND_LEDGER",production])
+        inventory=queue.get("channels",{}).get(ch,{}) if queue_valid else {}
+        valid=(isinstance(inventory,dict) and inventory.get("target")==target
+               and all(type(inventory.get(k)) is int and 0<=inventory[k]<=100
+                       for k in ("scheduled_7d","drafts","failed","uncertain","published")))
+        if valid:
+            next_at=inventory.get("next_scheduled")
+            try:
+                if next_at is not None:
+                    at=datetime.fromisoformat(next_at)
+                    if at.utcoffset() is None or at<=now:valid=False
+                elif inventory["scheduled_7d"]!=0:valid=False
+            except (TypeError,ValueError):valid=False
+        if not valid:
+            inventory={}
+            actions.append("RECONCILE_QUEUE_AND_LEDGER")
+        else:
+            if inventory["uncertain"]:actions.append("RECONCILE_UNCERTAIN_DELIVERY")
+            if inventory["scheduled_7d"]==0:actions.append("REFILL_EMPTY_PROVIDER_QUEUE")
+            actions.append("RECONCILE_APPROVED_ASSET_LEDGER")
+        actions.append(production)
         details[ch]={"connection":health,"remaining_monthly":quota,"technical_review":technical,
             "approval":approval,"approved_buffer_days":None,"work_requests":actions,
+            "provider_queue_state":"OBSERVED" if valid else "UNAVAILABLE",
+            "scheduled_7d":inventory.get("scheduled_7d"),"next_scheduled":inventory.get("next_scheduled"),
+            "drafts":inventory.get("drafts"),"failed":inventory.get("failed"),"uncertain":inventory.get("uncertain"),
             "final_media_verified":None if ch!="LinkedIn" else "NOT_REQUIRED"}
     decisions=pepper_policy(now,states,[],budget_ok=False,inventory_complete=False,monthly_remaining=None)
     for ch in PEPPER_CHANNELS:
@@ -691,8 +722,10 @@ def pepper_runtime_report(table,plan,now):
     return {"owner":"Pepper Potts","state":"READ_ONLY_REVIEW","observed_at":stamp(now),
             "preflight_observed_at":preflight.get("observed_at"),"channels":details,
             "budget_verified":False,"inventory_complete":False,"publication_authorized":False,
+            "provider_queue_observed":all(d["provider_queue_state"]=="OBSERVED" for d in details.values()),
+            "approved_asset_ledger_verified":False,
             "scope":"Work requests only; no dispatch, reservation, content approval or public submission.",
-            "next_dependency":"Reconciled provider queue, immutable approved asset ledger, and current budget evidence."}
+            "next_dependency":"Immutable approved asset ledger, native delivery reconciliation, and current budget evidence."}
 
 
 def tick(table,legacy,now):
@@ -960,10 +993,16 @@ def handler(event,context):
             status=table.get_item(Key={"pk":"nickfury#delivery#"+day+"#status"},ConsistentRead=True).get("Item",{})
             delivery=table.get_item(Key={"pk":"nickfury#delivery#"+day+"#linkedin"},ConsistentRead=True).get("Item",{})
             action=None
-            if not status.get("data"):
-                action="hawkeye_preflight"
-            elif delivery.get("status")=="SUBMITTED":
+            # Keep provider preflight fresh without creating a new scheduler.
+            stale=True
+            try:
+                checked=datetime.fromisoformat(json.loads(status.get("data","{}"))["observed_at"])
+                stale=checked.utcoffset() is None or not timedelta(0)<=now-checked<timedelta(hours=6)
+            except (KeyError,TypeError,ValueError):pass
+            if delivery.get("status")=="SUBMITTED":
                 action="hawkeye_reconcile"
+            elif stale:
+                action="hawkeye_preflight"
             if action:
                 response=boto3.client("lambda").invoke(FunctionName=os.environ["HAWKEYE_FUNCTION"],InvocationType="Event",Payload=json.dumps({"action":action,"day":day}).encode())
                 result["hawkeye_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
