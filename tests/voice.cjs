@@ -6,7 +6,7 @@ let mic;
 class SpeechRecognition{start(){mic=this}stop(){this.onend()}}
 const device={localService:true,lang:'en-IE',voiceURI:'demo',name:'Test'};
 const ctx={
- document:{getElementById:id=>ui[id]??={dataset:{},children:[],hidden:true,replaceChildren(){},append(){},click(){this.onclick()}},createElement:()=>({})},
+ document:{getElementById:id=>ui[id]??={dataset:{},children:[],hidden:true,replaceChildren(){},append(){},click(){this.onclick()}},createElement:()=>({}),querySelectorAll:()=>[]},
  window:{addEventListener(){},SpeechRecognition,speechSynthesis:{cancel(){},getVoices:()=>[device],speak:s=>spoken.push(s.text)}},
  SpeechSynthesisUtterance:class{constructor(text){this.text=text}},
  setInterval(){},async fetch(url,opts){

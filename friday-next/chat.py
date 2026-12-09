@@ -160,6 +160,10 @@ def observed_vision(plan):
     safe_values=None
     if observed(crm) and isinstance(values,dict):
         safe_values={k:v for k,v in values.items() if re.fullmatch(r"[A-Z]{3}",k) and isinstance(v,str) and re.fullmatch(r"\d{1,20}(?:\.\d{1,10})?",v)}
+    raw_breakdown=cal.get("offer_booking_breakdown")
+    safe_breakdown=None
+    if observed(cal) and isinstance(raw_breakdown,dict):
+        safe_breakdown={str(k)[:40]:count(v) for k,v in raw_breakdown.items() if isinstance(k,str) and count(v) is not None}
     return {"day":plan["day"],"observed_at":bounded(report.get("observed_at"),40),
             "ledger_state":report.get("ledger_state") if report.get("ledger_state") in ("OBSERVED","UNAVAILABLE") else "UNKNOWN",
             "calendar_state":"OBSERVED" if observed(cal) else "UNAVAILABLE",
@@ -167,6 +171,8 @@ def observed_vision(plan):
             "crm_source":"NativeCRM" if "NativeCRM" in cov else "HubSpot",
             "active_events":count(cal.get("active_events")) if observed(cal) else None,
             "matched_bookings":count(cal.get("matched_bookings")) if observed(cal) else None,
+            "offer_bookings":count(cal.get("offer_bookings")) if observed(cal) else None,
+            "offer_booking_breakdown":safe_breakdown,
             "closed_won_deals":count(crm.get("closed_won_deals")) if observed(crm) else None,
             "matched_wins":count(crm.get("matched_wins")) if observed(crm) else None,
             "attributed_deal_value":safe_values,
@@ -250,7 +256,8 @@ def executive_answer(message,report):
     v=report.get("vision")
     if v:
         fmt=lambda n:"unknown" if n is None else str(n)
-        lines.append("Vision observation "+str(v["observed_at"])+" (report date "+v["day"]+"): "+str(v.get("crm_source","CRM"))+" closed-won deals in last 30 days: "+fmt(v["closed_won_deals"])+"; tagged wins: "+fmt(v["matched_wins"])+"; matched active bookings: "+fmt(v["matched_bookings"])+".")
+        offer_part="" if v.get("offer_bookings") is None else "; offer-page bookings: "+fmt(v.get("offer_bookings"))
+        lines.append("Vision observation "+str(v["observed_at"])+" (report date "+v["day"]+"): "+str(v.get("crm_source","CRM"))+" closed-won deals in last 30 days: "+fmt(v["closed_won_deals"])+"; tagged wins: "+fmt(v["matched_wins"])+"; matched active bookings: "+fmt(v["matched_bookings"])+offer_part+".")
         values=v["attributed_deal_value"]
         lines.append("Tagged closed-won deal value: "+(", ".join(k+" "+n for k,n in sorted(values.items())) if values else "no attributed amounts verified")+". Cash received and qualified leads are unknown.")
     else:
@@ -661,13 +668,28 @@ def crm_operation(table,key,body,now):
         raw={"source":"OWNER_REVIEWED","companies":[],"contacts":[],"activities":[],"deals":[{"source_id":source_id,"domain":company["domain"],"name":name,"stage":"QUALIFIED","currency":body["currency"],"amount":body["amount"],"closed_at":None,"campaign":body["campaign"]}]}
         crm_import_data(data,raw)
     elif action=="native_crm_deal_stage":
-        if set(body)!={"action","revision","confirm","id","stage","note"}:raise ValueError("exact stage fields")
+        req={"action","revision","confirm","id","stage","note"}
+        opt={"amount","campaign"}
+        if not req.issubset(body) or not set(body).issubset(req|opt):raise ValueError("exact stage fields")
         deal=data["deals"].get(body["id"])
         transitions={"QUALIFIED":("DISCOVERY","LOST"),"DISCOVERY":("PROPOSAL","LOST"),"PROPOSAL":("WON","LOST")}
         note=crm_bounded(body["note"],500)
         if not deal or body["stage"] not in transitions.get(deal["stage"],()) or len(note)<12:raise ValueError("valid stage and evidence note required")
         history=deal.get("history",[])
         if len(history)>=12:raise ValueError("history limit")
+        if "amount" in body:
+            raw_amt=body["amount"]
+            if raw_amt is None:deal["amount"]=None
+            else:
+                cur=deal.get("currency") or ""
+                try:amt=Decimal(raw_amt)
+                except (InvalidOperation,TypeError):raise ValueError("invalid amount")
+                if not re.fullmatch("[A-Z]{3}",cur) or not amt.is_finite() or not 0<=amt<=Decimal("100000000000000"):raise ValueError("invalid amount")
+                deal["amount"]=format(amt,"f")
+        if "campaign" in body:
+            campaign=crm_bounded(body["campaign"],80)
+            if campaign and not re.fullmatch("[a-z0-9-]{1,80}",campaign):raise ValueError("campaign")
+            deal["campaign"]=campaign or None
         deal["stage"]=body["stage"];deal["history"]=[*history,{"stage":body["stage"],"note":note,"at":now.isoformat(),"provenance":"OWNER_REPORTED"}]
         if body["stage"] in ("WON","LOST"):deal["closed_at"]=now.isoformat()
     else:raise ValueError("unknown native operation")
@@ -809,12 +831,19 @@ def r5_monetization_status(snapshots,cash_received):
             "qualified_inquiries":li.get("qualified_inquiries"),"day1_monetization_ready":True,"verified_cash":cash_received,"active_streams":li.get("monetized_streams",[])}
     return {"YouTube":yt_out,"Instagram":ig_out,"LinkedIn":li_out}
 
+R5_UNSAFE_TEXT=re.compile(r"https?://|www\.|@|[<>#]|\bguarantee(?:d|s)?\b|\d+\s*%|(?:₹|\$|€|£)\s*\d|\bclient\s+(?:saved|result|revenue)\b",re.I)
+
+def r5_safe_draft_text(value,limit):
+    text=crm_bounded(value,limit)
+    if not text or R5_UNSAFE_TEXT.search(text):raise ValueError("unsafe draft text")
+    return text
+
 def r5_score_hooks(hooks):
     if not isinstance(hooks,list) or len(hooks)!=5:raise ValueError("exactly 5 hooks required per R10")
     scored=[]
     for idx,h in enumerate(hooks):
         if not isinstance(h,dict) or set(h)!={"text","scores"}:raise ValueError("hook fields")
-        text=crm_bounded(h["text"],220)
+        text=r5_safe_draft_text(h["text"],220)
         sc=h["scores"]
         if not isinstance(sc,dict) or set(sc)!=set(HOOK_RUBRIC) or any(type(sc[k]) is not int or not 0<=sc[k]<=4 for k in HOOK_RUBRIC):raise ValueError("hook rubric 0-4 integers required")
         total=sum(sc.values())
@@ -827,17 +856,33 @@ def r5_build_10x_pack(topic,symptom,lab_proof,offer_tag,dm_keyword,winner,now):
     base=OFFER_URLS[offer_tag]
     def utm(src,med):return base+"?"+urlencode({"utm_source":src,"utm_medium":med,"utm_campaign":"r5_offer","utm_content":offer_tag})
     pack_id=crm_ident("pack",topic+":"+offer_tag+":"+now.date().isoformat())
-    return {"pack_id":pack_id,"created_at":now.astimezone(IST).isoformat(),"topic":topic,"offer_tag":offer_tag,"winning_hook":winner["text"],"hook_score":winner["total"],
-            "publish_authorized":False,"assets":[
-                {"channel":"LinkedIn","format":"authority_post","title":topic+" — diagnostic teardown","hook":winner["text"],"body":f"{winner['text']}\n\nSymptom: {symptom}\nLab proof: {lab_proof}\n\nWant this audit framework for your client AWS account?","pinned_comment_cta":f"Full scope & booking: {utm('linkedin','organic_social')}"},
-                {"channel":"LinkedIn","format":"carousel_6_slide","slides":[winner["text"],"1. The hidden bill/reliability symptom: "+symptom,"2. How to isolate root cause in 5 minutes","3. Labeled lab proof: "+lab_proof,"4. Top 3 safe remediation checks","5. Book a bounded white-label assessment: "+utm("linkedin","carousel")]},
-                {"channel":"YouTube","format":"long_form_8_12m_ypp","goal":"Accelerate 4,000 watch-hour YPP AdSense threshold at high B2B Cloud/DevOps RPM","title":f"{topic}: Real AWS Lab Teardown ({symptom[:45]})","chapters":["00:00 Hook & real symptom","00:45 Why standard dashboards miss this","02:30 Live sandbox lab walkthrough: "+lab_proof,"06:30 Safe fix & verification","09:00 Free checklist + bounded audit CTA"],"description_cta":utm("youtube","long_form")},
-                {"channel":"YouTube","format":"short_variant_a_15_25s","timing":{"0_1s":winner["text"],"1_3s":"Show symptom: "+symptom,"3_18s":"Lab demo: "+lab_proof,"18_22s":"Pinned link for full teardown"},"cta_url":utm("youtube","shorts")},
-                {"channel":"YouTube","format":"short_variant_b_ab_test","variable":"Opening hook","timing":{"0_1s":"Stop guessing on "+topic+" — check this 1 metric first","1_3s":symptom,"3_18s":lab_proof,"18_22s":"Full 10-min walkthrough linked below"},"cta_url":utm("youtube","shorts")},
-                {"channel":"Instagram","format":"reel_dm_funnel_15_25s","hook":winner["text"],"demo":lab_proof,"caption":f"{symptom}. Comment '{dm_keyword}' and I'll send the redacted checklist + teardown link.","dm_keyword":dm_keyword,"cta_url":utm("instagram","reels")},
-                {"channel":"Instagram","format":"story_3_frame_poll","frames":["Poll: Have you seen "+symptom+" on a client AWS bill? (Yes / Not yet)","Proof screenshot: "+lab_proof,"Link sticker: "+utm("instagram","stories")]},
-                {"channel":"CrossPlatform","format":"lead_magnet_digital_product_bridge","asset_name":f"{topic} Redacted Diagnostic Checklist","monetization_ladder":["Free checklist (email/CRM capture)","Low-ticket Terraform/FinOps template kit","Bounded white-label AWS assessment","Monthly agency FinOps retainer"],"cta_url":utm("website","website")}
-            ]}
+    disclosure="DRAFT ONLY — Labeled sandbox/lab demonstration only. No customer results, guarantees, or automated publishing authorized; requires owner technical, rights, and THOR (video) review."
+    assets=[
+        {"channel":"LinkedIn","format":"authority_post","title":f"[DRAFT] {topic} — lab diagnostic teardown","hook":winner["text"],"body":f"[DRAFT · LAB DEMONSTRATION ONLY]\n{winner['text']}\n\nObserved architecture symptom: {symptom}\nLabeled sandbox proof: {lab_proof}\n\nDisclosure: Lab demonstration only — results depend on environment; verify safely in non-production first.\nOptional owner-reviewed assessment scope:"},
+        {"channel":"LinkedIn","format":"carousel_6_slide","slides":[f"[DRAFT · LAB DEMO] {winner['text']}","1. Symptom to check in staging: "+symptom,"2. Read-only isolation steps before changing prod","3. Labeled lab demonstration: "+lab_proof,"4. Bounded verification checklist (no guarantees)","5. Draft CTA — bounded white-label review: "+utm("linkedin","carousel")]},
+        {"channel":"YouTube","format":"long_form_8_12m_ypp","goal":"Accelerate 4,000 watch-hour YPP AdSense threshold with labeled sandbox walkthrough","title":f"[DRAFT] {topic}: Labeled Sandbox Lab Teardown ({symptom[:45]})","chapters":["00:00 Draft hook & real architecture symptom","00:45 Why standard dashboards miss this","02:30 Labeled sandbox lab walkthrough: "+lab_proof,"06:30 Safe verification steps & limitations","09:00 Lab disclosure + bounded review CTA"],"description_cta":utm("youtube","long_form")},
+        {"channel":"YouTube","format":"short_variant_a_15_25s","timing":{"0_1s":winner["text"],"1_3s":"Show architecture symptom: "+symptom,"3_18s":"Labeled lab capture: "+lab_proof,"18_22s":"Pinned disclosure + full teardown link"},"cta_url":utm("youtube","shorts")},
+        {"channel":"YouTube","format":"short_variant_b_ab_test","variable":"Opening hook (draft)","timing":{"0_1s":"Draft variant: check this metric before touching "+topic,"1_3s":symptom,"3_18s":"Labeled lab capture: "+lab_proof,"18_22s":"Full sandbox walkthrough linked below"},"cta_url":utm("youtube","shorts")},
+        {"channel":"Instagram","format":"reel_dm_funnel_15_25s","hook":winner["text"],"demo":"Labeled lab capture: "+lab_proof,"caption":f"[DRAFT · LAB DEMO] {symptom}. Comment '{dm_keyword}' for manual owner follow-up with the redacted sandbox checklist. {disclosure}","dm_keyword":dm_keyword,"cta_url":utm("instagram","reels")},
+        {"channel":"Instagram","format":"story_3_frame_poll","frames":["[DRAFT] Poll: Have you seen "+symptom+" in an AWS account? (Yes / Not yet)","Labeled lab capture: "+lab_proof,"Optional link sticker after review: "+utm("instagram","stories")]},
+        {"channel":"CrossPlatform","format":"lead_magnet_digital_product_bridge","asset_name":f"[DRAFT] {topic} Redacted Lab Checklist","monetization_ladder":["Free checklist (explicit consent capture only)","Starter Terraform/FinOps lab template","Bounded white-label AWS assessment","Monthly agency FinOps retainer"],"cta_url":utm("website","website")}
+    ]
+    assets[0]["pinned_comment_cta"]=f"Full bounded scope & booking (owner review before posting): {utm('linkedin','organic_social')}"
+    for item in assets:
+        item["draft"]=True
+        item["status"]="DRAFT_REQUIRES_REVIEW"
+        item["lab_label"]="LAB_DEMONSTRATION_ONLY"
+        item["disclosure"]=disclosure
+        item["publish_authorized"]=False
+        req=["rights_clear","technical_review","owner_approval"]
+        if item["channel"] in ("YouTube","Instagram"):
+            req.extend(["thor_final_review_95_plus","thor_opening_18_plus"])
+        item["review_required"]=req
+    return {"pack_id":pack_id,"created_at":now.astimezone(IST).isoformat(),"status":"DRAFT_REQUIRES_REVIEW","draft_only":True,"topic":topic,"offer_tag":offer_tag,"winning_hook":winner["text"],"hook_score":winner["total"],
+            "lab_disclosure":disclosure,"disclosure":disclosure,
+            "r10_rules":{"no_fabricated_results":True,"labeled_lab":True,"disclosure_included":True,"min_hook_score":18,"publish_authorized":False},
+            "pipeline_handoff":{"automatic_handoff":False,"status":"OWNER_MANUAL_REVIEW_REQUIRED","reason":"Spider-Man (Gemini free tier) and Doctor Strange (Bedrock nova-micro) only execute signed daily Nick Fury workflow plans (nickfury#plan#<day>); friday-next lacks Lambda invoke and nickfury#plan#* write IAM. Export approved drafts to the daily pipeline or use Nick Fury editorial revision; no automatic publishing."},
+            "publish_authorized":False,"assets":assets}
 
 def r5_receipts_load(table,key):
     row=table.get_item(Key={"pk":key+"#business-receipts-v1"},ConsistentRead=True).get("Item")
@@ -855,11 +900,58 @@ def r5_cash_totals(receipts):
         totals[cur]=totals.get(cur,Decimal(0))+amt
     return {c:str(v) for c,v in sorted(totals.items())}
 
+def r5_latest_vision(table,now):
+    base=now.astimezone(IST).date()
+    for offset in range(8):
+        try:
+            plan=plan_read(table,(base-timedelta(days=offset)).isoformat())
+        except (ValueError,TypeError,KeyError):
+            continue
+        if plan:
+            found=observed_vision(plan)
+            if found is not None:
+                return found
+    return None
+
+def r5_extract_used(val):
+    out=set()
+    if isinstance(val,list):
+        out.update(x for x in val if isinstance(x,str) and re.fullmatch(r"[0-9a-f]{64}",x))
+    elif isinstance(val,dict):
+        for ch_vals in val.values():
+            if isinstance(ch_vals,list):
+                out.update(x for x in ch_vals if isinstance(x,str) and re.fullmatch(r"[0-9a-f]{64}",x))
+    return out
+
+def r5_pepper_ledger_status(table,assets):
+    approved_row=table.get_item(Key={"pk":"nickfury#delivery#approved-assets-v1"},ConsistentRead=True).get("Item",{})
+    used_row=table.get_item(Key={"pk":"nickfury#delivery#used-assets-v1"},ConsistentRead=True).get("Item",{})
+    pdata={};udata={}
+    try:
+        if approved_row.get("data"):pdata=json.loads(approved_row["data"])
+    except (ValueError,TypeError):pdata={}
+    try:
+        if used_row.get("data"):udata=json.loads(used_row["data"])
+    except (ValueError,TypeError):udata={}
+    ledger_fps={a["fingerprint"] for a in pdata.get("assets",[]) if isinstance(a,dict) and isinstance(a.get("fingerprint"),str)}
+    used_fps=r5_extract_used(pdata.get("used_fingerprints"))|r5_extract_used(udata.get("channels"))|r5_extract_used(udata.get("used_fingerprints"))
+    pending=[assets[k] for k in sorted(assets) if k not in ledger_fps]
+    return {
+        "ledger_state":"OBSERVED" if approved_row.get("data") else "NOT_SYNCED",
+        "synced":(len(pending)==0) if (approved_row.get("data") or not assets) else False,
+        "ledger_asset_count":len(ledger_fps),
+        "used_count":len(used_fps),
+        "pending_sync_count":len(pending),
+        "synced_at":pdata.get("synced_at") or pdata.get("recorded_at"),
+        "sync_payload":{"endpoint":"nick-fury","action":"nick_fury_sync_approved_assets","assets":[assets[k] for k in sorted(assets)],"confirm":True} if pending else None,
+    },used_fps
+
 def r5_thor_view(table,key,now):
     leads,lead_rev=r5_lead_load(table,key)
     data,crm_rev=crm_load(table,key)
     receipts,_=r5_receipts_load(table,key)
     cash=r5_cash_totals(receipts)
+    vision=r5_latest_vision(table,now)
     fresh=0
     for row in leads.values():
         at=datetime.fromisoformat(row["observed_at"])
@@ -876,7 +968,7 @@ def r5_thor_view(table,key,now):
     elif open_deals==0:actions.append("Review existing account conversations and qualify actual buyer needs.")
     else:actions.append("Review open deal scope, next step and proposal economics.")
     actions.append("Reconcile collected cash and project cost from independent evidence.")
-    return {"state":"ADVISORY","day":day,"registry_state":"OBSERVED" if lead_rev else "NOT_OBSERVED","fresh_leads":fresh if lead_rev else None,"stale_leads":len(leads)-fresh if lead_rev else None,"open_deals":open_deals,"lifetime_wins":wins,"slots":slots,"scheduled_discovery":scheduled,"actions":actions,"cash_received":cash,"project_cost_inr":None,"budget_target_inr":300,"independent_closures":0,"send_authorized":False,"scope":"Owner records only. Buyer-source coverage and independent acceptance require separate review."}
+    return {"state":"ADVISORY","day":day,"registry_state":"OBSERVED" if lead_rev else "NOT_OBSERVED","fresh_leads":fresh if lead_rev else None,"stale_leads":len(leads)-fresh if lead_rev else None,"open_deals":open_deals,"lifetime_wins":wins,"slots":slots,"scheduled_discovery":scheduled,"offer_bookings":vision["offer_bookings"] if vision else None,"offer_booking_breakdown":vision["offer_booking_breakdown"] if vision else None,"vision_attribution":vision,"actions":actions,"cash_received":cash,"project_cost_inr":None,"budget_target_inr":300,"independent_closures":0,"send_authorized":False,"scope":"Owner records only. Buyer-source coverage and independent acceptance require separate review."}
 
 def r5_business_operation(table,key,body,now):
     action=body["action"]
@@ -966,8 +1058,10 @@ def r5_business_operation(table,key,body,now):
         assets,_=r5_growth_load(table,key,"#growth-assets-v1")
         receipts,_=r5_receipts_load(table,key)
         cash=r5_cash_totals(receipts)
+        pepper_ledger,used_fps=r5_pepper_ledger_status(table,assets)
         reserve={ch:sum(1 for a in assets.values() if a.get("channel")==ch) for ch in GROWTH_CHANNELS}
-        return reply(200,{"state":"OBSERVED","monetization":r5_monetization_status(snapshots,cash),"approved_reserve":reserve,"pack_count":len(packs),"recent_packs":list(packs.values())[-5:],"send_authorized":False,"publish_authorized":False})
+        available={ch:sum(1 for fp,a in assets.items() if a.get("channel")==ch and fp not in used_fps) for ch in GROWTH_CHANNELS}
+        return reply(200,{"state":"OBSERVED","monetization":r5_monetization_status(snapshots,cash),"approved_reserve":reserve,"available_reserve":available,"pepper_ledger":pepper_ledger,"pack_count":len(packs),"recent_packs":list(packs.values())[-5:],"send_authorized":False,"publish_authorized":False})
     if action in ("r5_growth_snapshot_preview","r5_growth_snapshot_commit"):
         opt={"subscribers_or_followers","uploads_90d","watch_hours_365d","shorts_views_90d","stayed_to_watch_pct","avg_viewed_pct","saves","shares","reach","qualified_inquiries","monetized_streams"}
         req={"action","channel","observed_at"} if action.endswith("preview") else {"action","channel","observed_at","revision","digest","confirm"}
@@ -993,17 +1087,19 @@ def r5_business_operation(table,key,body,now):
         snap["monetized_streams"]=sorted(set(streams))
         snapshots,srev=r5_growth_load(table,key,"#growth-snapshots-v1")
         updated=dict(snapshots);updated[ch]=snap
+        receipts,_=r5_receipts_load(table,key)
+        cash=r5_cash_totals(receipts)
         digest=fingerprint({"owner":key,"snapshot":snap,"revision":srev})
         if action.endswith("preview"):
-            return reply(200,{"state":"PREVIEW","revision":srev,"digest":digest,"monetization":r5_monetization_status(updated,None),"send_authorized":False})
+            return reply(200,{"state":"PREVIEW","revision":srev,"digest":digest,"monetization":r5_monetization_status(updated,cash),"send_authorized":False})
         if body["confirm"] is not True or type(body["revision"]) is not int or body["revision"]!=srev or body["digest"]!=digest:return reply(409,{"error":"Exact current preview required"})
         args={"Item":{"pk":key+"#growth-snapshots-v1","rev":srev+1,"data":json.dumps(updated,ensure_ascii=False),"updated_at":now.isoformat()},"ConditionExpression":"attribute_not_exists(pk)" if srev==0 else "rev=:rev"}
         if srev:args["ExpressionAttributeValues"]={":rev":srev}
         table.put_item(**args)
-        return reply(200,{"state":"RECORDED","channel":ch,"monetization":r5_monetization_status(updated,None),"send_authorized":False})
+        return reply(200,{"state":"RECORDED","channel":ch,"monetization":r5_monetization_status(updated,cash),"send_authorized":False})
     if action=="r5_content_pack_create":
         if set(body)!={"action","topic","symptom","lab_proof","offer_tag","dm_keyword","hooks"}:raise ValueError("exact content pack fields")
-        topic=crm_bounded(body["topic"],100);symptom=crm_bounded(body["symptom"],240);lab_proof=crm_bounded(body["lab_proof"],320)
+        topic=r5_safe_draft_text(body["topic"],100);symptom=r5_safe_draft_text(body["symptom"],240);lab_proof=r5_safe_draft_text(body["lab_proof"],320)
         offer_tag=body["offer_tag"]
         if offer_tag not in OFFER_URLS:raise ValueError("offer tag")
         dm_keyword=crm_bounded(body["dm_keyword"],24).upper()
@@ -1018,7 +1114,7 @@ def r5_business_operation(table,key,body,now):
         args={"Item":{"pk":key+"#growth-packs-v1","rev":prev+1,"data":json.dumps(updated,ensure_ascii=False),"updated_at":now.isoformat()},"ConditionExpression":"attribute_not_exists(pk)" if prev==0 else "rev=:rev"}
         if prev:args["ExpressionAttributeValues"]={":rev":prev}
         table.put_item(**args)
-        return reply(200,{"state":"PACK_CREATED","scored_hooks":scored,"pack":pack,"asset_count":len(pack["assets"]),"publish_authorized":False})
+        return reply(200,{"state":"PACK_CREATED","scored_hooks":scored,"pack":pack,"asset_count":len(pack["assets"]),"draft_only":True,"publish_authorized":False})
     if action=="r5_asset_approve_commit":
         req={"action","fingerprint","channel","kind","rights_clear","technical_review","owner_approval"}
         opt={"thor_final_review","thor_score","thor_opening_scores"}
@@ -1042,7 +1138,8 @@ def r5_business_operation(table,key,body,now):
         args={"Item":{"pk":key+"#growth-assets-v1","rev":arev+1,"data":json.dumps(updated,ensure_ascii=False),"updated_at":now.isoformat()},"ConditionExpression":"attribute_not_exists(pk)" if arev==0 else "rev=:rev"}
         if arev:args["ExpressionAttributeValues"]={":rev":arev}
         table.put_item(**args)
-        return reply(200,{"state":"APPROVED_ASSET_RECORDED","fingerprint":fp,"channel":ch,"reserve_count":sum(1 for a in updated.values() if a.get("channel")==ch),"publish_authorized":False})
+        pepper_sync={"endpoint":"nick-fury","action":"nick_fury_sync_approved_assets","assets":[updated[k] for k in sorted(updated)],"confirm":True,"iam_note":"FRIDAY IAM allows PutItem only on user#*; forward this payload to POST /nick-fury to sync nickfury#delivery#approved-assets-v1 via hawkeye."}
+        return reply(200,{"state":"APPROVED_ASSET_RECORDED","fingerprint":fp,"channel":ch,"reserve_count":sum(1 for a in updated.values() if a.get("channel")==ch),"pepper_sync":pepper_sync,"publish_authorized":False})
     data,rev=crm_load(table,key)
     if action=="r5_proposal_preview":
         if set(body)!={"action","deal_id","scope","deliverables","price","delivery_cost","min_margin_pct","currency"}:raise ValueError("proposal fields")
@@ -1065,10 +1162,11 @@ def r5_business_operation(table,key,body,now):
             if not re.fullmatch(r"[A-Z]{3}",cur):raise ValueError("currency")
             row["known_value"][cur]=str(Decimal(row["known_value"].get(cur,"0"))+amt)
         except (ValueError,TypeError,KeyError):row["missing_value"]+=1
-        if deal["stage"] in ("QUALIFIED","DISCOVERY","PROPOSAL"):actions.append({"id":ident,"name":deal["name"],"stage":deal["stage"],"currency":deal["currency"]})
+        if deal["stage"] in ("QUALIFIED","DISCOVERY","PROPOSAL"):actions.append({"id":ident,"name":deal["name"],"stage":deal["stage"],"currency":deal["currency"],"amount":deal.get("amount"),"campaign":deal.get("campaign")})
     receipts,_=r5_receipts_load(table,key)
     cash=r5_cash_totals(receipts)
-    return reply(200,{"state":"OBSERVED" if rev else "NOT_MIGRATED","lead_state":"OBSERVED" if lead_rev else "NOT_OBSERVED","leads":[{"id":k,**v} for k,v in sorted(leads.items(),key=lambda item:(-item[1]["score"],item[0]))],"deal_actions":actions,"stages":stages if rev else None,"cash_received":cash,"project_cost_inr":None,"budget_target_inr":300,"send_authorized":False})
+    vision=r5_latest_vision(table,now)
+    return reply(200,{"state":"OBSERVED" if rev else "NOT_MIGRATED","lead_state":"OBSERVED" if lead_rev else "NOT_OBSERVED","leads":[{"id":k,**v} for k,v in sorted(leads.items(),key=lambda item:(-item[1]["score"],item[0]))],"deal_actions":actions,"stages":stages if rev else None,"cash_received":cash,"offer_bookings":vision["offer_bookings"] if vision else None,"offer_booking_breakdown":vision["offer_booking_breakdown"] if vision else None,"vision_attribution":vision,"project_cost_inr":None,"budget_target_inr":300,"send_authorized":False})
 
 def handler(event, context):
     import boto3

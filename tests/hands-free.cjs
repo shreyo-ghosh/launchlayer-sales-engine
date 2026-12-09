@@ -11,7 +11,7 @@ class Recognition{
 const device={localService:true,lang:'en-US',voiceURI:'test',name:'Local'};
 const ctx={
  document:{getElementById:id=>ui[id]??={dataset:{},hidden:true,children:[],setAttribute(){},append(){},replaceChildren(){},click(){return this.onclick()}},
- createElement:()=>({}),addEventListener:(name,fn)=>events[name]=fn},
+ createElement:()=>({}),querySelectorAll:()=>[],addEventListener:(name,fn)=>events[name]=fn},
  window:{addEventListener(){},SpeechRecognition:Recognition,speechSynthesis:{getVoices:()=>[device],cancel(){},speak:s=>speech.push(s)}},
  SpeechSynthesisUtterance:class{constructor(text){this.text=text}},
  setInterval(){},setTimeout(fn,delay){timers.set(++seq,{fn,delay});return seq},clearTimeout:id=>timers.delete(id),

@@ -133,8 +133,11 @@ def calendar(ssm,now,tracked,read=request):
             if not date(post["published_at"])<=at<=now:
                 continue
             seen.add(ref);matches.append({"campaign":tag,"at":at.isoformat()})
+    offer_breakdown={}
+    for m in offer_matches:
+        offer_breakdown[m["offer"]]=offer_breakdown.get(m["offer"],0)+1
     return {"state":"OBSERVED","active_events":len(rows),"matched_bookings":len(matches),"matches":matches,
-            "offer_bookings":len(offer_matches),"offer_matches":offer_matches,
+            "offer_bookings":len(offer_matches),"offer_booking_breakdown":offer_breakdown,"offer_matches":offer_matches,
             "scope":"Active events starting since 30 days ago, including future events; active invitees only"}
 
 def crm(ssm,now,tracked,read=request):

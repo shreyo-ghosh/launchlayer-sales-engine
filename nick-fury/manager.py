@@ -123,7 +123,7 @@ def evidence_valid(task,result,done,now):
         if not isinstance(report,dict) or digest(report)!=e["report_reference"] or report.get("observed_at")!=e["observed_at"] or report.get("metrics")!=e.get("metrics"):
             return False
         coverage=report.get("coverage",{})
-        if not isinstance(coverage,dict) or not any(isinstance(x,dict) and x.get("state")=="OBSERVED" for name,x in coverage.items() if name in ("Calendly","HubSpot")):
+        if not isinstance(coverage,dict) or not any(isinstance(x,dict) and x.get("state")=="OBSERVED" for name,x in coverage.items() if name in ("Calendly","HubSpot","NativeCRM")):
             return False
         metrics=e.get("metrics")
         if not isinstance(metrics,list) or len(metrics)>6:
@@ -133,7 +133,7 @@ def evidence_valid(task,result,done,now):
                 return False
             if not all(metric.get(k) is None or type(metric[k]) is int and 0<=metric[k]<=1000000 for k in ("qualified","bookings","proposals","wins")) or metric.get("qualified") is not None or metric.get("proposals") is not None:
                 return False
-            if metric.get("bookings") is not None and coverage.get("Calendly",{}).get("state")!="OBSERVED" or metric.get("wins") is not None and coverage.get("HubSpot",{}).get("state")!="OBSERVED":
+            if metric.get("bookings") is not None and coverage.get("Calendly",{}).get("state")!="OBSERVED" or metric.get("wins") is not None and coverage.get("NativeCRM",coverage.get("HubSpot",{})).get("state")!="OBSERVED":
                 return False
     if stage=="engagement":
         report=result.get("report")
@@ -663,13 +663,52 @@ def pepper_policy(now: datetime, channels: Mapping, assets: list[dict], *, budge
 # END PEPPER POLICY MIRROR
 
 PEPPER_TARGETS={"LinkedIn":"linkedin-143744064","Instagram":"instagram-17841476097716229","YouTube":"youtube-UCOafZATka7QRig0GFKX9n6w"}
+PEPPER_RUBRIC=("specificity","curiosity","visible_proof","truthfulness","audience_fit")
+
+def validate_pepper_assets(assets):
+    if not isinstance(assets,list) or len(assets)>200:
+        raise ValueError("invalid approved assets")
+    normalized=[];seen=set()
+    for a in assets:
+        if not isinstance(a,dict):
+            raise ValueError("invalid asset entry")
+        fp=a.get("fingerprint");ch=a.get("channel");kind=a.get("kind")
+        if not valid_hash(fp) or fp in seen or ch not in PEPPER_CHANNELS or kind not in ("text","video"):
+            raise ValueError("invalid asset identity")
+        if kind=="text" and ch!="LinkedIn":
+            raise ValueError("text only on LinkedIn")
+        if a.get("rights_clear") is not True or a.get("technical_review")!=fp or a.get("owner_approval")!=fp:
+            raise ValueError("missing asset review bindings")
+        item={"fingerprint":fp,"channel":ch,"kind":kind,"rights_clear":True,"technical_review":fp,"owner_approval":fp}
+        if isinstance(a.get("approved_at"),str) and a["approved_at"].strip():
+            item["approved_at"]=a["approved_at"].strip()[:40]
+        if kind=="video":
+            ts=a.get("thor_score");opening=a.get("thor_opening_review")
+            if a.get("thor_final_review")!=fp or type(ts) is not int or not 95<=ts<=100:
+                raise ValueError("missing THOR final score")
+            if (not isinstance(opening,dict) or opening.get("fingerprint")!=fp
+                or opening.get("reviewer")!="THOR" or opening.get("stage")!="FINAL_MEDIA"
+                or opening.get("critical_defects") is not False):
+                raise ValueError("missing THOR opening review")
+            scores=opening.get("scores")
+            if (not isinstance(scores,dict) or set(scores)!=set(PEPPER_RUBRIC)
+                or any(type(scores[k]) is not int or not 0<=scores[k]<=4 for k in PEPPER_RUBRIC)
+                or sum(scores.values())<18):
+                raise ValueError("THOR opening rubric <18/20")
+            item["thor_final_review"]=fp
+            item["thor_score"]=ts
+            item["thor_opening_review"]={"fingerprint":fp,"reviewer":"THOR","stage":"FINAL_MEDIA","critical_defects":False,"scores":{k:scores[k] for k in PEPPER_RUBRIC}}
+        seen.add(fp)
+        normalized.append(item)
+    return normalized
 
 def pepper_runtime_report(table,plan,now):
     """Read-only continuity review from existing trusted records.
     
-    Hawkeye preflight is connection/quota evidence, not full queue inventory.
-    No current record establishes a complete seven-day asset or usage ledger,
-    nor a fresh spend check. Never infer readiness or authorization from them.
+    Consumes preflight readiness, bounded queue inventory, verified approved
+    assets, verified usage history, and fresh budget evidence; always fails
+    closed when any required record is absent or stale, and never authorizes
+    autonomous public submission.
     """
     day=now.astimezone(IST).date().isoformat()
     preflight={}
@@ -696,7 +735,75 @@ def pepper_runtime_report(table,plan,now):
                      and isinstance(queue.get("channels"),dict)
                      and set(queue["channels"])==set(PEPPER_TARGETS))
     except (KeyError,ValueError,TypeError,AttributeError):pass
+
+    approved_assets=[]
+    ledger_verified=False
+    adata={}
+    try:
+        arow=table.get_item(Key={"pk":"nickfury#delivery#approved-assets-v1"},ConsistentRead=True).get("Item",{})
+        adata=json.loads(arow.get("data","{}"))
+        if adata.get("schema")==1 and adata.get("status")!="CHECKED" and isinstance(adata.get("assets"),list):
+            approved_assets=validate_pepper_assets(adata["assets"])
+            ledger_verified=True
+    except (KeyError,ValueError,TypeError,AttributeError,ClientError):
+        approved_assets=[];ledger_verified=False
+
+    used_map=None
+    used_verified=False
+    try:
+        urow=table.get_item(Key={"pk":"nickfury#delivery#used-assets-v1"},ConsistentRead=True).get("Item",{})
+        udata=json.loads(urow.get("data","{}"))
+        if (udata.get("schema")==1 and udata.get("kind")=="used_assets" and isinstance(udata.get("channels"),dict)
+            and set(udata["channels"])==set(PEPPER_CHANNELS)
+            and all(isinstance(udata["channels"][ch],list) and all(valid_hash(x) for x in udata["channels"][ch]) for ch in PEPPER_CHANNELS)):
+            used_map={ch:set(udata["channels"][ch]) for ch in PEPPER_CHANNELS}
+            used_verified=True
+    except (KeyError,ValueError,TypeError,AttributeError,ClientError):
+        pass
+    if used_map is None and ledger_verified and isinstance(adata.get("used_fingerprints"),dict):
+        try:
+            uf=adata["used_fingerprints"]
+            if set(uf)==set(PEPPER_CHANNELS) and all(isinstance(uf[ch],list) and all(valid_hash(x) for x in uf[ch]) for ch in PEPPER_CHANNELS):
+                used_map={ch:set(uf[ch]) for ch in PEPPER_CHANNELS}
+                used_verified=True
+        except (KeyError,TypeError,ValueError):
+            used_map=None;used_verified=False
+    if used_verified:
+        for offset in range(7):
+            d=(now.astimezone(IST).date()-timedelta(days=offset)).isoformat()
+            try:
+                drow=table.get_item(Key={"pk":"nickfury#delivery#"+d+"#linkedin"},ConsistentRead=True).get("Item",{})
+                drec=json.loads(drow.get("data","{}"))
+                if (isinstance(drec,dict) and drec.get("channel")=="LinkedIn" and drec.get("target")==PEPPER_TARGETS["LinkedIn"]
+                    and drec.get("status") in ("RESERVED","SUBMITTED","PUBLISHED","UNCERTAIN")):
+                    for fld in ("draft_fingerprint","approved_asset_fingerprint"):
+                        if valid_hash(drec.get(fld)):
+                            used_map["LinkedIn"].add(drec[fld])
+            except Exception:
+                continue
+        for ch in PEPPER_CHANNELS:
+            try:
+                rrow=table.get_item(Key={"pk":"nickfury#delivery#reserve#"+day+"#"+ch.lower()},ConsistentRead=True).get("Item",{})
+                rrec=json.loads(rrow.get("data","{}"))
+                if (isinstance(rrec,dict) and rrec.get("kind")=="slot_reservation" and rrec.get("channel")==ch
+                    and rrec.get("day")==day and valid_hash(rrec.get("fingerprint"))):
+                    used_map[ch].add(rrec["fingerprint"])
+            except Exception:
+                continue
+
+    budget_verified=False
+    try:
+        brow=table.get_item(Key={"pk":"nickfury#delivery#budget-v1"},ConsistentRead=True).get("Item",{})
+        bdata=json.loads(brow.get("data","{}"))
+        obs=datetime.fromisoformat(bdata["observed_at"])
+        if (bdata.get("schema")==1 and bdata.get("kind")=="budget_check" and type(bdata.get("budget_ok")) is bool
+            and obs.utcoffset() is not None and timedelta(0)<=now-obs<=timedelta(hours=24)):
+            budget_verified=bdata["budget_ok"]
+    except (KeyError,ValueError,TypeError,AttributeError,ClientError):
+        budget_verified=False
+
     states={}
+    quotas={}
     details={}
     for ch,target in PEPPER_TARGETS.items():
         source=preflight.get("channels",{}).get(ch,{})
@@ -708,24 +815,9 @@ def pepper_runtime_report(table,plan,now):
         health="HEALTHY" if connected else ("RECONNECT" if connection=="reconnect_required" or token=="expired" else "UNKNOWN")
         quota=source.get("remaining_monthly")
         quota=quota if type(quota) is int and quota>=0 else None
+        quotas[ch]=quota
         technical=reviewed.get(ch,{}).get("technical_review","UNVERIFIED")
         approval=reviewed.get(ch,{}).get("approval","UNVERIFIED")
-        states[ch]={"connected":connected,"inventory_complete":False,"uncertain":None}
-        if technical=="REVISE":
-            production="REVISE_TECHNICAL_CONTENT"
-        elif technical!="PASS":
-            production="PREPARE_REVIEWED_SCRIPT"
-        elif ch!="LinkedIn":
-            production="BUILD_AND_REVIEW_FINAL_MEDIA"
-        elif approval!="APPROVED":
-            production="REQUEST_EXACT_OWNER_APPROVAL"
-        else:
-            production="RECONCILE_BEFORE_RESERVATION"
-        actions=[]
-        if health=="RECONNECT":actions.append("RESTORE_CONNECTION")
-        elif health=="UNKNOWN":actions.append("VERIFY_CONNECTION")
-        if quota is None:actions.append("VERIFY_CAPACITY")
-        elif quota==0:actions.append("PREPARE_ONLY_NO_CAPACITY")
         inventory=queue.get("channels",{}).get(ch,{}) if queue_valid else {}
         valid=(isinstance(inventory,dict) and inventory.get("target")==target
                and all(type(inventory.get(k)) is int and 0<=inventory[k]<=100
@@ -740,40 +832,67 @@ def pepper_runtime_report(table,plan,now):
             except (TypeError,ValueError):valid=False
         if not valid:
             inventory={}
+        ch_used=sorted(used_map[ch]) if used_verified else None
+        ch_inv_complete=bool(valid and ledger_verified and used_verified)
+        states[ch]={"connected":connected,"inventory_complete":ch_inv_complete,"uncertain":bool(inventory["uncertain"]) if valid else None,"next_scheduled":inventory.get("next_scheduled") if valid else None,"used_fingerprints":ch_used}
+        unused_for_ch=[a for a in approved_assets if a["channel"]==ch and used_verified and a["fingerprint"] not in used_map[ch]] if ledger_verified else []
+        buffer_days=len(unused_for_ch) if (ledger_verified and used_verified) else None
+        final_media="NOT_REQUIRED" if ch=="LinkedIn" else (True if (ledger_verified and used_verified and any(a["kind"]=="video" for a in unused_for_ch)) else None)
+        details[ch]={"connection":health,"remaining_monthly":quota,"technical_review":technical,
+            "approval":approval,"approved_buffer_days":buffer_days,"work_requests":[],
+            "provider_queue_state":"OBSERVED" if valid else "UNAVAILABLE",
+            "scheduled_7d":inventory.get("scheduled_7d"),"next_scheduled":inventory.get("next_scheduled"),
+            "drafts":inventory.get("drafts"),"failed":inventory.get("failed"),"uncertain":inventory.get("uncertain"),
+            "final_media_verified":final_media,"_valid":valid,"_inventory":inventory,"_technical":technical,"_approval":approval}
+
+    any_inventory_complete=ledger_verified and used_verified and any(states[ch]["inventory_complete"] for ch in PEPPER_CHANNELS)
+    all_inventory_complete=ledger_verified and used_verified and all(states[ch]["inventory_complete"] for ch in PEPPER_CHANNELS)
+    decisions={ch:pepper_policy(now,states,approved_assets,budget_ok=budget_verified,inventory_complete=any_inventory_complete,monthly_remaining=quotas[ch])[ch] for ch in PEPPER_CHANNELS}
+    for ch in PEPPER_CHANNELS:
+        d=details[ch];dec=decisions[ch];health=d["connection"];quota=d["remaining_monthly"]
+        valid=d.pop("_valid");inventory=d.pop("_inventory");technical=d.pop("_technical");approval=d.pop("_approval")
+        actions=[]
+        if health=="RECONNECT":actions.append("RESTORE_CONNECTION")
+        elif health=="UNKNOWN":actions.append("VERIFY_CONNECTION")
+        if quota is None:actions.append("VERIFY_CAPACITY")
+        elif quota==0:actions.append("PREPARE_ONLY_NO_CAPACITY")
+        if not valid:
             actions.append("RECONCILE_QUEUE_AND_LEDGER")
         else:
             if inventory["uncertain"]:actions.append("RECONCILE_UNCERTAIN_DELIVERY")
             if inventory["scheduled_7d"]==0:actions.append("REFILL_EMPTY_PROVIDER_QUEUE")
-            actions.append("RECONCILE_APPROVED_ASSET_LEDGER")
+            if not (ledger_verified and used_verified):actions.append("RECONCILE_APPROVED_ASSET_LEDGER")
+        if dec.get("action") in ("PROPOSE_RESERVATION","BUFFERED"):
+            production=dec["action"]
+        elif technical=="REVISE":
+            production="REVISE_TECHNICAL_CONTENT"
+        elif technical!="PASS":
+            production="PREPARE_REVIEWED_SCRIPT"
+        elif ch!="LinkedIn" and d["final_media_verified"] is not True:
+            production="BUILD_AND_REVIEW_FINAL_MEDIA"
+        elif ch=="LinkedIn" and approval!="APPROVED":
+            production="REQUEST_EXACT_OWNER_APPROVAL"
+        else:
+            production="RECONCILE_BEFORE_RESERVATION"
         actions.append(production)
-        details[ch]={"connection":health,"remaining_monthly":quota,"technical_review":technical,
-            "approval":approval,"approved_buffer_days":None,"work_requests":actions,
-            "provider_queue_state":"OBSERVED" if valid else "UNAVAILABLE",
-            "scheduled_7d":inventory.get("scheduled_7d"),"next_scheduled":inventory.get("next_scheduled"),
-            "drafts":inventory.get("drafts"),"failed":inventory.get("failed"),"uncertain":inventory.get("uncertain"),
-            "final_media_verified":None if ch!="LinkedIn" else "NOT_REQUIRED"}
-    approved_assets=[]
-    ledger_verified=False
-    try:
-        arow=table.get_item(Key={"pk":"nickfury#delivery#approved-assets-v1"},ConsistentRead=True).get("Item",{})
-        adata=json.loads(arow.get("data","{}"))
-        if adata.get("schema")==1 and isinstance(adata.get("assets"),list) and len(adata["assets"])<=200:
-            if all(isinstance(a,dict) and a.get("channel") in PEPPER_CHANNELS and a.get("rights_clear") is True and isinstance(a.get("fingerprint"),str) and len(a["fingerprint"])==64 and a.get("technical_review")==a["fingerprint"] and a.get("owner_approval")==a["fingerprint"] for a in adata["assets"]):
-                approved_assets=adata["assets"]
-                ledger_verified=True
-    except (KeyError,ValueError,TypeError,AttributeError,ClientError):
-        pass
-    decisions=pepper_policy(now,states,approved_assets,budget_ok=False,inventory_complete=False,monthly_remaining=None)
-    for ch in PEPPER_CHANNELS:
-        details[ch]["policy"]=decisions[ch]
+        d["work_requests"]=actions
+        d["policy"]=dec
+    missing=[]
+    if not ledger_verified:missing.append("approved asset ledger")
+    if not used_verified:missing.append("usage ledger")
+    if not all(details[ch]["provider_queue_state"]=="OBSERVED" for ch in PEPPER_CHANNELS):missing.append("native delivery reconciliation")
+    if not budget_verified:missing.append("current budget evidence")
+    dep="Explicit owner reservation/publication confirmation required; no auto-publishing." if not missing else "Missing: "+", ".join(missing)+"."
     return {"owner":"Pepper Potts","state":"READ_ONLY_REVIEW","observed_at":stamp(now),
             "preflight_observed_at":preflight.get("observed_at"),"channels":details,
-            "budget_verified":False,"inventory_complete":False,"publication_authorized":False,
+            "budget_verified":budget_verified,"inventory_complete":all_inventory_complete,"publication_authorized":False,
             "provider_queue_observed":all(d["provider_queue_state"]=="OBSERVED" for d in details.values()),
             "approved_asset_ledger_verified":ledger_verified,
+            "used_ledger_verified":used_verified,
             "approved_asset_count":len(approved_assets) if ledger_verified else None,
+            "reservation_candidates":{ch:decisions[ch]["fingerprint"] for ch in PEPPER_CHANNELS if decisions[ch].get("action")=="PROPOSE_RESERVATION"},
             "scope":"Work requests only; no dispatch, reservation, content approval or public submission.",
-            "next_dependency":"Immutable approved asset ledger, native delivery reconciliation, and current budget evidence."}
+            "next_dependency":dep}
 
 
 def tick(table,legacy,now):
@@ -894,6 +1013,84 @@ def native_sales_slot(now):
             return slot.strftime("%H:%M")
     return None
 
+def invoke_hawkeye(client,payload):
+    response=client.invoke(FunctionName=os.environ["HAWKEYE_FUNCTION"],InvocationType="RequestResponse",Payload=json.dumps(payload).encode())
+    if response.get("FunctionError") or response.get("StatusCode")!=200:
+        raise ValueError("hawkeye execution failed")
+    raw=response["Payload"].read(65537)
+    if len(raw)>65536:
+        raise ValueError("oversized hawkeye response")
+    return json.loads(raw)
+
+def sync_approved_assets_action(client,body,now):
+    day=now.date().isoformat()
+    if set(body)!={"action","assets","confirm"} or body.get("confirm") is not True:
+        return api_reply(400,{"error":"Confirmed approved assets payload required"})
+    try:
+        normalized=validate_pepper_assets(body["assets"])
+        if len(json.dumps(normalized,ensure_ascii=False).encode())>160000:
+            raise ValueError("capacity")
+    except (ValueError,TypeError):
+        return api_reply(400,{"error":"Invalid approved assets schema"})
+    try:
+        res=invoke_hawkeye(client,{"action":"hawkeye_sync_approved_assets","day":day,"assets":normalized,"assets_sha256":digest(normalized)})
+        if res.get("status")!="SYNCED":
+            return api_reply(409,{"error":res.get("reason","Approved asset sync blocked")})
+        return api_reply(200,{**res,"publication_authorized":False})
+    except Exception:
+        return api_reply(502,{"error":"Approved asset sync unavailable"})
+
+def record_budget_action(client,body,now):
+    day=now.date().isoformat()
+    if set(body)!={"action","budget_ok","source","spend_note","observed_at","confirm"} or body.get("confirm") is not True or type(body.get("budget_ok")) is not bool:
+        return api_reply(400,{"error":"Confirmed budget check payload required"})
+    try:
+        obs=datetime.fromisoformat(body["observed_at"])
+        if obs.utcoffset() is None or not timedelta(0)<=now-obs<=timedelta(hours=24):
+            raise ValueError("stale")
+        source=body["source"].strip();spend_note=body["spend_note"].strip()
+        if not 2<=len(source)<=120 or not 2<=len(spend_note)<=240:
+            raise ValueError("length")
+    except (ValueError,TypeError,AttributeError):
+        return api_reply(400,{"error":"Invalid budget check fields"})
+    try:
+        res=invoke_hawkeye(client,{"action":"hawkeye_record_budget","day":day,"budget_ok":body["budget_ok"],"source":source,"spend_note":spend_note,"observed_at":obs.astimezone(IST).isoformat()})
+        if res.get("status")!="RECORDED":
+            return api_reply(409,{"error":res.get("reason","Budget check blocked")})
+        return api_reply(200,{**res,"publication_authorized":False})
+    except Exception:
+        return api_reply(502,{"error":"Budget check recording unavailable"})
+
+def reserve_asset_action(table,client,body,now):
+    day=now.date().isoformat()
+    if set(body)!={"action","day","channel","fingerprint","confirm"} or body.get("confirm") is not True or body.get("day")!=day or body.get("channel") not in PEPPER_CHANNELS or not valid_hash(body.get("fingerprint")):
+        return api_reply(400,{"error":"Exact current-day channel, fingerprint and confirmation required"})
+    row=table.get_item(Key={"pk":key_for(day)},ConsistentRead=True).get("Item",{})
+    plan=json.loads(row.get("data","{}")) if row.get("data") else {"day":day,"tasks":[]}
+    report=pepper_runtime_report(table,plan,now)
+    pol=report["channels"][body["channel"]]["policy"]
+    if pol.get("action")!="PROPOSE_RESERVATION" or pol.get("fingerprint")!=body["fingerprint"]:
+        return api_reply(409,{"error":"Pepper policy does not propose reservation for this asset","policy":pol,"publication_authorized":False})
+    try:
+        res=invoke_hawkeye(client,{"action":"hawkeye_reserve_asset","day":day,"channel":body["channel"],"fingerprint":body["fingerprint"]})
+        if res.get("status")!="RESERVED":
+            return api_reply(409,{"error":res.get("reason","Asset reservation blocked"),"status":res.get("status"),"publication_authorized":False})
+        return api_reply(200,{**res,"publication_authorized":False,"send_authorized":False})
+    except Exception:
+        return api_reply(502,{"error":"Asset reservation unavailable"})
+
+def vision_summary(plan):
+    task=next((t for t in plan.get("tasks",[]) if t.get("stage")=="attribution"),{})
+    r=task.get("result",{});e=r.get("evidence",{});rep=r.get("report")
+    if task.get("status")!="COMPLETE" or r.get("producer")!="Vision" or not isinstance(rep,dict) or digest(e)!=r.get("evidence_sha256") or digest(rep)!=e.get("report_reference"):
+        return None
+    cov=rep.get("coverage",{});cal=cov.get("Calendly",{});crm=cov.get("NativeCRM",cov.get("HubSpot",{}))
+    return {"observed_at":rep.get("observed_at"),"calendar_state":cal.get("state"),"crm_state":crm.get("state"),
+            "active_events":cal.get("active_events"),"matched_bookings":cal.get("matched_bookings"),
+            "offer_bookings":cal.get("offer_bookings"),"offer_booking_breakdown":cal.get("offer_booking_breakdown"),
+            "closed_won_deals":crm.get("closed_won_deals"),"matched_wins":crm.get("matched_wins"),
+            "attributed_deal_value":crm.get("attributed_deal_value")}
+
 def handler(event,context):
     import boto3
     now=datetime.now(IST)
@@ -917,6 +1114,15 @@ def handler(event,context):
             if isinstance(body,dict) and body.get("action") in ("nick_fury_approve_channel","nick_fury_publish_channel"):
                 from botocore.config import Config
                 return owner_channel_action(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),boto3.client("lambda",config=Config(connect_timeout=2,read_timeout=4,retries={"total_max_attempts":1})),body,now)
+            if isinstance(body,dict) and body.get("action")=="nick_fury_sync_approved_assets":
+                from botocore.config import Config
+                return sync_approved_assets_action(boto3.client("lambda",config=Config(connect_timeout=2,read_timeout=10,retries={"total_max_attempts":1})),body,now)
+            if isinstance(body,dict) and body.get("action")=="nick_fury_record_budget_check":
+                from botocore.config import Config
+                return record_budget_action(boto3.client("lambda",config=Config(connect_timeout=2,read_timeout=10,retries={"total_max_attempts":1})),body,now)
+            if isinstance(body,dict) and body.get("action")=="nick_fury_reserve_asset":
+                from botocore.config import Config
+                return reserve_asset_action(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),boto3.client("lambda",config=Config(connect_timeout=2,read_timeout=10,retries={"total_max_attempts":1})),body,now)
             if body!={"action":"nick_fury_status"}:
                 return api_reply(400,{"error":"Read-only status route"})
             day=now.date().isoformat()
@@ -948,6 +1154,9 @@ def handler(event,context):
             except Exception:plan["content_recovery"]={"state":"UNAVAILABLE"}
             plan["social_analytics"]=social_day(table,day)
             plan["previous_day_social"]=social_strategy_evidence(table,day)
+            vs=vision_summary(plan)
+            if vs is not None:
+                plan["vision_summary"]=vs
             try:plan["pepper_marketing"]=pepper_runtime_report(table,plan,now)
             except Exception:plan["pepper_marketing"]={"owner":"Pepper Potts","state":"UNAVAILABLE","publication_authorized":False}
             return api_reply(200,{"status":"MANAGED","plan":plan})
