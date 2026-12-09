@@ -13,4 +13,4 @@ class FinanceViewTest(unittest.TestCase):
         self.assertEqual(r["stages"]["WON"],{"count":2,"known_value":{"USD":"100.50"},"missing_value":1})
         self.assertEqual(r["stages"]["PROPOSAL"]["known_value"],{"INR":"20000"})
         self.assertIsNone(r["cash_received"]);self.assertIsNone(r["project_cost_inr"])
-        self.assertEqual(r["budget_target_inr"],300)
+        self.assertEqual(r["budget_target_inr"],500)

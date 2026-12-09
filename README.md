@@ -128,7 +128,7 @@ terraform -chdir=bootstrap validate
 - Each accepted job puts its preview and atomically adds simulated paise and input/output tokens to its business month in one conditional `TransactWriteItems` call. An existing identical job is acknowledged without a second debit. Reusing a job ID for a different model or month fails. A confirmed exhausted budget skips the job and logs the outcome. Conflicts, malformed messages and unconfirmed failures follow SQS retry/redrive. Job records persist for idempotency.
 - Both EventBridge rules and the SQS event source mapping start disabled. The mapping caps worker concurrency at two if enabled after review. The functions use the shared regional pool because the reported quota is 10. There is no reservation for either new function and no reference to the existing function. For a later operational stop, disable the schedules and mapping to stop new queue work. The handler override `ENGINE_STOPPED=true` prevents further SDK calls from invocations that observe it. Avoid leaving an enabled consumer in that state because failed messages can redrive.
 - DynamoDB is on demand. CloudWatch retains function logs for seven days. The optional private, encrypted S3 bucket defaults off. There is no VPC or provisioned runtime.
-- The simulated monthly counter is ₹300 (30,000 paise) and buckets jobs by their timestamp in India time. Micro and Lite use fixed estimates of 25 and 50 paise. These are test inputs. AWS Budgets uses a separately reviewed USD amount, explicitly includes tax, and sends account-wide actual alerts at 50%, 80% and 100%, plus a forecast at 100% when a forecast is available. Account-wide alerts can include the existing function. A budget alert cannot cap AWS billing.
+- The simulated monthly counter is ₹500 (50,000 paise in the R11 autonomy budget target; existing `infra/main.tf` keeps `MONTHLY_LIMIT_PAISE = "30000"` until the activation runbook is applied) and buckets jobs by their timestamp in India time. Micro and Lite use fixed estimates of 25 and 50 paise. These are test inputs. AWS Budgets uses a separately reviewed USD amount, explicitly includes tax, and sends account-wide actual alerts at 50%, 80% and 100%, plus a forecast at 100% when a forecast is available. Account-wide alerts can include the existing function. A budget alert cannot cap AWS billing.
 
 The orchestrator accepts an EventBridge event with `id` and `time`, or a manual dry-run payload with the same stable ID on retries. This is a sample fixture for local testing.
 
@@ -150,7 +150,7 @@ Set these Terraform variables locally through an ignored `.tfvars` file or `TF_V
 | Variable | Value |
 | --- | --- |
 | `account_id` | The intended 12-digit AWS account ID, also used to constrain the provider. |
-| `monthly_alert_usd` | A reviewed USD equivalent for the ₹300 target, allowing for exchange rate and taxes, up to 3 USD. |
+| `monthly_alert_usd` | A reviewed USD equivalent for the ₹500 target (see `proposals/r11-autonomy/ACTIVATION_RUNBOOK.md`; existing `infra/main.tf` baseline enforces `<= 3` until updated). |
 | `bedrock_destinations` | Optional map of exact AWS foundation-model ARNs for both Nova profiles. Omit for a configuration-only review. |
 | `enable_artifact_bucket` | Defaults to false. |
 | `engine_stopped` | Defaults to false. When true, sets the handler override on both functions. |

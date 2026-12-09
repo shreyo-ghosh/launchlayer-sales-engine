@@ -538,6 +538,14 @@ def handler(event,context):
             result={"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
         print(json.dumps({"status":result.get("status"),"action":action}))
         return result
+    if action=="hawkeye_auto_publish" and set(event)=={"action","day"}:
+        try:
+            disabled=boto3.client("events").describe_rule(Name="launchlayer-friday").get("State")=="DISABLED"
+        except Exception:
+            disabled=False
+        res=auto_publish(table,boto3.client("ssm"),event["day"],now,legacy_disabled=disabled)
+        print(json.dumps({"status":res.get("status"),"action":action,"published":res.get("published",0)}))
+        return res
     if action not in ("hawkeye_preflight","hawkeye_publish_linkedin","hawkeye_reconcile") or set(event)!=({"action","day","draft_fingerprint"} if action=="hawkeye_publish_linkedin" else {"action","day"}):
         return {"status":"REJECTED"}
     # Legacy enabled or uncertain means public publishing is blocked.
@@ -558,3 +566,341 @@ def handler(event,context):
     # Never log content or credentials.
     print(json.dumps({"status":result.get("status"),"action":action}))
     return result
+
+
+YT_UPLOAD_URL="https://www.googleapis.com/upload/youtube/v3/videos?uploadType=multipart&part=snippet,status"
+YT_VIDEO_LIST="https://www.googleapis.com/youtube/v3/videos"
+IG_GRAPH_BASE="https://graph.instagram.com/v25.0/"
+YT_CHANNEL_ID="UCOafZATka7QRig0GFKX9n6w"
+IG_ACTOR_ID="17841476097716229"
+OPENING_DIMS=("specificity","curiosity","visible_proof","truthfulness","audience_fit")
+
+def _autonomy_log(table,now,*,idempotency_key,channel,action,target_hash,status,detail="",cost_mp=0):
+    day=now.astimezone(IST).date().isoformat()
+    pk="nickfury#autonomy#log-v1#"+day
+    for _ in range(3):
+        row=table.get_item(Key={"pk":pk},ConsistentRead=True).get("Item") or {}
+        rev=int(row.get("rev",0))
+        entries=json.loads(row["data"]) if row.get("data") else []
+        if len(entries)>=300:return
+        entries.append({"seq":len(entries)+1,"ts":now.astimezone(IST).isoformat(),"idempotency_key":str(idempotency_key)[:64],
+                        "lane":"social","channel":channel,"action":action,"target_hash":str(target_hash)[:64],
+                        "status":status,"detail":str(detail)[:240],"cost_millipaise":int(max(0,cost_mp))})
+        args={"Item":{"pk":pk,"rev":rev+1,"data":json.dumps(entries,ensure_ascii=False),"expires":int(now.timestamp())+90*86400},
+              "ConditionExpression":"attribute_not_exists(pk)" if rev==0 else "rev = :rev"}
+        if rev:args["ExpressionAttributeValues"]={":rev":rev}
+        try:
+            table.put_item(**args);return
+        except ClientError as exc:
+            if exc.response.get("Error",{}).get("Code")=="ConditionalCheckFailedException":continue
+            raise
+
+def _autonomy_spend(table,now):
+    month=now.astimezone(IST).strftime("%Y-%m")
+    pk="nickfury#autonomy#spend-v1#"+month
+    try:
+        row=table.get_item(Key={"pk":pk},ConsistentRead=True).get("Item") or {}
+        rev=int(row.get("rev",0))
+        rec=json.loads(row["data"]) if row.get("data") else {"schema":1,"month":month,"lambda_invocations":0,"ddb_reads":0,"ddb_writes":0,"bedrock_calls":0,"bedrock_input_tokens":0,"bedrock_output_tokens":0,"gemini_free_calls":0,"ce_calls":0,"millipaise":0}
+        rec["lambda_invocations"]=rec.get("lambda_invocations",0)+1
+        rec["ddb_reads"]=rec.get("ddb_reads",0)+3
+        rec["ddb_writes"]=rec.get("ddb_writes",0)+2
+        rec["millipaise"]=rec.get("millipaise",0)+39
+        args={"Item":{"pk":pk,"rev":rev+1,"data":json.dumps(rec,ensure_ascii=False),"expires":int(now.timestamp())+120*86400},
+              "ConditionExpression":"attribute_not_exists(pk)" if rev==0 else "rev = :rev"}
+        if rev:args["ExpressionAttributeValues"]={":rev":rev}
+        table.put_item(**args)
+    except Exception:
+        pass
+
+def _reserve_channel_quota(table,day,channel,daily_cap,now):
+    pk=f"nickfury#autonomy#social-quota#{day}#{channel}"
+    row=table.get_item(Key={"pk":pk},ConsistentRead=True).get("Item") or {}
+    used=int(row.get("count",0))
+    if used>=daily_cap:
+        return False
+    args={"Item":{"pk":pk,"count":used+1,"expires":int(now.timestamp())+7*86400},
+          "ConditionExpression":"attribute_not_exists(pk)" if used==0 else "count = :c"}
+    if used:args["ExpressionAttributeValues"]={":c":used}
+    try:
+        table.put_item(**args)
+        return True
+    except ClientError:
+        return False
+
+def _official_http(url,headers=None,data=None,method=None):
+    req=urllib.request.Request(url,headers=headers or {},data=data,method=method)
+    with urllib.request.build_opener(NoRedirect()).open(req,timeout=20) as res:
+        raw=res.read(500001)
+    if len(raw)>500000:raise ValueError("provider response exceeds cap")
+    return json.loads(raw)
+
+def _asset_eligible(asset,channel):
+    fp=asset.get("fingerprint")
+    if not isinstance(fp,str) or len(fp)!=64 or any(c not in "0123456789abcdef" for c in fp):
+        return False,"invalid_fingerprint"
+    if asset.get("channel")!=channel or asset.get("rights_clear") is not True:
+        return False,"missing_rights_or_channel"
+    if asset.get("technical_review")!=fp or asset.get("owner_approval")!=fp:
+        return False,"missing_review_or_approval"
+    synth=asset.get("synthetic_media")
+    if synth is True:
+        disc=asset.get("synthetic_disclosure")
+        if not isinstance(disc,str) or len(disc.strip())<10:
+            return False,"SYNTHETIC_DISCLOSURE_REQUIRED"
+    elif synth is False:
+        if asset.get("disclosure_verified") is not True:
+            return False,"SYNTHETIC_DISCLOSURE_REQUIRED"
+    else:
+        return False,"SYNTHETIC_DISCLOSURE_REQUIRED"
+    kind=asset.get("kind")
+    if kind=="video":
+        if asset.get("thor_final_review")!=fp or type(asset.get("thor_score")) is not int or not 95<=asset["thor_score"]<=100:
+            return False,"thor_final_review_required"
+        opening=asset.get("thor_opening_review")
+        if (not isinstance(opening,dict) or opening.get("fingerprint")!=fp or opening.get("reviewer")!="THOR"
+            or opening.get("stage")!="FINAL_MEDIA" or opening.get("critical_defects") is not False):
+            return False,"thor_opening_review_required"
+        scores=opening.get("scores")
+        if (not isinstance(scores,dict) or set(scores)!=set(OPENING_DIMS)
+            or any(type(scores[k]) is not int or not 0<=scores[k]<=4 for k in OPENING_DIMS)
+            or sum(scores.values())<18):
+            return False,"thor_opening_score_below_18"
+    elif kind!="text" or channel!="LinkedIn":
+        return False,"unsupported_asset_kind"
+    return True,None
+
+def _with_disclosure(text,asset):
+    t=str(text or "").strip()
+    if asset.get("synthetic_media") is True:
+        disc=asset["synthetic_disclosure"].strip()
+        if disc.casefold() not in t.casefold():
+            t=f"{t}\n\n{disc}" if t else disc
+    return t
+
+def _publish_youtube_official(ssm,asset,now,http_fn=_official_http):
+    try:
+        param=ssm.get_parameter(Name="/launchlayer/youtube/oauth",WithDecryption=True)["Parameter"]
+        if param["Type"]!="SecureString":return {"status":"MISSING_CREDENTIALS","reason":"SecureString required"}
+        cfg=json.loads(param["Value"])
+    except Exception:
+        return {"status":"MISSING_CREDENTIALS","reason":"youtube oauth parameter missing"}
+    scopes=set(str(cfg.get("scope","")).split())|set(cfg.get("scopes") or [])
+    if "https://www.googleapis.com/auth/youtube.upload" not in scopes:
+        return {"status":"MISSING_CREDENTIALS","reason":"youtube.upload OAuth scope not configured"}
+    if not asset.get("video_bytes_b64"):
+        return {"status":"MISSING_MEDIA","reason":"rendered video bytes required for YouTube Data API upload"}
+    import base64,urllib.parse
+    token_res=http_fn(
+        "https://oauth2.googleapis.com/token",
+        {"Content-Type":"application/x-www-form-urlencoded"},
+        urllib.parse.urlencode({"client_id":cfg["client_id"],"client_secret":cfg["client_secret"],
+                                "refresh_token":cfg["refresh_token"],"grant_type":"refresh_token"}).encode(),
+    )
+    access_token=token_res.get("access_token")
+    if not access_token:return {"status":"MISSING_CREDENTIALS","reason":"token exchange failed"}
+    ch=http_fn(f"{YT_VIDEO_LIST[:-6]}channels?part=id&mine=true",{"Authorization":"Bearer "+access_token,"Accept":"application/json"})
+    if [x.get("id") for x in ch.get("items",[])]!=[YT_CHANNEL_ID]:
+        raise PermissionError("wrong YouTube channel")
+    meta={
+        "snippet":{
+            "title":str(asset.get("title","LaunchLayer Engineering Short"))[:95],
+            "description":_with_disclosure(asset.get("copy",""),asset)[:4500],
+            "categoryId":"28",
+        },
+        "status":{
+            "privacyStatus":asset.get("privacy_status") if asset.get("privacy_status") in ("public","unlisted","private") else "public",
+            "selfDeclaredMadeForKids":False,
+            "containsSyntheticMedia":bool(asset.get("synthetic_media") is True),
+        },
+    }
+    boundary="launchlayer-"+asset["fingerprint"][:16]
+    video_raw=base64.b64decode(asset["video_bytes_b64"])
+    body=(f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
+          +json.dumps(meta,ensure_ascii=False)
+          +f"\r\n--{boundary}\r\nContent-Type: video/mp4\r\n\r\n").encode("utf-8")+video_raw+f"\r\n--{boundary}--\r\n".encode("utf-8")
+    res=http_fn(YT_UPLOAD_URL,{"Authorization":"Bearer "+access_token,"Content-Type":f"multipart/related; boundary={boundary}"},body)
+    vid=res.get("id")
+    if not isinstance(vid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}",vid):
+        raise ValueError("missing YouTube video id")
+    return {"status":"PUBLISHED","provider_post_id":vid}
+
+def _publish_instagram_official(ssm,asset,now,http_fn=_official_http):
+    try:
+        param=ssm.get_parameter(Name="/launchlayer/instagram/access-token",WithDecryption=True)["Parameter"]
+        if param["Type"]!="SecureString" or not param["Value"].strip():
+            return {"status":"MISSING_CREDENTIALS","reason":"instagram token missing"}
+        token=param["Value"].strip()
+    except Exception:
+        return {"status":"MISSING_CREDENTIALS","reason":"instagram token missing"}
+    if not isinstance(asset.get("media_url"),str) or not asset["media_url"].startswith("https://"):
+        return {"status":"MISSING_MEDIA","reason":"public HTTPS video_url required for Instagram Graph API"}
+    import urllib.parse
+    actor=http_fn(f"{IG_GRAPH_BASE}me?"+urllib.parse.urlencode({"fields":"user_id,username","access_token":token}))
+    if str(actor.get("user_id"))!=IG_ACTOR_ID or str(actor.get("username","")).casefold()!="launchlayer.tech":
+        raise PermissionError("wrong Instagram account")
+    caption=_with_disclosure(asset.get("copy",""),asset)[:2100]
+    container=http_fn(
+        f"{IG_GRAPH_BASE}{IG_ACTOR_ID}/media",
+        {"Content-Type":"application/x-www-form-urlencoded","Authorization":"Bearer "+token},
+        urllib.parse.urlencode({"media_type":"REELS","video_url":asset["media_url"],"caption":caption,"share_to_feed":"true"}).encode(),
+    )
+    cid=str(container.get("id",""))
+    if not cid:raise ValueError("instagram container id missing")
+    pub=http_fn(
+        f"{IG_GRAPH_BASE}{IG_ACTOR_ID}/media_publish",
+        {"Content-Type":"application/x-www-form-urlencoded","Authorization":"Bearer "+token},
+        urllib.parse.urlencode({"creation_id":cid}).encode(),
+    )
+    pid=str(pub.get("id",""))
+    if not pid:raise ValueError("instagram publish id missing")
+    return {"status":"PUBLISHED","provider_post_id":pid}
+
+def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_disabled=False,config=None):
+    """Scheduled auto-publish from owner-approved reserve (single writer per channel, default OFF)."""
+    if os.environ.get("AUTONOMY_ENABLED")!="true" or os.environ.get("AUTO_PUBLISH_ENABLED")!="true":
+        return {"status":"DISABLED","published":0,"channels":{}}
+    if not legacy_disabled:
+        return {"status":"BLOCKED","reason":"legacy publisher must be disabled (single-writer rule)","published":0,"channels":{}}
+    if config is None:
+        cfg_row=table.get_item(Key={"pk":"nickfury#autonomy#config-v1"},ConsistentRead=True).get("Item") or {}
+        if not cfg_row.get("data"):
+            return {"status":"DISABLED","reason":"autonomy config missing","published":0,"channels":{}}
+        config=json.loads(cfg_row["data"])
+    if not config.get("global_enabled") or config.get("kill_switch") or not config.get("social",{}).get("auto_publish_enabled"):
+        return {"status":"BLOCKED" if config.get("kill_switch") else "DISABLED","published":0,"channels":{}}
+
+    # Load approved reserve assets (Pepper approved-assets ledger).
+    arow=table.get_item(Key={"pk":"nickfury#delivery#approved-assets-v1"},ConsistentRead=True).get("Item") or {}
+    assets=[]
+    if arow.get("data"):
+        try:
+            adata=json.loads(arow["data"])
+            if adata.get("schema")==1 and isinstance(adata.get("assets"),list):
+                assets=adata["assets"]
+        except (ValueError,TypeError):
+            assets=[]
+
+    # Reconcile pending LinkedIn delivery first; uncertain channels stay isolated.
+    li_row=table.get_item(Key={"pk":delivery_key(day)},ConsistentRead=True).get("Item") or {}
+    if li_row.get("status")=="SUBMITTED":
+        api=publora_api or provider(ssm)
+        reconcile(table,day,now,api)
+
+    used_assets,_=load_used_assets(table,now)
+    results={};published=0
+    http_fn=http_request or _official_http
+    for channel in ("LinkedIn","Instagram","YouTube"):
+        ch_cfg=config.get("social",{}).get("channels",{}).get(channel,{})
+        if ch_cfg.get("paused") is True:
+            results[channel]={"status":"PAUSED"};continue
+        if not ch_cfg.get("enabled"):
+            results[channel]={"status":"DISABLED"};continue
+        ch_state=table.get_item(Key={"pk":f"nickfury#autonomy#delivery-state-v1#{channel}"},ConsistentRead=True).get("Item") or {}
+        if ch_state.get("status") in ("SUBMITTED","UNCERTAIN"):
+            results[channel]={"status":"RECONCILIATION_REQUIRED","reason":"uncertain prior delivery"};continue
+        if channel=="LinkedIn" and li_row.get("status") in ("RESERVED","SUBMITTED","UNCERTAIN"):
+            results[channel]={"status":"RECONCILIATION_REQUIRED","reason":"prior LinkedIn delivery unresolved"};continue
+
+        # Select oldest unused eligible asset with mandatory synthetic disclosure.
+        chosen=None;reject_reasons=[]
+        for asset in assets:
+            if asset.get("channel")!=channel:continue
+            fp=asset.get("fingerprint","")
+            if fp and (fp in used_assets.get(channel,()) or table.get_item(Key={"pk":f"nickfury#autonomy#published-fp-v1#{fp}"},ConsistentRead=True).get("Item")):
+                continue
+            ok,why=_asset_eligible(asset,channel)
+            if ok:chosen=asset;break
+            reject_reasons.append(why)
+        if not chosen:
+            results[channel]={"status":"BLOCKED" if reject_reasons else "NO_ELIGIBLE_ASSET",
+                              "reason":reject_reasons[0] if reject_reasons else "no approved unused asset"}
+            continue
+
+        # Verify required credentials/media exist BEFORE claiming quota or fingerprint lock.
+        if channel=="YouTube":
+            try:
+                yp=ssm.get_parameter(Name="/launchlayer/youtube/oauth",WithDecryption=True)["Parameter"]
+                ycfg=json.loads(yp["Value"]) if yp.get("Type")=="SecureString" else {}
+            except Exception:
+                ycfg={}
+            yscopes=set(str(ycfg.get("scope","")).split())|set(ycfg.get("scopes") or [])
+            if "https://www.googleapis.com/auth/youtube.upload" not in yscopes:
+                out={"status":"MISSING_CREDENTIALS","reason":"youtube.upload OAuth scope not configured"}
+                results[channel]=out
+                _autonomy_log(table,now,idempotency_key=chosen["fingerprint"],channel=channel,action="publish_blocked",target_hash=chosen["fingerprint"],status="BLOCKED",detail=out["reason"])
+                continue
+            if not chosen.get("video_bytes_b64"):
+                out={"status":"MISSING_MEDIA","reason":"rendered video bytes required for YouTube Data API upload"}
+                results[channel]=out
+                _autonomy_log(table,now,idempotency_key=chosen["fingerprint"],channel=channel,action="publish_blocked",target_hash=chosen["fingerprint"],status="BLOCKED",detail=out["reason"])
+                continue
+        elif channel=="Instagram":
+            try:
+                ip=ssm.get_parameter(Name="/launchlayer/instagram/access-token",WithDecryption=True)["Parameter"]
+                itok=ip["Value"].strip() if ip.get("Type")=="SecureString" else ""
+            except Exception:
+                itok=""
+            if not itok:
+                out={"status":"MISSING_CREDENTIALS","reason":"instagram token missing"}
+                results[channel]=out
+                _autonomy_log(table,now,idempotency_key=chosen["fingerprint"],channel=channel,action="publish_blocked",target_hash=chosen["fingerprint"],status="BLOCKED",detail=out["reason"])
+                continue
+            if not isinstance(chosen.get("media_url"),str) or not chosen["media_url"].startswith("https://"):
+                out={"status":"MISSING_MEDIA","reason":"public HTTPS video_url required for Instagram Graph API"}
+                results[channel]=out
+                _autonomy_log(table,now,idempotency_key=chosen["fingerprint"],channel=channel,action="publish_blocked",target_hash=chosen["fingerprint"],status="BLOCKED",detail=out["reason"])
+                continue
+
+        fp=chosen["fingerprint"]
+        daily_cap=min(3,max(1,int(ch_cfg.get("daily_cap",1))))
+        if not _reserve_channel_quota(table,day,channel,daily_cap,now):
+            results[channel]={"status":"DAILY_CAP_REACHED"}
+            _autonomy_log(table,now,idempotency_key=fp,channel=channel,action="blocked_daily_cap",target_hash=fp,status="BLOCKED",detail=f"Daily cap {daily_cap} reached")
+            continue
+
+        idemp_key=digest({"lane":"social_publish","channel":channel,"fingerprint":fp})
+        fp_pk=f"nickfury#autonomy#published-fp-v1#{fp}"
+        try:
+            table.put_item(Item={"pk":fp_pk,"status":"RESERVED","channel":channel,"day":day,"expires":int(now.timestamp())+TTL},
+                           ConditionExpression="attribute_not_exists(pk)")
+        except ClientError:
+            results[channel]={"status":"ALREADY_RESERVED"};continue
+        try:
+            save_used_fingerprint(table,channel,fp,now)
+        except Exception:
+            pass
+
+        state_pk=f"nickfury#autonomy#delivery-state-v1#{channel}"
+        try:
+            if channel=="LinkedIn":
+                api=publora_api or provider(ssm)
+                copy=_with_disclosure(chosen.get("copy",""),chosen)
+                created=api("create-post",{"content":copy,"platforms":[LINKEDIN],"publishNow":True},idemp_key)
+                group=created.get("postGroupId","")
+                if not isinstance(group,str) or not GROUP.fullmatch(group):
+                    raise ValueError("missing provider postGroupId")
+                out=inspect(api,group,copy)
+                if out.get("status") not in ("PUBLISHED","SUBMITTED"):
+                    raise ValueError(out.get("reason","unconfirmed"))
+            elif channel=="YouTube":
+                out=_publish_youtube_official(ssm,chosen,now,http_fn=http_fn)
+            else:
+                out=_publish_instagram_official(ssm,chosen,now,http_fn=http_fn)
+
+            final_status=out["status"]
+            table.put_item(Item={"pk":fp_pk,"status":final_status,"channel":channel,"provider_post_id":out.get("provider_post_id"),"day":day,"expires":int(now.timestamp())+TTL})
+            table.put_item(Item={"pk":state_pk,"status":final_status,"channel":channel,"fingerprint":fp,"day":day,"expires":int(now.timestamp())+TTL})
+            _autonomy_log(table,now,idempotency_key=idemp_key,channel=channel,action="reserve_published",target_hash=fp,status="EXECUTED" if final_status=="PUBLISHED" else final_status,detail=f"Published {channel} reserve asset")
+            if final_status=="PUBLISHED":published+=1
+            results[channel]=out
+        except Exception as exc:
+            try:
+                table.put_item(Item={"pk":fp_pk,"status":"UNCERTAIN","channel":channel,"day":day,"expires":int(now.timestamp())+TTL})
+                table.put_item(Item={"pk":state_pk,"status":"UNCERTAIN","channel":channel,"fingerprint":fp,"day":day,"expires":int(now.timestamp())+TTL})
+            except Exception:
+                pass
+            _autonomy_log(table,now,idempotency_key=idemp_key,channel=channel,action="publish_uncertain",target_hash=fp,status="UNCERTAIN",detail=type(exc).__name__)
+            results[channel]={"status":"UNCERTAIN","reason":type(exc).__name__}
+    _autonomy_spend(table,now)
+    return {"status":"EXECUTED","day":day,"published":published,"channels":results}

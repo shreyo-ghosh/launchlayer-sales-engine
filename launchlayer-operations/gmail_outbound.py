@@ -38,6 +38,32 @@ def fingerprint(payload):
                                      ensure_ascii=False).encode()).hexdigest()
 
 
+def is_quota_error(exc):
+    text = f"{type(exc).__name__} {exc}".lower()
+    return any(tok in text for tok in ("429", "userratelimitexceeded", "ratelimitexceeded",
+                                       "dailylimitexceeded", "quotaexceeded", "quota exceeded",
+                                       "too many requests"))
+
+
+def warmup_daily_cap(email_cfg, now):
+    cap = min(20, max(1, int(email_cfg.get("daily_cap", 20))))
+    if not email_cfg.get("warmup_enabled", True):
+        return cap
+    start_raw = email_cfg.get("warmup_start_day")
+    if not start_raw:
+        return min(5, cap)
+    try:
+        start_day = datetime.strptime(start_raw, "%Y-%m-%d").date()
+        days = max(0, (now.astimezone(IST).date() - start_day).days)
+    except ValueError:
+        return min(5, cap)
+    if days < 7:
+        return min(5, cap)
+    if days < 14:
+        return min(10, cap)
+    return cap
+
+
 class GmailTransport:
     """Separate consent credential; validates actual account before any submission."""
     def __init__(self, config, request=request_json):
@@ -62,10 +88,15 @@ class GmailTransport:
             raise PermissionError("unexpected Gmail account")
         return MAILBOX
 
-    def send(self, raw):
+    def send(self, raw, thread_id=None):
+        body = {"raw": raw}
+        if thread_id is not None:
+            if not isinstance(thread_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", thread_id):
+                raise ValueError("invalid thread ID")
+            body["threadId"] = thread_id
         return self.request(GMAIL + "/messages/send",
                             self.headers | {"Content-Type": "application/json"},
-                            json.dumps({"raw": raw}).encode())
+                            json.dumps(body).encode())
 
 
 def load_transport(ssm, request=request_json):
@@ -75,12 +106,15 @@ def load_transport(ssm, request=request_json):
     return GmailTransport(json.loads(item["Value"]), request=request)
 
 
-def build_message(row):
+def build_message(row, *, allow_followup=False):
     p = row["payload"]
     if p["sender"] != MAILBOX:
         raise PermissionError("legacy or unapproved sender; recreate draft")
     if p.get("followup_of"):
-        raise PermissionError("follow-up execution not integrated")
+        if not allow_followup:
+            raise PermissionError("follow-up execution not integrated")
+        if not isinstance(p["followup_of"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}|<[^>\r\n]{3,200}>", p["followup_of"]):
+            raise ValueError("invalid followup_of reference")
     addr = p["recipient"]
     if not re.fullmatch(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}", addr):
         raise ValueError("invalid recipient")
@@ -95,6 +129,15 @@ def build_message(row):
     msg = EmailMessage(policy=SMTP)
     msg["From"], msg["To"], msg["Subject"] = MAILBOX, addr, p["subject"]
     msg["Message-ID"] = "<launchlayer-" + hashlib.sha256(row["pk"].encode()).hexdigest() + "@launchlayer.in>"
+    if allow_followup and p.get("followup_of"):
+        ref = p.get("in_reply_to") or (p["followup_of"] if p["followup_of"].startswith("<") else f"<{p['followup_of']}@mail.gmail.com>")
+        if "\r" in ref or "\n" in ref:
+            raise ValueError("invalid reply header")
+        msg["In-Reply-To"] = ref
+        msg["References"] = p.get("references") or ref
+    if p.get("list_unsubscribe"):
+        msg["List-Unsubscribe"] = f"<mailto:{MAILBOX}?subject=unsubscribe>"
+        msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
     msg.set_content(p["body"])
     if "body_html" in p:
         import sales_signature as signature
@@ -104,16 +147,19 @@ def build_message(row):
     return base64.urlsafe_b64encode(msg.as_bytes()).decode()
 
 
-def reserve_daily(table, now=None):
+def reserve_daily(table, now=None, *, limit=5):
     """Atomic attempt quota; ambiguous sends consume a slot. Never refund."""
     from botocore.exceptions import ClientError
+    limit = int(limit)
+    if not 1 <= limit <= 20:
+        raise ValueError("daily send cap must be 1..20")
     now = now or datetime.now(IST)
     day = now.astimezone(IST).date().isoformat()
     try:
         table.update_item(Key={"pk": "sales#quota#" + day},
                           UpdateExpression="ADD attempts :one",
                           ConditionExpression="attribute_not_exists(attempts) OR attempts < :limit",
-                          ExpressionAttributeValues={":one": 1, ":limit": 5})
+                          ExpressionAttributeValues={":one": 1, ":limit": limit})
         return True
     except ClientError as exc:
         if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
@@ -121,7 +167,7 @@ def reserve_daily(table, now=None):
         raise
 
 
-def execute(store, key, transport, reviewed_hash, *, eligible, quota, enabled=False):
+def execute(store, key, transport, reviewed_hash, *, eligible, quota, enabled=False, allow_followup=False):
     """Candidate integration; requires trusted server-side eligibility and quota gates.
 
     store.apply must use the existing conditional-revision approval state machine.
@@ -134,7 +180,7 @@ def execute(store, key, transport, reviewed_hash, *, eligible, quota, enabled=Fa
         raise PermissionError("exact reviewed approval required")
     if not hmac.compare_digest(fingerprint(row["payload"]), reviewed_hash):
         raise PermissionError("draft changed")
-    raw = build_message(row)
+    raw = build_message(row, allow_followup=allow_followup)
     transport.identity()
     if eligible(row) is not True:
         raise PermissionError("CRM or reply/opt-out eligibility not established")
@@ -147,18 +193,19 @@ def execute(store, key, transport, reviewed_hash, *, eligible, quota, enabled=Fa
             raise ValueError("reserved content changed")
         if eligible(reserved) is not True:
             raise PermissionError("eligibility changed")
-        response = transport.send(raw)
+        thread_id = reserved["payload"].get("thread_id") if allow_followup else None
+        response = transport.send(raw, thread_id=thread_id) if thread_id else transport.send(raw)
         if not isinstance(response.get("id"), str) or not response["id"]:
             raise ValueError("provider message ID missing")
         store.apply(key, "SENT", claim_id=claim, provider_id=response["id"], thread_id=response.get("threadId"))
         return {"status": "SENT", "provider_id": response["id"],
                 "thread_id": response.get("threadId")}
-    except Exception:
+    except Exception as exc:
         try:
             store.apply(key, "UNCERTAIN", claim_id=claim)
         except Exception:
             pass
-        return {"status": "RECONCILIATION_REQUIRED"}
+        return {"status": "RECONCILIATION_REQUIRED", "quota_exceeded": is_quota_error(exc)}
 
 
 def preflight():

@@ -164,12 +164,30 @@ def tick(table,ledger,ssm,owner,*,confirm_sync=False,execute_approved=False,cloc
                 elif r.get("status")=="RECONCILIATION_REQUIRED":uncertain+=1
                 else:held+=1
             except Exception:held+=1
+    # Autonomous lanes (default OFF; active only when runtime flags + owner config enable them).
+    autonomy={"warm":{"state":"DISABLED","sent":0},"cold_batch":{"state":"DISABLED","sent":0},"bookings":{"state":"DISABLED","sent":0},"enrichment":{"state":"DISABLED","added":0}}
+    import os
+    if os.environ.get("AUTONOMY_ENABLED")=="true":
+        try:
+            cfg,_=d.friday.autonomy_load_config(table,owner)
+            if cfg["global_enabled"] and not cfg["kill_switch"]:
+                if sync.get("state")=="RECORDED" and not sync.get("held"):
+                    autonomy["warm"]=d.execute_warm_lanes(ledger,table,ssm,owner,crm,clock=clock,request=request or o.request_json)
+                    autonomy["cold_batch"]=d.execute_approved_cold_batch(ledger,table,ssm,owner,crm,clock=clock)
+                if os.environ.get("AUTO_BOOKING_ENABLED")=="true" and cfg["email"]["booking_confirmations_enabled"]:
+                    autonomy["bookings"]=d.process_booking_confirmations(ledger,table,ssm,owner,crm,clock=clock,request=request or o.request_json)
+                if os.environ.get("AUTO_ENRICH_ENABLED")=="true" and cfg["extras"]["lead_enrichment_enabled"] and report is not None:
+                    cands=[{"domain":r.get("domain") or "","name":r.get("company") or r.get("topic") or "","source_id":r.get("id") or str(i)} for i,r in enumerate(report.get("candidates",[])[:10]) if r.get("domain")]
+                    if cands:
+                        autonomy["enrichment"]=crm.enrich_companies(cands,confirm=True)
+        except Exception:
+            autonomy["error"]="HELD"
     queue=[]
     for item in follow.get("drafts",[]):
         queue.append({"priority":1,"kind":"DUE_FOLLOWUP","source":"native_crm","next_action":"REVIEW_FOLLOWUP_DRAFT","ref":item.get("contact_id") or item.get("thread_id"),"send_authorized":False})
     for item in proposals.get("items",[]):
         queue.append({"priority":2,"kind":"VERIFIED_REQUEST","source":item.get("source","black_widow"),"next_action":item.get("next_action","VERIFY_PUBLIC_REQUEST"),"ref":item.get("url"),"send_authorized":False})
-    return {"state":"OBSERVED","day":day,"discovery":review,"buyer_proposals":proposals,"first_contact_drafts":prepared,"sync":sync,"followups":follow,"daily_review_queue":queue,"sent":sent,"send_held":held,"uncertain":uncertain,"owner_approval_required":True,"crm":crm.summary()}
+    return {"state":"OBSERVED","day":day,"discovery":review,"buyer_proposals":proposals,"first_contact_drafts":prepared,"sync":sync,"followups":follow,"daily_review_queue":queue,"sent":sent,"send_held":held,"uncertain":uncertain,"autonomy":autonomy,"owner_approval_required":True,"crm":crm.summary()}
 
 def handler(event,context):
     """Optional Lambda entry point; requires reviewed runtime deployment.

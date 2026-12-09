@@ -15,6 +15,50 @@ IST=timezone(timedelta(hours=5,minutes=30))
 MODEL="apac.amazon.nova-micro-v1:0"
 TTL=45*86400
 CHANNELS=("LinkedIn","Instagram","YouTube")
+BUDGET_HARD_STOP_MP=45_000_000
+
+def _autonomy_allows_ai(table,now,est_mp=3000):
+    import calendar
+    ist=now.astimezone(IST);month=ist.strftime("%Y-%m")
+    try:
+        cfg_row=table.get_item(Key={"pk":"nickfury#autonomy#config-v1"},ConsistentRead=True).get("Item")
+        if cfg_row and cfg_row.get("data") and json.loads(cfg_row["data"]).get("kill_switch") is True:
+            return False,"Global kill switch active"
+    except Exception:
+        pass
+    try:
+        row=table.get_item(Key={"pk":"nickfury#autonomy#spend-v1#"+month},ConsistentRead=True).get("Item")
+        actual=int(json.loads(row["data"]).get("millipaise",0)) if row and row.get("data") else 0
+    except Exception:
+        actual=0
+    days=calendar.monthrange(ist.year,ist.month)[1]
+    after=actual+max(0,int(est_mp))
+    proj=max(after,(after*days)//max(ist.day,7))
+    if proj>=BUDGET_HARD_STOP_MP:
+        return False,"Monthly INR 500 budget 90% hard stop active"
+    return True,None
+
+def _autonomy_record_spend(table,now,*,bedrock_in=0,bedrock_out=0):
+    month=now.astimezone(IST).strftime("%Y-%m")
+    pk="nickfury#autonomy#spend-v1#"+month
+    delta=3+15+((max(0,int(bedrock_in))*520+999)//1000)+((max(0,int(bedrock_out))*2080+999)//1000)
+    try:
+        row=table.get_item(Key={"pk":pk},ConsistentRead=True).get("Item")
+        rev=int(row.get("rev",0)) if row else 0
+        rec=json.loads(row["data"]) if row and row.get("data") else {"schema":1,"month":month,"lambda_invocations":0,"ddb_reads":0,"ddb_writes":0,"bedrock_calls":0,"bedrock_input_tokens":0,"bedrock_output_tokens":0,"gemini_free_calls":0,"ce_calls":0,"millipaise":0}
+        rec["lambda_invocations"]=rec.get("lambda_invocations",0)+1
+        rec["ddb_reads"]=rec.get("ddb_reads",0)+2
+        rec["ddb_writes"]=rec.get("ddb_writes",0)+2
+        rec["bedrock_calls"]=rec.get("bedrock_calls",0)+1
+        rec["bedrock_input_tokens"]=rec.get("bedrock_input_tokens",0)+max(0,int(bedrock_in))
+        rec["bedrock_output_tokens"]=rec.get("bedrock_output_tokens",0)+max(0,int(bedrock_out))
+        rec["millipaise"]=rec.get("millipaise",0)+delta
+        args={"Item":{"pk":pk,"rev":rev+1,"data":json.dumps(rec,ensure_ascii=False),"expires":int(now.timestamp())+120*86400},
+              "ConditionExpression":"attribute_not_exists(pk)" if rev==0 else "rev = :rev"}
+        if rev:args["ExpressionAttributeValues"]={":rev":rev}
+        table.put_item(**args)
+    except Exception:
+        pass
 # Fixed official documentation seed pages, not URLs supplied by model or content.
 AWS=("https://docs.aws.amazon.com/wellarchitected/latest/framework/framework.html",
      "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost-optimization.html",
@@ -217,8 +261,13 @@ def run(table,day,now,reviewer,reader=fetch,clock=lambda:datetime.now(IST),prior
         sources=[s for s in all_sources if s["status"]=="OK"]
         if not sources:
             raise ValueError("no official source")
+        failure_stage="budget_guard"
+        allowed,stop_reason=_autonomy_allows_ai(table,now)
+        if not allowed:
+            raise PermissionError(stop_reason)
         failure_stage="bedrock_review"
         output=reviewer(brief,drafts,sources)
+        _autonomy_record_spend(table,now,bedrock_in=3200,bedrock_out=600)
         failure_stage="review_validation"
         review=validate_review(output,drafts,sources)
         result["review"]=review
