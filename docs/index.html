@@ -78,7 +78,7 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <div id="proposal" hidden><p id="decision"></p><button class="primary" id="approve">Confirm focus</button> <button id="decline">Discard</button></div>
 <details id="inbox" open><summary id="count">Instructions</summary><div id="orders"></div></details></section>
 <section><h2>Choose a specialist</h2><div id="agents"></div></section>
-</div></div><p class="muted" id="sync"></p></div></main>
+</div></div><p class="muted" id="sync"></p></div><p class="muted"><a href="privacy/">Privacy Policy</a> &middot; <a href="terms/">Terms of Service</a> &middot; <a href="data-deletion/">Data deletion</a></p></main>
 <script>
 const el=id=>document.getElementById(id);
 document.querySelectorAll('[data-team-agent]').forEach(button=>button.addEventListener('click',()=>{const name=button.dataset.teamAgent;if(name==='FRIDAY'){el('talkNow').click();return}if(!state||!Array.isArray(state.team)||!state.team.some(r=>r[0]===name)){el('feedback').textContent='Specialist not available in current team configuration.';return}selectAgent(name);el('message').focus();el('message').scrollIntoView({block:'center',behavior:'smooth'})}));
