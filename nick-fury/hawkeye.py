@@ -23,7 +23,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def request(key,path,payload=None,idempotency=None):
     # No arbitrary URL, no credential in URL, no retries.
-    if path not in ("platform-connections","account-context","create-post") and not re.fullmatch(r"get-post/[0-9a-f]{24}",path):
+    if path not in ("platform-connections","account-context","create-post",QUEUE_PATH) and not re.fullmatch(r"get-post/[0-9a-f]{24}",path):
         raise ValueError("invalid provider path")
     if (path=="create-post")!=(payload is not None):
         raise ValueError("invalid method")
@@ -71,6 +71,54 @@ def readiness(api):
                           "ready":active and ctx.get("features",{}).get("publishing") is True and type(remaining) is int and remaining>0,
                           "media_status":"TEXT_SUPPORTED" if channel=="LinkedIn" else "RENDERED_VIDEO_REQUIRED"}
     return results
+
+
+QUEUE_PATH="list-posts?page=1&limit=100"
+QUEUE_STATES={"draft","scheduled","published","failed","partially_published"}
+TARGET_STATES=QUEUE_STATES|{"pending","processing"}
+
+def queue_inventory(api,now):
+    """Bounded provider snapshot. No captions, URLs, or raw records persisted."""
+    raw=api(QUEUE_PATH)
+    posts=raw["posts"]; pg=raw["pagination"]
+    if (not isinstance(posts,list) or len(posts)>100 or pg.get("page")!=1
+        or pg.get("hasNextPage") is not False or type(pg.get("totalItems")) is not int
+        or pg["totalItems"]!=len(posts)):
+        raise ValueError("incomplete provider inventory")
+    groups=set()
+    result={ch:{"target":target,"scheduled_7d":0,"next_scheduled":None,
+                "drafts":0,"failed":0,"uncertain":0,"published":0} for ch,target in PAGES.items()}
+    for post in posts:
+        group=post["postGroupId"]; status=post["status"]; targets=post["platforms"]
+        if not isinstance(group,str) or not GROUP.fullmatch(group) or group in groups or status not in QUEUE_STATES or not isinstance(targets,list) or not targets:
+            raise ValueError("invalid provider group")
+        groups.add(group)
+        seen=set()
+        for target in targets:
+            pid=target["platformId"]; state=target["status"]
+            if not isinstance(pid,str) or pid in seen or state not in TARGET_STATES:
+                raise ValueError("invalid provider target")
+            seen.add(pid)
+            ch=next((ch for ch,v in PAGES.items() if v==pid),None)
+            if ch is None:continue
+            if target.get("platform")!=ch.lower():raise ValueError("target platform mismatch")
+            row=result[ch]
+            if status=="scheduled" and state=="scheduled":
+                at=datetime.fromisoformat(post["scheduledTime"].replace("Z","+00:00"))
+                if at.utcoffset() is None:raise ValueError("schedule missing timezone")
+                if at<=now:
+                    row["uncertain"]+=1
+                else:
+                    if at<=now+timedelta(days=7):row["scheduled_7d"]+=1
+                    if row["next_scheduled"] is None or at<datetime.fromisoformat(row["next_scheduled"]):
+                        row["next_scheduled"]=at.isoformat()
+            elif state=="draft" and status=="draft":row["drafts"]+=1
+            elif state=="failed" and status in ("failed","partially_published"):row["failed"]+=1
+            elif state=="published" and status in ("published","partially_published"):row["published"]+=1
+            else:row["uncertain"]+=1
+    return {"state":"OBSERVED","observed_at":now.isoformat(),"channels":result,
+            "scope":"Complete bounded Publora snapshot only; not native delivery or approval evidence."}
+
 
 def current_plan(table,day):
     row=table.get_item(Key={"pk":"nickfury#plan#"+day},ConsistentRead=True).get("Item",{})
@@ -131,6 +179,8 @@ def preflight(table,day,now,api,legacy_disabled):
         report={"status":"CHECKED","channels":channels}
     except Exception as exc:
         report={"status":"UNAVAILABLE","reason":type(exc).__name__}
+    try:report["queue"]=queue_inventory(api,now)
+    except Exception:report["queue"]={"state":"UNAVAILABLE","observed_at":now.isoformat()}
     report.update(day=day,observed_at=now.isoformat(),legacy_publisher_disabled=legacy_disabled,
                   publication_scope="LinkedIn text only; no rendered media; explicit owner action required")
     try:
