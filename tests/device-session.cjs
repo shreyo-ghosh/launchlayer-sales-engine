@@ -7,7 +7,7 @@ let stored, revoked=false;
 async function openTab(){
   const elements={remember:{checked:false}};
   const context={
-    document:{getElementById:id=>elements[id]??={children:[],hidden:true}},
+    document:{getElementById:id=>elements[id]??={children:[],hidden:true},querySelectorAll:()=>[]},
     window:{addEventListener(){}},location:{reload(){}},setInterval(){},
     localStorage:{getItem:()=>stored,setItem:(k,v)=>{stored=v},removeItem:()=>{stored=null}},
     async fetch(url,opts){

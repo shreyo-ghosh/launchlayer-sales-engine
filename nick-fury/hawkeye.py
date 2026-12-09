@@ -11,11 +11,226 @@ IST=timezone(timedelta(hours=5,minutes=30))
 TTL=45*86400
 PAGES={"LinkedIn":"linkedin-143744064","Instagram":"instagram-17841476097716229","YouTube":"youtube-UCOafZATka7QRig0GFKX9n6w"}
 LINKEDIN=PAGES["LinkedIn"]
+PEPPER_CHANNELS=("LinkedIn","Instagram","YouTube")
+HOOK_RUBRIC=("specificity","curiosity","visible_proof","truthfulness","audience_fit")
+APPROVED_ASSETS_KEY="nickfury#delivery#approved-assets-v1"
+USED_ASSETS_KEY="nickfury#delivery#used-assets-v1"
+BUDGET_CHECK_KEY="nickfury#delivery#budget-v1"
+RESERVE_PREFIX="nickfury#delivery#reserve#"
 BASE="https://api.publora.com/api/v1/"
 GROUP=re.compile(r"[0-9a-f]{24}")
 
 def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+
+def valid_fp(value):
+    return isinstance(value,str) and len(value)==64 and all(c in "0123456789abcdef" for c in value)
+
+def validate_approved_assets(assets):
+    if not isinstance(assets,list) or len(assets)>200:
+        raise ValueError("invalid assets list")
+    normalized=[];seen=set()
+    for asset in assets:
+        if not isinstance(asset,dict):raise ValueError("asset must be dict")
+        fp=asset.get("fingerprint")
+        ch=asset.get("channel")
+        kind=asset.get("kind")
+        if not valid_fp(fp) or fp in seen or ch not in PEPPER_CHANNELS or kind not in ("text","video"):
+            raise ValueError("invalid asset fingerprint, channel or kind")
+        if kind=="text" and ch!="LinkedIn":
+            raise ValueError("text asset only allowed on LinkedIn")
+        if asset.get("rights_clear") is not True or asset.get("technical_review")!=fp or asset.get("owner_approval")!=fp:
+            raise ValueError("asset missing required review or rights bindings")
+        item={"fingerprint":fp,"channel":ch,"kind":kind,"rights_clear":True,"technical_review":fp,"owner_approval":fp}
+        if isinstance(asset.get("approved_at"),str) and asset["approved_at"].strip():
+            item["approved_at"]=asset["approved_at"].strip()[:40]
+        if kind=="video":
+            ts=asset.get("thor_score");opening=asset.get("thor_opening_review")
+            if asset.get("thor_final_review")!=fp or type(ts) is not int or not 95<=ts<=100:
+                raise ValueError("video asset requires THOR final score >=95")
+            if (not isinstance(opening,dict) or opening.get("fingerprint")!=fp
+                or opening.get("reviewer")!="THOR" or opening.get("stage")!="FINAL_MEDIA"
+                or opening.get("critical_defects") is not False):
+                raise ValueError("video asset requires THOR final-media opening review")
+            scores=opening.get("scores")
+            if (not isinstance(scores,dict) or set(scores)!=set(HOOK_RUBRIC)
+                or any(type(scores[k]) is not int or not 0<=scores[k]<=4 for k in HOOK_RUBRIC)
+                or sum(scores.values())<18):
+                raise ValueError("video asset requires THOR opening rubric >=18/20")
+            item["thor_final_review"]=fp
+            item["thor_score"]=ts
+            item["thor_opening_review"]={"fingerprint":fp,"reviewer":"THOR","stage":"FINAL_MEDIA","critical_defects":False,"scores":{k:scores[k] for k in HOOK_RUBRIC}}
+        seen.add(fp)
+        normalized.append(item)
+    return normalized
+
+def observed_linkedin_used(table,now):
+    used=set()
+    for offset in range(31):
+        d=(now.astimezone(IST).date()-timedelta(days=offset)).isoformat()
+        try:
+            row=table.get_item(Key={"pk":delivery_key(d)},ConsistentRead=True).get("Item",{})
+            rec=json.loads(row.get("data","{}"))
+            if (isinstance(rec,dict) and rec.get("channel")=="LinkedIn" and rec.get("target")==LINKEDIN
+                and rec.get("status") in ("RESERVED","SUBMITTED","PUBLISHED","UNCERTAIN")):
+                for field in ("draft_fingerprint","approved_asset_fingerprint"):
+                    if valid_fp(rec.get(field)):
+                        used.add(rec[field])
+        except Exception:
+            continue
+    return used
+
+def load_used_assets(table,now):
+    used={ch:set() for ch in PEPPER_CHANNELS};rev=0
+    try:
+        row=table.get_item(Key={"pk":USED_ASSETS_KEY},ConsistentRead=True).get("Item",{})
+        if row.get("data"):
+            udata=json.loads(row["data"])
+            if udata.get("schema")==1 and udata.get("kind")=="used_assets" and isinstance(udata.get("channels"),dict):
+                rev=int(row.get("rev",0))
+                for ch in PEPPER_CHANNELS:
+                    vals=udata["channels"].get(ch,[])
+                    if isinstance(vals,list):
+                        used[ch].update(v for v in vals if valid_fp(v))
+    except Exception:
+        pass
+    try:
+        arow=table.get_item(Key={"pk":APPROVED_ASSETS_KEY},ConsistentRead=True).get("Item",{})
+        if arow.get("data"):
+            adata=json.loads(arow["data"])
+            if adata.get("schema")==1 and isinstance(adata.get("used_fingerprints"),dict):
+                for ch in PEPPER_CHANNELS:
+                    vals=adata["used_fingerprints"].get(ch,[])
+                    if isinstance(vals,list):
+                        used[ch].update(v for v in vals if valid_fp(v))
+    except Exception:
+        pass
+    used["LinkedIn"].update(observed_linkedin_used(table,now))
+    return {ch:sorted(used[ch]) for ch in PEPPER_CHANNELS},rev
+
+def cas_args(row,rev):
+    if not row:
+        return {"ConditionExpression":"attribute_not_exists(pk)"}
+    if rev:
+        return {"ConditionExpression":"rev = :r","ExpressionAttributeValues":{":r":rev}}
+    return {"ConditionExpression":"attribute_not_exists(rev)"}
+
+def save_used_fingerprint(table,channel,fp,now):
+    if channel not in PEPPER_CHANNELS or not valid_fp(fp):
+        raise ValueError("invalid used fingerprint")
+    used,rev=load_used_assets(table,now)
+    urow=table.get_item(Key={"pk":USED_ASSETS_KEY},ConsistentRead=True).get("Item",{})
+    if fp not in used[channel]:
+        used[channel]=sorted(set(used[channel])|{fp})
+    expiry=int(now.timestamp())+TTL
+    args={"Item":{"pk":USED_ASSETS_KEY,"rev":rev+1,"expires":expiry,"data":json.dumps({"schema":1,"kind":"used_assets","channels":used,"updated_at":now.isoformat()},ensure_ascii=False)},**cas_args(urow,rev)}
+    table.put_item(**args)
+    try:
+        arow=table.get_item(Key={"pk":APPROVED_ASSETS_KEY},ConsistentRead=True).get("Item",{})
+        if arow.get("data"):
+            adata=json.loads(arow["data"])
+            if adata.get("schema")==1 and isinstance(adata.get("assets"),list):
+                adata["used_fingerprints"]=used
+                arev=int(arow.get("rev",0))
+                aargs={"Item":{"pk":APPROVED_ASSETS_KEY,"rev":arev+1,"expires":expiry,"data":json.dumps(adata,ensure_ascii=False)},**cas_args(arow,arev)}
+                table.put_item(**aargs)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"]!="ConditionalCheckFailedException":raise
+
+def sync_approved_assets(table,day,now,assets,assets_sha256):
+    if digest(assets)!=assets_sha256:
+        raise ValueError("assets digest mismatch")
+    normalized=validate_approved_assets(assets)
+    if len(json.dumps(normalized,ensure_ascii=False).encode())>160000:
+        raise ValueError("approved assets capacity exceeded")
+    used,urev=load_used_assets(table,now)
+    urow=table.get_item(Key={"pk":USED_ASSETS_KEY},ConsistentRead=True).get("Item",{})
+    expiry=int(now.timestamp())+TTL
+    uargs={"Item":{"pk":USED_ASSETS_KEY,"rev":urev+1,"expires":expiry,"data":json.dumps({"schema":1,"kind":"used_assets","channels":used,"updated_at":now.isoformat()},ensure_ascii=False)},**cas_args(urow,urev)}
+    table.put_item(**uargs)
+    arow=table.get_item(Key={"pk":APPROVED_ASSETS_KEY},ConsistentRead=True).get("Item",{})
+    arev=int(arow.get("rev",0)) if arow else 0
+    norm_sha=digest(normalized)
+    payload={"schema":1,"kind":"approved_assets","assets":normalized,"used_fingerprints":used,"synced_at":now.isoformat(),"assets_sha256":norm_sha}
+    aargs={"Item":{"pk":APPROVED_ASSETS_KEY,"rev":arev+1,"expires":expiry,"data":json.dumps(payload,ensure_ascii=False)},**cas_args(arow,arev)}
+    table.put_item(**aargs)
+    return {"status":"SYNCED","day":day,"count":len(normalized),"by_channel":{ch:sum(1 for a in normalized if a["channel"]==ch) for ch in PEPPER_CHANNELS},"assets_sha256":norm_sha,"publication_authorized":False}
+
+def record_budget(table,day,now,budget_ok,source,spend_note,observed_at):
+    if type(budget_ok) is not bool or not isinstance(source,str) or not 2<=len(source.strip())<=120 or not isinstance(spend_note,str) or not 2<=len(spend_note.strip())<=240 or not isinstance(observed_at,str):
+        raise ValueError("invalid budget check fields")
+    at=datetime.fromisoformat(observed_at)
+    if at.utcoffset() is None or not timedelta(0)<=now-at<=timedelta(hours=24):
+        raise ValueError("stale or missing timezone budget timestamp")
+    brow=table.get_item(Key={"pk":BUDGET_CHECK_KEY},ConsistentRead=True).get("Item",{})
+    brev=int(brow.get("rev",0)) if brow else 0
+    expiry=int(now.timestamp())+TTL
+    payload={"schema":1,"kind":"budget_check","budget_ok":budget_ok,"source":source.strip(),"spend_note":spend_note.strip(),"observed_at":at.astimezone(IST).isoformat(),"recorded_at":now.isoformat()}
+    bargs={"Item":{"pk":BUDGET_CHECK_KEY,"rev":brev+1,"expires":expiry,"data":json.dumps(payload,ensure_ascii=False)},**cas_args(brow,brev)}
+    table.put_item(**bargs)
+    return {"status":"RECORDED","day":day,"budget_ok":budget_ok,"observed_at":payload["observed_at"],"publication_authorized":False}
+
+def reserve_asset(table,day,now,channel,fp):
+    if channel not in PEPPER_CHANNELS or not valid_fp(fp):
+        raise ValueError("invalid reservation channel or fingerprint")
+    arow=table.get_item(Key={"pk":APPROVED_ASSETS_KEY},ConsistentRead=True).get("Item",{})
+    adata=json.loads(arow.get("data","{}"))
+    try:
+        assets=validate_approved_assets(adata.get("assets")) if adata.get("schema")==1 else []
+    except ValueError:
+        assets=[]
+    asset=next((a for a in assets if a["channel"]==channel and a["fingerprint"]==fp),None)
+    if not asset:
+        return {"status":"BLOCKED","reason":"approved asset missing or invalid","publication_authorized":False}
+    used,_=load_used_assets(table,now)
+    if fp in used[channel]:
+        return {"status":"ALREADY_USED","reason":"asset fingerprint already used or reserved","publication_authorized":False}
+    budget_ok=False
+    try:
+        brow=table.get_item(Key={"pk":BUDGET_CHECK_KEY},ConsistentRead=True).get("Item",{})
+        bdata=json.loads(brow.get("data","{}"))
+        bobs=datetime.fromisoformat(bdata["observed_at"])
+        budget_ok=(bdata.get("schema")==1 and bdata.get("kind")=="budget_check" and bdata.get("budget_ok") is True and bobs.utcoffset() is not None and timedelta(0)<=now-bobs<=timedelta(hours=24))
+    except (KeyError,TypeError,ValueError):
+        budget_ok=False
+    if not budget_ok:
+        return {"status":"BLOCKED","reason":"verified fresh budget check required","publication_authorized":False}
+    srow=table.get_item(Key={"pk":status_key(day)},ConsistentRead=True).get("Item",{})
+    report=json.loads(srow.get("data","{}")) if srow.get("data") else {}
+    try:
+        obs=datetime.fromisoformat(report["observed_at"])
+        qobs=datetime.fromisoformat(report["queue"]["observed_at"])
+        ch_state=report["channels"][channel]
+        q_state=report["queue"]["channels"][channel]
+        next_sched=q_state.get("next_scheduled")
+        unbuffered=True
+        if next_sched is not None:
+            due=datetime.fromisoformat(next_sched)
+            if due.utcoffset() is None or due<now or due<=now+timedelta(days=7):
+                unbuffered=False
+        ready=(report.get("day")==day and report.get("status")=="CHECKED"
+               and obs.utcoffset() is not None and timedelta(0)<=now-obs<=timedelta(hours=6)
+               and report["queue"].get("state")=="OBSERVED"
+               and qobs.utcoffset() is not None and timedelta(0)<=now-qobs<=timedelta(hours=6)
+               and ch_state.get("target")==PAGES[channel] and ch_state.get("connected") is True
+               and ch_state.get("connection_status")=="active" and ch_state.get("token_status") in ("valid","expiring_soon")
+               and type(ch_state.get("remaining_monthly")) is int and ch_state["remaining_monthly"]>0
+               and q_state.get("target")==PAGES[channel] and q_state.get("uncertain")==0 and unbuffered)
+    except (KeyError,TypeError,ValueError):
+        ready=False
+    if not ready:
+        return {"status":"BLOCKED","reason":"provider readiness or queue inventory check failed","publication_authorized":False}
+    reserve_key=RESERVE_PREFIX+day+"#"+channel.lower()
+    expiry=int(now.timestamp())+TTL
+    record={"schema":1,"kind":"slot_reservation","day":day,"channel":channel,"target":PAGES[channel],"fingerprint":fp,"asset_kind":asset["kind"],"reserved_at":now.isoformat(),"status":"RESERVED_PENDING_OWNER_PUBLISH","publication_authorized":False,"send_authorized":False}
+    try:
+        table.put_item(Item={"pk":reserve_key,"status":"RESERVED_PENDING_OWNER_PUBLISH","expires":expiry,"data":json.dumps(record,ensure_ascii=False)},ConditionExpression="attribute_not_exists(pk)")
+    except ClientError as exc:
+        if exc.response["Error"]["Code"]=="ConditionalCheckFailedException":
+            return {"status":"ALREADY_RESERVED","reason":"channel slot already reserved for day","publication_authorized":False}
+        raise
+    save_used_fingerprint(table,channel,fp,now)
+    return {"status":"RESERVED","day":day,"channel":channel,"fingerprint":fp,"kind":asset["kind"],"reservation_key":reserve_key,"publication_authorized":False,"send_authorized":False}
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
@@ -237,6 +452,10 @@ def publish(table,day,now,api,legacy_disabled,approval_hash):
         if exc.response["Error"]["Code"]=="ConditionalCheckFailedException":
             return {"status":"ALREADY_RESERVED","reason":"reconcile existing submission; no resend"}
         raise
+    try:
+        save_used_fingerprint(table,"LinkedIn",fingerprint,now)
+    except Exception:
+        pass
     # Only this explicit owner operation can send. A timed-out submission is never retried.
     result=dict(base,status="UNCERTAIN",reason="submission not confirmed; reconcile manually")
     try:
@@ -291,9 +510,36 @@ def handler(event,context):
     if not isinstance(event,dict) or event.get("day")!=now.date().isoformat():
         return {"status":"REJECTED"}
     action=event.get("action")
+    table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
+    if action=="hawkeye_sync_approved_assets":
+        if set(event)!={"action","day","assets","assets_sha256"}:
+            return {"status":"REJECTED"}
+        try:
+            result=sync_approved_assets(table,event["day"],now,event["assets"],event["assets_sha256"])
+        except Exception as exc:
+            result={"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
+        print(json.dumps({"status":result.get("status"),"action":action}))
+        return result
+    if action=="hawkeye_record_budget":
+        if set(event)!={"action","day","budget_ok","source","spend_note","observed_at"}:
+            return {"status":"REJECTED"}
+        try:
+            result=record_budget(table,event["day"],now,event["budget_ok"],event["source"],event["spend_note"],event["observed_at"])
+        except Exception as exc:
+            result={"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
+        print(json.dumps({"status":result.get("status"),"action":action}))
+        return result
+    if action=="hawkeye_reserve_asset":
+        if set(event)!={"action","day","channel","fingerprint"}:
+            return {"status":"REJECTED"}
+        try:
+            result=reserve_asset(table,event["day"],now,event["channel"],event["fingerprint"])
+        except Exception as exc:
+            result={"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
+        print(json.dumps({"status":result.get("status"),"action":action}))
+        return result
     if action not in ("hawkeye_preflight","hawkeye_publish_linkedin","hawkeye_reconcile") or set(event)!=({"action","day","draft_fingerprint"} if action=="hawkeye_publish_linkedin" else {"action","day"}):
         return {"status":"REJECTED"}
-    table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
     # Legacy enabled or uncertain means public publishing is blocked.
     try:
         disabled=boto3.client("events").describe_rule(Name="launchlayer-friday").get("State")=="DISABLED"
