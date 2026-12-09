@@ -70,6 +70,18 @@ def plan(now: datetime, channels: Mapping, assets: list[dict], *, budget_ok: boo
             if kind == "video":
                 if asset.get("thor_final_review") != fp or type(asset.get("thor_score")) is not int or not 95 <= asset["thor_score"] <= 100:
                     continue
+                # R10.1: actual rendered opening evidence, not script scoring.
+                opening = asset.get("thor_opening_review")
+                dimensions = ("specificity", "curiosity", "visible_proof", "truthfulness", "audience_fit")
+                if (not isinstance(opening, dict) or opening.get("fingerprint") != fp
+                    or opening.get("reviewer") != "THOR" or opening.get("stage") != "FINAL_MEDIA"
+                    or opening.get("critical_defects") is not False):
+                    continue
+                scores = opening.get("scores")
+                if (not isinstance(scores, dict) or set(scores) != set(dimensions)
+                    or any(type(scores[k]) is not int or not 0 <= scores[k] <= 4 for k in dimensions)
+                    or sum(scores.values()) < 18):
+                    continue
             elif kind != "text" or channel != "LinkedIn":
                 continue
             candidates.append((0 if kind == "video" else 1, fp, kind))

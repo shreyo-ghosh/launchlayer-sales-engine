@@ -11,7 +11,9 @@ class PepperTests(unittest.TestCase):
                        for c in ("LinkedIn", "Instagram", "YouTube")}
         self.asset = {"channel":"YouTube", "kind":"video", "fingerprint":self.fp,
                       "technical_review":self.fp, "owner_approval":self.fp,
-                      "rights_clear":True, "thor_final_review":self.fp, "thor_score":95}
+                      "rights_clear":True, "thor_final_review":self.fp, "thor_score":95,
+                      "thor_opening_review":{"fingerprint":self.fp,"reviewer":"THOR","stage":"FINAL_MEDIA",
+                          "critical_defects":False,"scores":dict.fromkeys(("specificity","curiosity","visible_proof","truthfulness","audience_fit"),4)}}
     def check(self, assets=None, **overrides):
         args = {"budget_ok":True,"inventory_complete":True,"monthly_remaining":3}
         args.update(overrides)
@@ -20,6 +22,28 @@ class PepperTests(unittest.TestCase):
         self.states["Instagram"]["connected"] = False
         self.assertEqual(self.check()["Instagram"]["action"],"HOLD_CHANNEL")
         self.assertEqual(self.check()["YouTube"]["action"],"PROPOSE_RESERVATION")
+    def test_reject_missing_opening_review(self):
+        self.asset.pop("thor_opening_review")
+        self.assertEqual(self.check()["YouTube"]["action"],"BUILD_BUFFER")
+    def test_reject_wrong_asset_or_preproduction(self):
+        review=self.asset["thor_opening_review"]
+        review["fingerprint"]="b"*64
+        self.assertEqual(self.check()["YouTube"]["action"],"BUILD_BUFFER")
+        review["fingerprint"]=self.fp
+        review["stage"]="SCRIPT"
+        self.assertEqual(self.check()["YouTube"]["action"],"BUILD_BUFFER")
+    def test_reject_critical_or_low_score(self):
+        review=self.asset["thor_opening_review"]
+        review["critical_defects"]=True
+        self.assertEqual(self.check()["YouTube"]["action"],"BUILD_BUFFER")
+        review["critical_defects"]=False
+        review["scores"]["truthfulness"]=1
+        self.assertEqual(self.check()["YouTube"]["action"],"BUILD_BUFFER")
+        review["scores"]["truthfulness"]=2
+        self.assertEqual(self.check()["YouTube"]["action"],"PROPOSE_RESERVATION")
+    def test_reject_noninteger_score(self):
+        self.asset["thor_opening_review"]["scores"]["specificity"]=True
+        self.assertEqual(self.check()["YouTube"]["action"],"BUILD_BUFFER")
     def test_reject_bad_final_review(self):
         self.asset["thor_score"] = 94
         self.assertEqual(self.check()["YouTube"]["action"],"BUILD_BUFFER")
