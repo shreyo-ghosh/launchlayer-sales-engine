@@ -4,7 +4,11 @@ import hashlib
 import os
 import re
 import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone, timedelta
+from urllib.parse import urlencode
 from decimal import Decimal, InvalidOperation
 from botocore.exceptions import ClientError
 from botocore.config import Config
@@ -712,7 +716,7 @@ def native_crm_status(table,key):
             "scope":"Native CRM records; imported records are not evidence of actual cash received."}
 
 # R5: additive owner-scoped commercial registry. Separate from CRM v1 and consent.
-R5_ACTIONS=("r5_business_view","r5_leads_preview","r5_leads_commit","r5_proposal_preview","r5_thor_view","r5_refresh_preview","r5_refresh_commit","r5_lead_promote_preview","r5_lead_promote_commit","r5_receipt_preview","r5_receipt_commit","r5_growth_view","r5_growth_snapshot_preview","r5_growth_snapshot_commit","r5_content_pack_create","r5_asset_approve_commit")
+R5_ACTIONS=("r5_business_view","r5_leads_preview","r5_leads_commit","r5_proposal_preview","r5_thor_view","r5_refresh_preview","r5_refresh_commit","r5_lead_promote_preview","r5_lead_promote_commit","r5_receipt_preview","r5_receipt_commit","r5_growth_view","r5_growth_snapshot_preview","r5_growth_snapshot_commit","r5_content_pack_create","r5_asset_approve_commit","r5_analytics_view","r5_analytics_refresh")
 R5_LEAD_LIMIT=200
 def r5_lead_load(table,key):
     row=table.get_item(Key={"pk":key+"#business-leads-v1"},ConsistentRead=True).get("Item")
@@ -820,15 +824,17 @@ def r5_monetization_status(snapshots,cash_received):
             "ypp_tier2_adsense":{"subs_pct":pct(subs,1000),"watch_hours_pct":t2_watch,"shorts_views_pct":t2_shorts,"eligible":bool(subs is not None and subs>=1000 and ((wh is not None and wh>=4000) or (sv is not None and sv>=10_000_000)))},
             "recommended_path":faster,"stayed_to_watch_pct":yt.get("stayed_to_watch_pct"),"avg_viewed_pct":yt.get("avg_viewed_pct"),
             "r10_target_gap":{"stayed_to_watch_initial_50":round(50.0-yt["stayed_to_watch_pct"],1) if yt.get("stayed_to_watch_pct") is not None else None,"avg_viewed_85":round(85.0-yt["avg_viewed_pct"],1) if yt.get("avg_viewed_pct") is not None else None},
-            "active_streams":yt.get("monetized_streams",[])}
+            "active_streams":yt.get("monetized_streams",[]),"source":yt.get("source","manual") if yt else None,"fields_from_manual":yt.get("fields_from_manual",[])}
     ig=snapshots.get("Instagram") or {}
     fol=ig.get("subscribers_or_followers");reach=ig.get("reach");saves=ig.get("saves");shares=ig.get("shares")
     ssr=round(((saves+shares)/reach)*100.0,2) if all(type(x) is int for x in (reach,saves,shares)) and reach>0 else None
     ig_out={"observed_at":ig.get("observed_at"),"followers":fol,"creator_10k_pct":pct(fol,10000),"reach":reach,"saves":saves,"shares":shares,
-            "save_share_rate_pct":ssr,"viral_benchmark_3pct_met":bool(ssr is not None and ssr>=3.0),"qualified_inquiries":ig.get("qualified_inquiries"),"active_streams":ig.get("monetized_streams",[])}
+            "save_share_rate_pct":ssr,"viral_benchmark_3pct_met":bool(ssr is not None and ssr>=3.0),"qualified_inquiries":ig.get("qualified_inquiries"),"active_streams":ig.get("monetized_streams",[]),
+            "source":ig.get("source","manual") if ig else None,"fields_from_manual":ig.get("fields_from_manual",[])}
     li=snapshots.get("LinkedIn") or {}
     li_out={"observed_at":li.get("observed_at"),"followers":li.get("subscribers_or_followers"),"reach":li.get("reach"),"saves":li.get("saves"),"shares":li.get("shares"),
-            "qualified_inquiries":li.get("qualified_inquiries"),"day1_monetization_ready":True,"verified_cash":cash_received,"active_streams":li.get("monetized_streams",[])}
+            "qualified_inquiries":li.get("qualified_inquiries"),"day1_monetization_ready":True,"verified_cash":cash_received,"active_streams":li.get("monetized_streams",[]),
+            "source":li.get("source","manual") if li else None,"fields_from_manual":li.get("fields_from_manual",[])}
     return {"YouTube":yt_out,"Instagram":ig_out,"LinkedIn":li_out}
 
 R5_UNSAFE_TEXT=re.compile(r"https?://|www\.|@|[<>#]|\bguarantee(?:d|s)?\b|\d+\s*%|(?:₹|\$|€|£)\s*\d|\bclient\s+(?:saved|result|revenue)\b",re.I)
@@ -972,6 +978,9 @@ def r5_thor_view(table,key,now):
 
 def r5_business_operation(table,key,body,now):
     action=body["action"]
+    if action in ("r5_analytics_view","r5_analytics_refresh"):
+        if body!={"action":action}:raise ValueError("exact analytics request")
+        return reply(200,analytics_operation(table,key,action,now))
     if action=="r5_thor_view":
         if body!={"action":"r5_thor_view"}:raise ValueError("exact advisory request")
         return reply(200,r5_thor_view(table,key,now))
@@ -1061,7 +1070,11 @@ def r5_business_operation(table,key,body,now):
         pepper_ledger,used_fps=r5_pepper_ledger_status(table,assets)
         reserve={ch:sum(1 for a in assets.values() if a.get("channel")==ch) for ch in GROWTH_CHANNELS}
         available={ch:sum(1 for fp,a in assets.items() if a.get("channel")==ch and fp not in used_fps) for ch in GROWTH_CHANNELS}
-        return reply(200,{"state":"OBSERVED","monetization":r5_monetization_status(snapshots,cash),"approved_reserve":reserve,"available_reserve":available,"pepper_ledger":pepper_ledger,"pack_count":len(packs),"recent_packs":list(packs.values())[-5:],"send_authorized":False,"publish_authorized":False})
+        try:
+            live,_=analytics_load(table,key)
+            cards={n:analytics_card(live["sources"].get(n),now,ANALYTICS_LABELS[n]) for n in ("youtube","instagram","linkedin")}
+        except (ValueError,TypeError,KeyError):cards={}
+        return reply(200,{"state":"OBSERVED","monetization":r5_monetization_status(analytics_growth_snapshots(snapshots,cards),cash),"approved_reserve":reserve,"available_reserve":available,"pepper_ledger":pepper_ledger,"pack_count":len(packs),"recent_packs":list(packs.values())[-5:],"send_authorized":False,"publish_authorized":False})
     if action in ("r5_growth_snapshot_preview","r5_growth_snapshot_commit"):
         opt={"subscribers_or_followers","uploads_90d","watch_hours_365d","shorts_views_90d","stayed_to_watch_pct","avg_viewed_pct","saves","shares","reach","qualified_inquiries","monetized_streams"}
         req={"action","channel","observed_at"} if action.endswith("preview") else {"action","channel","observed_at","revision","digest","confirm"}
@@ -1168,6 +1181,650 @@ def r5_business_operation(table,key,body,now):
     vision=r5_latest_vision(table,now)
     return reply(200,{"state":"OBSERVED" if rev else "NOT_MIGRATED","lead_state":"OBSERVED" if lead_rev else "NOT_OBSERVED","leads":[{"id":k,**v} for k,v in sorted(leads.items(),key=lambda item:(-item[1]["score"],item[0]))],"deal_actions":actions,"stages":stages if rev else None,"cash_received":cash,"offer_bookings":vision["offer_bookings"] if vision else None,"offer_booking_breakdown":vision["offer_booking_breakdown"] if vision else None,"vision_attribution":vision,"project_cost_inr":None,"budget_target_inr":300,"send_authorized":False})
 
+# R11: owner live analytics hub. Official read-only APIs only; credentials are
+# read by SSM parameter name at call time and never stored, returned or logged.
+# External collection runs only when ANALYTICS_LIVE_ENABLED is exactly "true".
+ANALYTICS_LIVE="#analytics-live-v1"
+ANALYTICS_HISTORY="#analytics-history-v1"
+ANALYTICS_LOCK="#analytics-refresh-lock-v1"
+ANALYTICS_MIN_INTERVAL=600
+ANALYTICS_HISTORY_LIMIT=240
+ANALYTICS_HISTORY_SPACING=50*60
+ANALYTICS_STALE_AFTER=6*3600
+ANALYTICS_DEADLINE=15.0
+ANALYTICS_EXTERNAL=("youtube","instagram","linkedin","publora","calendly")
+ANALYTICS_PARAMS={"youtube":("/launchlayer/youtube/analytics-oauth","/launchlayer/youtube/oauth"),
+    "instagram":("/launchlayer/instagram/access-token",),"linkedin":("/launchlayer/linkedin/analytics-token",),
+    "publora":("/launchlayer/publora/secure-key",),"calendly":("/launchlayer/calendly/read-token",)}
+ANALYTICS_URLS=("https://oauth2.googleapis.com/token","https://www.googleapis.com/youtube/v3/","https://youtubeanalytics.googleapis.com/v2/reports?",
+    "https://graph.instagram.com/v25.0/","https://api.linkedin.com/rest/","https://api.publora.com/api/v1/list-posts?","https://api.calendly.com/")
+YT_API="https://www.googleapis.com/youtube/v3/"
+YT_REPORTS="https://youtubeanalytics.googleapis.com/v2/reports?"
+YT_CHANNEL="UCOafZATka7QRig0GFKX9n6w"
+IG_API="https://graph.instagram.com/v25.0/"
+IG_ACTOR="17841476097716229"
+IG_USERNAME="launchlayer.tech"
+LI_API="https://api.linkedin.com/rest/"
+LI_ORG="143744064"
+LI_VERSION="202611"
+CAL_API="https://api.calendly.com/"
+CAL_URL="https://calendly.com/launchlayer-techh"
+PUBLORA_TARGETS={"linkedin-143744064":"LinkedIn","instagram-17841476097716229":"Instagram","youtube-UCOafZATka7QRig0GFKX9n6w":"YouTube"}
+ANALYTICS_LABELS={"youtube":"YouTube","instagram":"Instagram","linkedin":"LinkedIn","publora":"Publishing queue (Publora)","calendly":"Calendly bookings",
+    "pipeline":"Native CRM pipeline","cash":"Verified cash receipts","email":"Email outreach ledger","vision":"Vision attribution report","website":"Website offer clicks"}
+ANALYTICS_HINTS={
+    "youtube":"Connect YouTube: approve read-only YouTube and YouTube Analytics access for the LaunchLayer channel (activation runbook, YouTube).",
+    "instagram":"Connect Instagram: store a long-lived Instagram professional-account token with insights permission (activation runbook, Instagram).",
+    "linkedin":"Connect LinkedIn: page analytics need LinkedIn Community Management API approval. Until then, enter a manual LinkedIn snapshot.",
+    "publora":"Connect publishing counts: allow FRIDAY to read the existing Publora key (activation runbook, Publora).",
+    "calendly":"Connect Calendly: allow FRIDAY to read the existing Calendly token (activation runbook, Calendly).",
+    "pipeline":"Import your CRM in the Native CRM panel to see pipeline and wins.",
+    "website":"No website click counter exists yet. Bookings already carry UTM tags; a free page counter can be added later (activation runbook, Website).",
+    "disabled":"Live collection is switched off (ANALYTICS_LIVE_ENABLED). Showing the last stored or manual numbers."}
+
+class AnalyticsNotConnected(Exception):
+    pass
+
+class AnalyticsNoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
+def analytics_http(url,headers=None,form=None,timeout=5.0):
+    """Bounded GET (or OAuth token POST) to an allowlisted official API. No retries."""
+    if not isinstance(url,str) or not url.startswith(ANALYTICS_URLS) or any(c.isspace() for c in url):raise ValueError("unapproved analytics URL")
+    if (form is not None)!=(url=="https://oauth2.googleapis.com/token"):raise ValueError("read-only analytics request")
+    head={"Accept":"application/json",**(headers or {})}
+    data=None
+    if form is not None:
+        head["Content-Type"]="application/x-www-form-urlencoded";data=urlencode(form).encode()
+    req=urllib.request.Request(url,headers=head,data=data)
+    with urllib.request.build_opener(AnalyticsNoRedirect()).open(req,timeout=max(0.5,min(5.0,float(timeout)))) as response:
+        raw=response.read(1_000_001)
+    if len(raw)>1_000_000:raise ValueError("analytics response too large")
+    return json.loads(raw)
+
+def analytics_secret_loader(ssm):
+    def load(names):
+        reason="credential_missing"
+        for name in names:
+            try:p=ssm.get_parameter(Name=name,WithDecryption=True)["Parameter"]
+            except ClientError as exc:
+                code=exc.response.get("Error",{}).get("Code")
+                if code=="ParameterNotFound":continue
+                if code in ("AccessDeniedException","AccessDenied"):
+                    reason="runtime_permission_missing";continue
+                raise
+            if p.get("Type")!="SecureString" or not str(p.get("Value","")).strip():raise AnalyticsNotConnected("credential_not_secure_string")
+            return p["Value"].strip()
+        raise AnalyticsNotConnected(reason)
+    return load
+
+def analytics_int(value):
+    if type(value) is int and 0<=value<=10**15:return value
+    if type(value) is float and value.is_integer() and 0<=value<=10**15:return int(value)
+    if isinstance(value,str) and re.fullmatch(r"[0-9]{1,15}",value):return int(value)
+    return None
+
+def analytics_float(value):
+    if type(value) in (int,float) and 0<=float(value)<=10**15:return round(float(value),2)
+    return None
+
+def analytics_time(value):
+    try:
+        at=datetime.fromisoformat(str(value).replace("Z","+00:00"))
+        return at if at.utcoffset() is not None else None
+    except (TypeError,ValueError):
+        return None
+
+def analytics_text(value,limit=100):
+    text=re.sub(r"(?i)https?://\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}","[redacted]"," ".join(str(value or "").split()))
+    return text[:limit]
+
+def analytics_rows(report):
+    heads=[h.get("name") for h in report.get("columnHeaders",[]) if isinstance(h,dict)]
+    return [dict(zip(heads,r)) for r in (report.get("rows") or [])[:200] if isinstance(r,list) and len(r)==len(heads)]
+
+def analytics_youtube(secret,read,now):
+    try:cfg=json.loads(secret(ANALYTICS_PARAMS["youtube"]))
+    except ValueError:raise AnalyticsNotConnected("credential_shape")
+    if not isinstance(cfg,dict) or not all(isinstance(cfg.get(k),str) and cfg[k] for k in ("client_id","client_secret","refresh_token")):raise AnalyticsNotConnected("credential_shape")
+    form={k:cfg[k] for k in ("client_id","client_secret","refresh_token")}
+    token=read("https://oauth2.googleapis.com/token",form={**form,"grant_type":"refresh_token"})["access_token"]
+    auth={"Authorization":"Bearer "+token}
+    def data(path,params):return read(YT_API+path+"?"+urlencode(params),auth)
+    items=data("channels",{"part":"id,statistics,contentDetails","mine":"true"}).get("items") or []
+    if [x.get("id") for x in items]!=[YT_CHANNEL]:raise ValueError("unexpected YouTube channel")
+    stats=items[0].get("statistics",{})
+    metrics={"subscribers":None if stats.get("hiddenSubscriberCount") is True else analytics_int(stats.get("subscriberCount")),
+             "total_views":analytics_int(stats.get("viewCount")),"video_count":analytics_int(stats.get("videoCount"))}
+    uploads=items[0].get("contentDetails",{}).get("relatedPlaylists",{}).get("uploads")
+    if not isinstance(uploads,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",uploads):raise ValueError("invalid upload playlist")
+    page=data("playlistItems",{"part":"contentDetails","playlistId":uploads,"maxResults":50})
+    dates=[d for d in (analytics_time((x.get("contentDetails") or {}).get("videoPublishedAt")) for x in (page.get("items") or [])[:50]) if d and d<=now]
+    metrics["uploads_90d"]=sum(now-d<=timedelta(days=90) for d in dates)
+    metrics["uploads_30d"]=sum(now-d<=timedelta(days=30) for d in dates)
+    notes=[]
+    if page.get("nextPageToken") and dates and all(now-d<=timedelta(days=90) for d in dates):notes.append("Upload counts are a lower bound (latest 50 uploads read).")
+    end=now.astimezone(IST).date()-timedelta(days=2)
+    def window(days):return {"ids":"channel==MINE","startDate":(end-timedelta(days=days-1)).isoformat(),"endDate":end.isoformat()}
+    queries={"year":{**window(365),"metrics":"views,estimatedMinutesWatched","dimensions":"creatorContentType"},
+             "quarter":{**window(90),"metrics":"views","dimensions":"creatorContentType"},
+             "month":{**window(28),"metrics":"views,estimatedMinutesWatched,averageViewPercentage,subscribersGained,subscribersLost"},
+             "top":{**window(28),"metrics":"views,estimatedMinutesWatched,averageViewPercentage","dimensions":"video","sort":"-views","maxResults":5}}
+    def report(item):
+        name,params=item
+        try:return name,analytics_rows(read(YT_REPORTS+urlencode(params),auth))
+        except urllib.error.HTTPError as exc:return name,exc.code
+        except (ValueError,KeyError,TypeError,OSError):return name,None
+    with ThreadPoolExecutor(max_workers=4) as pool:reports=dict(pool.map(report,queries.items()))
+    for k in ("watch_hours_365d","shorts_views_90d","views_28d","watch_hours_28d","avg_viewed_pct","subscribers_net_28d"):metrics[k]=None
+    year,quarter,month,top=(reports[k] for k in ("year","quarter","month","top"))
+    if isinstance(year,list):
+        minutes=[analytics_int(r.get("estimatedMinutesWatched")) for r in year if r.get("creatorContentType") in ("VIDEO_ON_DEMAND","LIVE_STREAM")]
+        if all(m is not None for m in minutes):metrics["watch_hours_365d"]=round(sum(minutes)/60,1)
+    if isinstance(quarter,list):
+        views=[analytics_int(r.get("views")) for r in quarter if r.get("creatorContentType")=="SHORTS"]
+        if all(v is not None for v in views):metrics["shorts_views_90d"]=sum(views)
+    if isinstance(month,list) and len(month)<=1:
+        row=month[0] if month else {}
+        metrics["views_28d"]=analytics_int(row.get("views",0))
+        minutes=analytics_int(row.get("estimatedMinutesWatched",0))
+        metrics["watch_hours_28d"]=round(minutes/60,1) if minutes is not None else None
+        metrics["avg_viewed_pct"]=analytics_float(row.get("averageViewPercentage")) if row else None
+        gained,lost=analytics_int(row.get("subscribersGained",0)),analytics_int(row.get("subscribersLost",0))
+        metrics["subscribers_net_28d"]=gained-lost if gained is not None and lost is not None else None
+    rows=[]
+    if isinstance(top,list):
+        ids=[r.get("video") for r in top if isinstance(r.get("video"),str) and re.fullmatch(r"[A-Za-z0-9_-]{11}",r["video"])][:5]
+        titles={}
+        if ids:
+            try:
+                for v in data("videos",{"part":"snippet","id":",".join(ids)}).get("items",[])[:5]:
+                    if v.get("id") in ids and (v.get("snippet") or {}).get("channelId")==YT_CHANNEL:titles[v["id"]]=analytics_text(v["snippet"].get("title"))
+            except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError):notes.append("Video titles unavailable.")
+        for r in top:
+            if r.get("video") in ids:
+                rows.append({"id":r["video"],"title":titles.get(r["video"]),"url":"https://www.youtube.com/watch?v="+r["video"],"views_28d":analytics_int(r.get("views")),
+                             "watch_hours_28d":round(analytics_int(r.get("estimatedMinutesWatched")) /60,1) if analytics_int(r.get("estimatedMinutesWatched")) is not None else None,
+                             "avg_viewed_pct":analytics_float(r.get("averageViewPercentage"))})
+    failed=[k for k,v in reports.items() if not isinstance(v,list)]
+    if failed:
+        codes={v for v in reports.values() if type(v) is int}
+        notes.append("YouTube Analytics not authorised for this credential: reconnect with the yt-analytics.readonly scope." if codes&{401,403} else "Some YouTube Analytics reports were unavailable.")
+    notes.append("Click-through rate and Shorts 'stayed to watch' are not exposed by the YouTube Analytics API; see YouTube Studio.")
+    metrics["ctr_pct"]=None;metrics["stayed_to_watch_pct"]=None
+    return {"status":"partial" if failed else "ok","source":"youtube_data_api"+("" if len(failed)==len(reports) else "+youtube_analytics_api"),
+            "metrics":metrics,"top":rows,"notes":notes,"window":{"analytics_end_date":end.isoformat()}}
+
+def analytics_ig_value(entry):
+    if isinstance(entry.get("total_value"),dict):return analytics_int(entry["total_value"].get("value"))
+    values=entry.get("values")
+    if isinstance(values,list) and len(values)==1 and isinstance(values[0],dict):return analytics_int(values[0].get("value"))
+    return None
+
+def analytics_instagram(secret,read,now):
+    auth={"Authorization":"Bearer "+secret(ANALYTICS_PARAMS["instagram"])}
+    def get(path,params):return read(IG_API+path+"?"+urlencode(params),auth)
+    me=get("me",{"fields":"user_id,username,followers_count,media_count"})
+    if str(me.get("user_id"))!=IG_ACTOR or str(me.get("username","")).casefold()!=IG_USERNAME:raise ValueError("unexpected Instagram account")
+    since,until=int((now-timedelta(days=28)).timestamp()),int(now.timestamp())
+    def account(metric):
+        try:
+            found=[x for x in get(IG_ACTOR+"/insights",{"metric":metric,"period":"day","metric_type":"total_value","since":since,"until":until}).get("data",[]) if x.get("name")==metric]
+            return metric,analytics_ig_value(found[0]) if len(found)==1 else None
+        except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError):return metric,None
+    def post(item):
+        ident=str(item.get("id",""))
+        counters={"likes":analytics_int(item.get("like_count")),"comments":analytics_int(item.get("comments_count")),"reach":None,"saves":None,"shares":None,"views":None}
+        for metric in ("reach,saved,shares,views","reach,saved,shares"):
+            try:
+                for x in get(ident+"/insights",{"metric":metric}).get("data",[]):
+                    name={"saved":"saves"}.get(x.get("name"),x.get("name"))
+                    if name in counters:counters[name]=analytics_ig_value(x)
+                break
+            except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError):continue
+        link=item.get("permalink")
+        return {"id":ident,"title":analytics_text(item.get("caption")),"published":str(item.get("timestamp"))[:40],"format":str(item.get("media_product_type") or item.get("media_type") or "UNKNOWN")[:20],
+                "url":link if isinstance(link,str) and re.fullmatch(r"https://www\.instagram\.com/[A-Za-z0-9_/.-]{1,120}",link) else None,"metrics":counters}
+    media=get(IG_ACTOR+"/media",{"fields":"id,caption,media_type,media_product_type,timestamp,like_count,comments_count,permalink","limit":10})
+    items=[x for x in (media.get("data") or [])[:10] if re.fullmatch(r"[0-9]{1,30}",str(x.get("id","")))]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        acct=dict(pool.map(account,("reach","views","saves","shares","total_interactions","profile_links_taps")))
+        posts=list(pool.map(post,items[:6]))
+    stamps=[d for d in (analytics_time(x.get("timestamp")) for x in items) if d and d<=now]
+    metrics={"followers":analytics_int(me.get("followers_count")),"media_count":analytics_int(me.get("media_count")),
+             "posts_30d":sum(now-d<=timedelta(days=30) for d in stamps),"reach_28d":acct["reach"],"views_28d":acct["views"],"saves_28d":acct["saves"],
+             "shares_28d":acct["shares"],"interactions_28d":acct["total_interactions"],"profile_link_taps_28d":acct["profile_links_taps"],"impressions_28d":None}
+    notes=["Meta retired 'impressions' for Instagram; 'views' is reported instead."]
+    if media.get("paging",{}).get("next") and stamps and all(now-d<=timedelta(days=30) for d in stamps):notes.append("Posts in 30 days is a lower bound (latest 10 read).")
+    basis="account_28d"
+    reach,saves,shares=metrics["reach_28d"],metrics["saves_28d"],metrics["shares_28d"]
+    if None in (reach,saves,shares):
+        sample=[p["metrics"] for p in posts if None not in (p["metrics"]["reach"],p["metrics"]["saves"],p["metrics"]["shares"])]
+        if sample:
+            basis="recent_posts";reach=sum(m["reach"] for m in sample);saves=sum(m["saves"] for m in sample);shares=sum(m["shares"] for m in sample)
+        else:basis=None
+    metrics["save_share_basis"]=basis
+    metrics["save_share_rate_pct"]=round((saves+shares)*100.0/reach,2) if basis and reach else None
+    metrics["ssr_reach"],metrics["ssr_saves"],metrics["ssr_shares"]=(reach,saves,shares) if basis else (None,None,None)
+    partial=any(acct[k] is None for k in ("reach","views","saves","shares"))
+    return {"status":"partial" if partial else "ok","source":"instagram_graph_api","metrics":metrics,
+            "top":sorted(posts,key=lambda p:-(p["metrics"]["reach"] or p["metrics"]["views"] or 0))[:5],"notes":notes}
+
+def analytics_linkedin(secret,read,now):
+    raw=secret(ANALYTICS_PARAMS["linkedin"])
+    token,version=raw,LI_VERSION
+    if raw.startswith("{"):
+        try:cfg=json.loads(raw)
+        except ValueError:raise AnalyticsNotConnected("credential_shape")
+        token=cfg.get("access_token") if isinstance(cfg,dict) else None
+        version=cfg.get("version",LI_VERSION) if isinstance(cfg,dict) else LI_VERSION
+    if not isinstance(token,str) or not token or not isinstance(version,str) or not re.fullmatch(r"20[0-9]{4}",version):raise AnalyticsNotConnected("credential_shape")
+    head={"Authorization":"Bearer "+token,"LinkedIn-Version":version,"X-Restli-Protocol-Version":"2.0.0"}
+    org="urn%3Ali%3Aorganization%3A"+LI_ORG
+    size=read(LI_API+"networkSizes/"+org+"?edgeType=COMPANY_FOLLOWED_BY_MEMBER",head)
+    shares=read(LI_API+"organizationalEntityShareStatistics?q=organizationalEntity&organizationalEntity="+org,head)
+    rows=[x for x in shares.get("elements",[]) if isinstance(x,dict) and x.get("organizationalEntity") in (None,"urn:li:organization:"+LI_ORG)]
+    total=(rows[0].get("totalShareStatistics") or {}) if len(rows)==1 else {}
+    engagement=total.get("engagement")
+    metrics={"followers":analytics_int(size.get("firstDegreeSize")),"impressions_total":analytics_int(total.get("impressionCount")),
+             "unique_impressions_total":analytics_int(total.get("uniqueImpressionsCount")),"clicks_total":analytics_int(total.get("clickCount")),
+             "reactions_total":analytics_int(total.get("likeCount")),"comments_total":analytics_int(total.get("commentCount")),"shares_total":analytics_int(total.get("shareCount")),
+             "engagement_rate_pct":round(float(engagement)*100,2) if type(engagement) in (int,float) and 0<=engagement<=1 else None}
+    partial=any(v is None for k,v in metrics.items() if k in ("followers","impressions_total"))
+    return {"status":"partial" if partial else "ok","source":"linkedin_community_management_api","metrics":metrics,"top":[],
+            "notes":["LinkedIn page share statistics are lifetime totals; 24h and 7d changes come from FRIDAY history."]}
+
+def analytics_publora(secret,read,now):
+    posts=read("https://api.publora.com/api/v1/list-posts?page=1&limit=100",{"x-publora-key":secret(ANALYTICS_PARAMS["publora"])})
+    if not isinstance(posts,dict) or posts.get("success") is not True or not isinstance(posts.get("posts"),list):raise ValueError("unconfirmed Publora inventory")
+    counts={ch:{"published":0,"published_30d":0,"scheduled":0,"failed":0} for ch in GROWTH_CHANNELS}
+    for post in posts["posts"][:100]:
+        if not isinstance(post,dict) or not isinstance(post.get("platforms"),list):continue
+        at=analytics_time(post.get("publishedAt") or post.get("scheduledTime"))
+        for target in post["platforms"][:10]:
+            ch=PUBLORA_TARGETS.get(target.get("platformId")) if isinstance(target,dict) else None
+            if not ch:continue
+            state=target.get("status")
+            if state=="published":
+                counts[ch]["published"]+=1
+                if at and timedelta(0)<=now-at<=timedelta(days=30):counts[ch]["published_30d"]+=1
+            elif state=="scheduled":counts[ch]["scheduled"]+=1
+            elif state=="failed":counts[ch]["failed"]+=1
+    more=(posts.get("pagination") or {}).get("hasNextPage") is not False
+    return {"status":"partial" if more else "ok","source":"publora_api","metrics":{"channels":counts},"top":[],
+            "notes":["Latest 100 Publora posts only."] if more else []}
+
+def analytics_calendly(secret,read,now):
+    auth={"Authorization":"Bearer "+secret(ANALYTICS_PARAMS["calendly"])}
+    user=read(CAL_API+"users/me",auth).get("resource") or {}
+    uri=user.get("uri")
+    if str(user.get("scheduling_url","")).rstrip("/")!=CAL_URL or not isinstance(uri,str) or not re.fullmatch(r"https://api\.calendly\.com/users/[A-Za-z0-9-]+",uri):raise ValueError("unexpected calendar")
+    start=(now-timedelta(days=30)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    events=read(CAL_API+"scheduled_events?"+urlencode({"user":uri,"min_start_time":start,"status":"active","count":100,"sort":"start_time:desc"}),auth)
+    rows=[e for e in (events.get("collection") or [])[:100] if isinstance(e,dict) and re.fullmatch(r"https://api\.calendly\.com/scheduled_events/[A-Za-z0-9-]+",str(e.get("uri","")))]
+    starts=[analytics_time(e.get("start_time")) for e in rows]
+    def invitees(event):
+        try:
+            got=read(CAL_API+"scheduled_events/"+event["uri"].rsplit("/",1)[-1]+"/invitees?status=active&count=100",auth)
+            return [(g.get("tracking") or {}) for g in (got.get("collection") or [])[:100] if isinstance(g,dict)]
+        except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError):return None
+    sample=rows[:10]
+    with ThreadPoolExecutor(max_workers=5) as pool:tags=list(pool.map(invitees,sample))
+    known=[t for group in tags if group is not None for t in group]
+    metrics={"bookings_30d":len(rows),"held_30d":sum(1 for s in starts if s and s<=now),"upcoming":sum(1 for s in starts if s and s>now),
+             "attributed_sample":len(sample),"from_offer_pages":sum(t.get("utm_campaign")=="r5_offer" for t in known),
+             "from_social":sum(t.get("utm_medium")=="organic_social" for t in known)}
+    notes=["Active meetings starting from 30 days ago, including upcoming ones. UTM attribution checks the 10 most recent meetings."]
+    more=bool((events.get("pagination") or {}).get("next_page"))
+    if more:notes.append("More than 100 meetings: bookings count is a lower bound.")
+    return {"status":"partial" if more or any(g is None for g in tags) else "ok","source":"calendly_api","metrics":metrics,"top":[],"notes":notes}
+
+ANALYTICS_COLLECTORS={"youtube":analytics_youtube,"instagram":analytics_instagram,"linkedin":analytics_linkedin,"publora":analytics_publora,"calendly":analytics_calendly}
+
+def analytics_guard(name,fn):
+    try:
+        result=fn()
+        return {"status":result["status"],"source":result["source"],"metrics":result["metrics"],"top":result.get("top",[])[:5],
+                "notes":[str(n)[:200] for n in result.get("notes",[])][:6],"window":result.get("window"),"reason":None,"http_status":None}
+    except AnalyticsNotConnected as exc:
+        return {"status":"not_connected","reason":str(exc)[:60],"http_status":None}
+    except urllib.error.HTTPError as exc:
+        return {"status":"not_connected" if exc.code==401 else "error","reason":"token_rejected" if exc.code==401 else "http_error","http_status":exc.code if 400<=exc.code<=599 else None}
+    except Exception as exc:
+        return {"status":"error","reason":type(exc).__name__[:60],"http_status":None}
+
+def analytics_collect(now,enabled,secret,read,deadline=ANALYTICS_DEADLINE):
+    if not enabled:
+        return {name:{"status":"disabled","reason":"live_collection_off","http_status":None} for name in ANALYTICS_EXTERNAL}
+    pool=ThreadPoolExecutor(max_workers=len(ANALYTICS_EXTERNAL))
+    futures={pool.submit(analytics_guard,name,(lambda f=ANALYTICS_COLLECTORS[name]:f(secret,read,now))):name for name in ANALYTICS_EXTERNAL}
+    done,_=wait(futures,timeout=deadline)
+    pool.shutdown(wait=False,cancel_futures=True)
+    return {name:(f.result() if f in done else {"status":"error","reason":"timeout","http_status":None}) for f,name in futures.items()}
+
+def analytics_load(table,key):
+    row=table.get_item(Key={"pk":key+ANALYTICS_LIVE},ConsistentRead=True).get("Item")
+    if not row:return {"sources":{},"fetched_at":None},0
+    data=json.loads(row["data"])
+    if not isinstance(data,dict) or not isinstance(data.get("sources"),dict):raise ValueError("analytics record")
+    return data,int(row.get("rev",0))
+
+def analytics_merge(previous,fresh,now):
+    """Keep the last successful data per source; never invent a replacement."""
+    out={}
+    for name in ANALYTICS_EXTERNAL:
+        new=dict(fresh.get(name) or {"status":"error","reason":"missing"})
+        old=previous.get(name) or {}
+        new["attempted_at"]=now.isoformat()
+        if new["status"] in ("ok","partial"):new["data_fetched_at"]=now.isoformat()
+        elif old.get("data_fetched_at"):
+            for k in ("source","metrics","top","notes","window","data_fetched_at"):new[k]=old.get(k)
+        out[name]=new
+    return out
+
+def analytics_save(table,key,sources,now):
+    record={"schema":1,"fetched_at":now.isoformat(),"sources":sources}
+    raw=json.dumps(record,ensure_ascii=False,separators=(",",":"))
+    if len(raw.encode())>150_000:raise ValueError("analytics record too large")
+    table.put_item(Item={"pk":key+ANALYTICS_LIVE,"rev":int(now.timestamp()),"data":raw,"updated_at":now.isoformat()})
+    return record
+
+def analytics_claim(table,key,now,interval=ANALYTICS_MIN_INTERVAL):
+    ts=int(now.timestamp())
+    try:
+        table.put_item(Item={"pk":key+ANALYTICS_LOCK,"next_allowed":ts+interval,"claimed_at":ts,"expires":ts+2*86400},
+                       ConditionExpression="attribute_not_exists(pk) OR next_allowed <= :now",ExpressionAttributeValues={":now":ts})
+        return True,ts+interval
+    except ClientError as exc:
+        if exc.response["Error"]["Code"]!="ConditionalCheckFailedException":raise
+        row=table.get_item(Key={"pk":key+ANALYTICS_LOCK},ConsistentRead=True).get("Item",{})
+        return False,int(row.get("next_allowed",ts+interval))
+
+def analytics_next_allowed(table,key):
+    row=table.get_item(Key={"pk":key+ANALYTICS_LOCK},ConsistentRead=True).get("Item",{})
+    return int(row["next_allowed"]) if row.get("next_allowed") is not None else None
+
+def analytics_card(rec,now,label,hint=None):
+    rec=rec or {}
+    at=analytics_time(rec.get("data_fetched_at"))
+    age=max(0,int((now-at).total_seconds()//60)) if at else None
+    attempt=rec.get("status","not_connected")
+    status=attempt
+    if at and (attempt not in ("ok","partial") or age*60>ANALYTICS_STALE_AFTER):status="stale"
+    show_hint=attempt in ("not_connected","disabled","error") or status=="stale"
+    return {"label":label,"status":status,"last_attempt":attempt,"source":rec.get("source") if at else None,"fetched_at":rec.get("data_fetched_at"),
+            "attempted_at":rec.get("attempted_at"),"age_minutes":age,"metrics":(rec.get("metrics") or {}) if at else {},"top":(rec.get("top") or []) if at else [],
+            "notes":(rec.get("notes") or []) if at else [],"reason":rec.get("reason"),"http_status":rec.get("http_status"),
+            "hint":(ANALYTICS_HINTS["disabled"] if attempt=="disabled" else hint) if show_hint else None}
+
+def analytics_manual_card(card,snapshot,mapping):
+    """Fallback to an owner-entered snapshot, clearly labelled source: manual."""
+    if card["status"] in ("ok","partial","stale") or not snapshot:return card
+    card=dict(card)
+    card["metrics"]={k:snapshot.get(v) for k,v in mapping.items()}
+    card.update(status="manual",source="manual",fetched_at=snapshot.get("observed_at"),age_minutes=None,top=[],notes=["Owner-entered snapshot; not a live provider reading."])
+    return card
+
+def analytics_business(table,key,now):
+    out={}
+    try:
+        data,rev=crm_load(table,key)
+        if not rev:out["pipeline"]={"status":"not_connected","reason":"NOT_MIGRATED","metrics":{}}
+        else:
+            stages={s:0 for s in crm_STAGES};open_value={};won_value={};wins=0
+            for deal in data["deals"].values():
+                stage=deal.get("stage")
+                if stage in stages:stages[stage]+=1
+                closed=analytics_time(deal.get("closed_at"))
+                try:amount=r5_money(deal.get("amount"));cur=deal.get("currency")
+                except (ValueError,TypeError):amount=None;cur=None
+                if stage in ("QUALIFIED","DISCOVERY","PROPOSAL") and amount is not None:open_value[cur]=str(Decimal(open_value.get(cur,"0"))+amount)
+                if stage=="WON" and closed and timedelta(0)<=now-closed<=timedelta(days=30):
+                    wins+=1
+                    if amount is not None:won_value[cur]=str(Decimal(won_value.get(cur,"0"))+amount)
+            replies=sum(1 for a in data["activities"].values() if a.get("direction")=="INBOUND" and (lambda t:t and timedelta(0)<=now-t<=timedelta(days=30))(analytics_time(a.get("at"))))
+            outbound=sum(1 for a in data["activities"].values() if a.get("direction")=="OUTBOUND" and (lambda t:t and timedelta(0)<=now-t<=timedelta(days=30))(analytics_time(a.get("at"))))
+            out["pipeline"]={"status":"ok","source":"native_crm","metrics":{"stages":stages,"open_deals":sum(stages[s] for s in ("QUALIFIED","DISCOVERY","PROPOSAL")),
+                "open_value":open_value,"wins_30d":wins,"won_value_30d":won_value,"wins_lifetime":stages["WON"],"companies":len(data["companies"]),
+                "contacts":len(data["contacts"]),"emails_out_30d":outbound,"replies_in_30d":replies}}
+    except (ValueError,TypeError,KeyError,ClientError) as exc:
+        out["pipeline"]={"status":"error","reason":type(exc).__name__,"metrics":{}}
+    try:
+        receipts,_=r5_receipts_load(table,key)
+        recent={k:v for k,v in receipts.items() if (lambda t:t and timedelta(0)<=now-t<=timedelta(days=30))(analytics_time(v.get("received_at")))}
+        out["cash"]={"status":"ok","source":"verified_receipts","metrics":{"cash_total":r5_cash_totals(receipts),"cash_30d":r5_cash_totals(recent),
+            "receipts":len(receipts),"receipts_30d":len(recent)},"notes":[] if receipts else ["No verified receipts recorded yet."]}
+    except (ValueError,TypeError,KeyError,ClientError) as exc:
+        out["cash"]={"status":"error","reason":type(exc).__name__,"metrics":{}}
+    try:
+        sent=uncertain=drafts=observed=0
+        for offset in range(7):
+            day=(now.astimezone(IST).date()-timedelta(days=offset)).isoformat()
+            for slot in ("08:00","12:00","16:00","19:00"):
+                row=table.get_item(Key={"pk":key+"#native-sales-slot#"+day+"#"+slot},ConsistentRead=True).get("Item",{})
+                if row.get("state")!="OBSERVED" or not row.get("data"):continue
+                r=json.loads(row["data"]);observed+=1
+                sent+=count(r.get("sent")) or 0;uncertain+=count(r.get("uncertain")) or 0
+                drafts+=count((r.get("first_contact_drafts") or {}).get("staged")) or 0
+        out["email"]={"status":"ok" if observed else "not_connected","source":"daredevil_slot_ledger","reason":None if observed else "NO_SLOTS_OBSERVED_7D",
+            "metrics":{"sent_7d":sent if observed else None,"uncertain_7d":uncertain if observed else None,"drafts_staged_7d":drafts if observed else None,"slots_observed_7d":observed}}
+    except (ValueError,TypeError,KeyError,ClientError) as exc:
+        out["email"]={"status":"error","reason":type(exc).__name__,"metrics":{}}
+    try:
+        vision=None
+        for offset in range(8):
+            plan=plan_read(table,(now.astimezone(IST).date()-timedelta(days=offset)).isoformat())
+            vision=observed_vision(plan) if plan else None
+            if vision:break
+        out["vision"]={"status":"ok","source":"vision_report","metrics":vision,"fetched_at":vision.get("observed_at")} if vision else {"status":"not_connected","reason":"NO_ACCEPTED_REPORT_7D","metrics":{}}
+    except (ValueError,TypeError,KeyError,ClientError) as exc:
+        out["vision"]={"status":"error","reason":type(exc).__name__,"metrics":{}}
+    out["website"]={"status":"not_connected","reason":"NO_CLICK_SOURCE","metrics":{"offer_clicks_30d":None}}
+    for name,rec in out.items():
+        rec.update(label=ANALYTICS_LABELS[name],fetched_at=rec.get("fetched_at") or (now.isoformat() if rec["status"]=="ok" else None),
+                   age_minutes=0 if rec["status"]=="ok" and name!="vision" else None,hint=ANALYTICS_HINTS.get(name) if rec["status"]!="ok" else None)
+        rec.setdefault("source",None);rec.setdefault("notes",[]);rec.setdefault("reason",None)
+    return out
+
+def analytics_growth_snapshots(manual,cards):
+    """Live readings replace manual metrics field by field; manual stays as fallback."""
+    merged={}
+    for ch in GROWTH_CHANNELS:
+        snap=dict(manual.get(ch) or {})
+        if snap:snap.setdefault("source","manual")
+        merged[ch]=snap
+    live={"YouTube":("youtube",{"subscribers_or_followers":"subscribers","uploads_90d":"uploads_90d","watch_hours_365d":"watch_hours_365d","shorts_views_90d":"shorts_views_90d","avg_viewed_pct":"avg_viewed_pct"}),
+          "Instagram":("instagram",{"subscribers_or_followers":"followers","reach":"ssr_reach","saves":"ssr_saves","shares":"ssr_shares"}),
+          "LinkedIn":("linkedin",{"subscribers_or_followers":"followers","shares":"shares_total"})}
+    for ch,(name,mapping) in live.items():
+        card=cards.get(name) or {}
+        at=analytics_time(card.get("fetched_at"))
+        if card.get("status") not in ("ok","partial","stale") or not at:continue
+        manual_at=analytics_time(merged[ch].get("observed_at"))
+        if manual_at and manual_at>at:continue
+        values={k:card["metrics"].get(v) for k,v in mapping.items()}
+        kept=[k for k,v in values.items() if v is None and merged[ch].get(k) is not None]
+        snap=merged[ch]
+        for k,v in values.items():
+            if v is not None:snap[k]=v
+        snap.update(observed_at=card["fetched_at"],source="live+manual" if kept else "live",fields_from_manual=kept)
+    return merged
+
+def analytics_history_load(table,key):
+    row=table.get_item(Key={"pk":key+ANALYTICS_HISTORY},ConsistentRead=True).get("Item")
+    if not row:return [],0
+    points=json.loads(row["data"])
+    if not isinstance(points,list):raise ValueError("analytics history")
+    return points[-ANALYTICS_HISTORY_LIMIT:],int(row.get("rev",0))
+
+def analytics_history_append(table,key,point,now):
+    points,rev=analytics_history_load(table,key)
+    last=analytics_time(points[-1]["t"]) if points else None
+    if last and timedelta(0)<=now-last<timedelta(seconds=ANALYTICS_HISTORY_SPACING):points=points[:-1]
+    points=(points+[point])[-ANALYTICS_HISTORY_LIMIT:]
+    raw=json.dumps(points,separators=(",",":"))
+    while len(raw.encode())>120_000 and len(points)>1:
+        points=points[1:];raw=json.dumps(points,separators=(",",":"))
+    args={"Item":{"pk":key+ANALYTICS_HISTORY,"rev":rev+1,"data":raw,"updated_at":now.isoformat()},"ConditionExpression":"attribute_not_exists(pk)" if rev==0 else "rev=:rev"}
+    if rev:args["ExpressionAttributeValues"]={":rev":rev}
+    try:table.put_item(**args)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"]!="ConditionalCheckFailedException":raise
+        return None
+    return points
+
+def analytics_trends(points,current,now):
+    def near(target):
+        best=None
+        for p in points:
+            at=analytics_time(p.get("t"))
+            if at and abs((at-target).total_seconds())<=0.5*(now-target).total_seconds() and (best is None or abs((at-target).total_seconds())<abs((analytics_time(best["t"])-target).total_seconds())):best=p
+        return best
+    day,week=near(now-timedelta(days=1)),near(now-timedelta(days=7))
+    out={}
+    for k,v in current.items():
+        def delta(p):
+            old=(p or {}).get("k",{}).get(k)
+            return round(v-old,2) if type(v) in (int,float) and type(old) in (int,float) else None
+        series=[[p["t"],p["k"][k]] for p in points[-30:] if type(p.get("k",{}).get(k)) in (int,float)]
+        out[k]={"current":v,"change_24h":delta(day),"change_7d":delta(week),"points":series}
+    return out
+
+def analytics_sum(values):
+    known=[v for v in values if type(v) in (int,float)]
+    return (round(sum(known),1) if known else None),len(known)==len(values)
+
+def analytics_sum_status(value,complete):
+    return "not_connected" if value is None else "ok" if complete else "partial"
+
+def analytics_view(table,key,now,record=None,history=None):
+    record=record if record is not None else analytics_load(table,key)[0]
+    sources=record.get("sources",{})
+    manual,_=r5_growth_load(table,key,"#growth-snapshots-v1")
+    cards={name:analytics_card(sources.get(name),now,ANALYTICS_LABELS[name],ANALYTICS_HINTS[name]) for name in ANALYTICS_EXTERNAL}
+    business=analytics_business(table,key,now)
+    yt=analytics_manual_card(cards["youtube"],manual.get("YouTube"),{"subscribers":"subscribers_or_followers","uploads_90d":"uploads_90d","watch_hours_365d":"watch_hours_365d","shorts_views_90d":"shorts_views_90d","avg_viewed_pct":"avg_viewed_pct","stayed_to_watch_pct":"stayed_to_watch_pct"})
+    ig=analytics_manual_card(cards["instagram"],manual.get("Instagram"),{"followers":"subscribers_or_followers","reach_28d":"reach","saves_28d":"saves","shares_28d":"shares"})
+    li=analytics_manual_card(cards["linkedin"],manual.get("LinkedIn"),{"followers":"subscribers_or_followers","impressions_total":"reach","shares_total":"shares"})
+    pub=cards["publora"]
+    if pub["status"] in ("ok","partial","stale"):
+        for card,ch in ((li,"LinkedIn"),(ig,"Instagram"),(yt,"YouTube")):
+            card["publishing"]=pub["metrics"].get("channels",{}).get(ch)
+    platforms={"YouTube":yt,"Instagram":ig,"LinkedIn":li}
+    cal=cards["calendly"]
+    vision=business["vision"]["metrics"] if business["vision"]["status"]=="ok" else {}
+    if cal["status"] in ("ok","partial","stale"):bookings,bsource=cal["metrics"].get("bookings_30d"),"calendly_api"
+    elif vision.get("active_events") is not None:bookings,bsource=vision.get("active_events"),"vision_report"
+    else:bookings,bsource=None,None
+    pipe=business["pipeline"]["metrics"] if business["pipeline"]["status"]=="ok" else {}
+    cash=business["cash"]["metrics"] if business["cash"]["status"]=="ok" else {}
+    email=business["email"]["metrics"] if business["email"]["status"]=="ok" else {}
+    cash30=cash.get("cash_30d") or {}
+    live=lambda c:c["status"] in ("ok","partial","stale")
+    audience,audience_complete=analytics_sum([yt["metrics"].get("subscribers"),ig["metrics"].get("followers"),li["metrics"].get("followers")])
+    views,views_complete=analytics_sum([yt["metrics"].get("views_28d") if live(yt) else None,ig["metrics"].get("views_28d") if live(ig) else None])
+    li_posts=(li.get("publishing") or {}).get("published_30d")
+    content,content_complete=analytics_sum([yt["metrics"].get("uploads_30d") if live(yt) else None,ig["metrics"].get("posts_30d") if live(ig) else None,li_posts])
+    kpis=[{"id":"cash_30d","label":"Cash received (30d, INR)","value":cash30.get("INR"),"unit":"INR","by_currency":cash30 or None,"source":business["cash"]["source"],"status":business["cash"]["status"]},
+          {"id":"open_deals","label":"Open deals","value":pipe.get("open_deals"),"unit":"deals","by_currency":pipe.get("open_value") or None,"source":business["pipeline"]["source"],"status":business["pipeline"]["status"]},
+          {"id":"bookings_30d","label":"Calls booked (30d)","value":bookings,"unit":"calls","source":bsource,"status":cal["status"] if bsource=="calendly_api" else ("ok" if bsource else "not_connected")},
+          {"id":"wins_30d","label":"Deals won (30d)","value":pipe.get("wins_30d"),"unit":"deals","source":business["pipeline"]["source"],"status":business["pipeline"]["status"]},
+          {"id":"audience","label":"Total followers","value":audience,"unit":"people","complete":audience_complete,"source":"platforms","status":analytics_sum_status(audience,audience_complete)},
+          {"id":"views_28d","label":"Views (28d, YouTube + Instagram)","value":views,"unit":"views","complete":views_complete,"source":"platforms","status":analytics_sum_status(views,views_complete)},
+          {"id":"content_30d","label":"Posts published (30d)","value":content,"unit":"posts","complete":content_complete,"source":"platforms+publora","status":analytics_sum_status(content,content_complete)},
+          {"id":"emails_sent_7d","label":"Emails sent (7d)","value":email.get("sent_7d"),"unit":"emails","source":business["email"]["source"],"status":business["email"]["status"]}]
+    if business["cash"]["status"]=="ok" and not cash30:kpis[0]["value"]=None
+    stages=[("content","Posts published (30d)",content,"platforms+publora"),("reach","Views (28d)",views,"platforms"),
+            ("clicks","Offer-page clicks (30d)",None,"not_connected"),("bookings","Calls booked (30d)",bookings,bsource),
+            ("deals","Open deals (now)",pipe.get("open_deals"),"native_crm" if pipe else None),("won","Deals won (30d)",pipe.get("wins_30d"),"native_crm" if pipe else None),
+            ("cash","Cash received (30d, INR)",cash30.get("INR"),"verified_receipts" if cash else None)]
+    funnel=[];prev=None
+    for stage,label,value,src in stages:
+        conv=round(value*100.0/prev,2) if type(value) in (int,float) and type(prev) in (int,float) and prev>0 and stage!="cash" else None
+        funnel.append({"stage":stage,"label":label,"value":value,"source":src,"conversion_pct":conv})
+        if stage!="cash":prev=value
+    receipts,_=r5_receipts_load(table,key)
+    monetization=r5_monetization_status(analytics_growth_snapshots(manual,{"youtube":yt if yt["status"]!="manual" else {},"instagram":ig if ig["status"]!="manual" else {},"linkedin":li if li["status"]!="manual" else {}}),r5_cash_totals(receipts))
+    current={"yt_subscribers":yt["metrics"].get("subscribers"),"yt_views_28d":yt["metrics"].get("views_28d"),"yt_watch_hours_365d":yt["metrics"].get("watch_hours_365d"),
+             "yt_shorts_views_90d":yt["metrics"].get("shorts_views_90d"),"ig_followers":ig["metrics"].get("followers"),"ig_reach_28d":ig["metrics"].get("reach_28d"),
+             "ig_save_share_rate_pct":ig["metrics"].get("save_share_rate_pct"),"li_followers":li["metrics"].get("followers"),"li_impressions_total":li["metrics"].get("impressions_total"),
+             "bookings_30d":bookings,"open_deals":pipe.get("open_deals"),"wins_30d":pipe.get("wins_30d"),"emails_sent_7d":email.get("sent_7d")}
+    try:inr=float(cash30["INR"]) if cash30.get("INR") else None
+    except (TypeError,ValueError):inr=None
+    current["cash_30d_inr"]=inr
+    freshness=[{"source":name,"label":c["label"],"status":c["status"],"fetched_at":c.get("fetched_at"),"age_minutes":c.get("age_minutes"),"reason":c.get("reason"),"hint":c.get("hint")}
+               for name,c in [*[(n,cards[n]) for n in ANALYTICS_EXTERNAL],*business.items()]]
+    for item in freshness:
+        p={"youtube":yt,"instagram":ig,"linkedin":li}.get(item["source"])
+        if p and p["status"]=="manual":item.update(status="manual",fetched_at=p["fetched_at"])
+    business["calendly"]=cal
+    view={"state":"OBSERVED","schema":"analytics-live-v1","generated_at":now.isoformat(),"live_enabled":os.environ.get("ANALYTICS_LIVE_ENABLED")=="true",
+          "last_refresh":{"fetched_at":record.get("fetched_at")},"kpis":kpis,"platforms":platforms,"business":business,"funnel":funnel,
+          "monetization":monetization,"trends":{},"freshness":freshness,"_history_point":{"t":now.isoformat(),"k":{k:v for k,v in current.items() if type(v) in (int,float)}},
+          "publish_authorized":False,"send_authorized":False,
+          "scope":"Official read-only APIs and private owner ledgers. Missing values are unknown, not zero. Funnel windows differ (28-30 days) and are indicative."}
+    return analytics_apply_trends(view,analytics_history_load(table,key)[0] if history is None else history,now)
+
+def analytics_apply_trends(view,history,now):
+    view["trends"]=analytics_trends(history,view["_history_point"]["k"],now)
+    for k in view["kpis"]:
+        t=view["trends"].get({"cash_30d":"cash_30d_inr"}.get(k["id"],k["id"]),{})
+        k["change_24h"],k["change_7d"]=t.get("change_24h"),t.get("change_7d")
+    return view
+
+def analytics_runtime():
+    enabled=os.environ.get("ANALYTICS_LIVE_ENABLED")=="true"
+    if not enabled:return False,None,analytics_http
+    import boto3
+    ssm=boto3.client("ssm",config=Config(connect_timeout=2,read_timeout=3,retries={"total_max_attempts":1}))
+    return True,analytics_secret_loader(ssm),analytics_http
+
+def analytics_refresh(table,key,now,runtime=None):
+    """Rate-limited collection shared by owner refresh and the scheduled tick."""
+    claimed,next_allowed=analytics_claim(table,key,now)
+    if not claimed:return None,next_allowed
+    enabled,secret,read=(runtime or analytics_runtime)()
+    previous,_=analytics_load(table,key)
+    sources=analytics_merge(previous.get("sources",{}),analytics_collect(now,enabled,secret,read),now)
+    return analytics_save(table,key,sources,now),next_allowed
+
+def analytics_public(view):
+    view=dict(view);view.pop("_history_point",None)
+    return view
+
+def analytics_operation(table,key,action,now,runtime=None):
+    if action=="r5_analytics_view":
+        view=analytics_view(table,key,now)
+        nxt=analytics_next_allowed(table,key)
+        view["last_refresh"]["next_allowed_at"]=datetime.fromtimestamp(nxt,IST).isoformat() if nxt else None
+        return analytics_public(view)
+    record,next_allowed=analytics_refresh(table,key,now,runtime)
+    if record is None:
+        view=analytics_view(table,key,now)
+        view["refresh"]={"state":"RATE_LIMITED","retry_after_seconds":max(0,next_allowed-int(now.timestamp()))}
+    else:
+        view=analytics_view(table,key,now,record=record)
+        history=analytics_history_append(table,key,view["_history_point"],now)
+        if history is not None:view=analytics_apply_trends(view,history,now)
+        view["refresh"]={"state":"REFRESHED","retry_after_seconds":ANALYTICS_MIN_INTERVAL}
+    view["last_refresh"]["next_allowed_at"]=datetime.fromtimestamp(next_allowed,IST).isoformat()
+    return analytics_public(view)
+
+def analytics_scheduled(table,now,runtime=None):
+    """EventBridge entry point (IAM-only). Off unless explicitly enabled with a verified owner."""
+    if os.environ.get("ANALYTICS_LIVE_ENABLED")!="true":return {"status":"DISABLED"}
+    owner=os.environ.get("ANALYTICS_OWNER","")
+    if not re.fullmatch(r"user#[A-Za-z0-9_-]{1,128}",owner):return {"status":"OWNER_NOT_CONFIGURED"}
+    try:
+        record,_=analytics_refresh(table,owner,now,runtime)
+        if record is None:return {"status":"RATE_LIMITED"}
+        view=analytics_view(table,owner,now,record=record)
+        analytics_history_append(table,owner,view["_history_point"],now)
+        return {"status":"COLLECTED","sources":{k:v["status"] for k,v in record["sources"].items()}}
+    except Exception as exc:
+        return {"status":"FAILED","reason":type(exc).__name__}
+
 def handler(event, context):
     import boto3
     # IAM-only smoke preview: no HTTP entry point can use this action.
@@ -1176,6 +1833,11 @@ def handler(event, context):
             return executive_snapshot(boto3.resource("dynamodb").Table(os.environ["CHAT_TABLE"]),datetime.now(IST))
         except Exception:
             return {"status":"UNAVAILABLE","reason":"Workflow ledger unavailable"}
+    # IAM-only scheduled collector (EventBridge constant input); never reachable over HTTP.
+    if event=={"action":"analytics_live_collect"}:
+        result=analytics_scheduled(boto3.resource("dynamodb").Table(os.environ["CHAT_TABLE"]),datetime.now(IST))
+        print(json.dumps(result))
+        return result
     try:
         key = principal(event)
     except PermissionError:

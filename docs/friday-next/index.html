@@ -18,6 +18,7 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 #channels button{text-align:left;font-weight:600;padding:14px 16px}
 #channels button[aria-pressed=true]{background:#103449;color:#73f3ff;border-color:#61dce9}
 #channels small{display:block;font-size:10px;margin-top:5px;letter-spacing:.6px}
+#analyticsLivePanel .an-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:10px 0}#analyticsLivePanel .an-card{border:1px solid #244354;border-radius:10px;padding:12px;background:#07131e;min-width:0}#analyticsLivePanel .an-card strong{display:block;font:24px Consolas,monospace;margin:4px 0;overflow-wrap:anywhere}#analyticsLivePanel .an-card p{font-size:13px;margin:4px 0}#analyticsLivePanel .an-badge{display:inline-block;font:11px Consolas,monospace;letter-spacing:.6px;border-radius:9px;padding:1px 8px;margin-left:6px;border:1px solid #305263;color:#a4bfcd}#analyticsLivePanel .an-ok{color:#79f8cc;border-color:#2f8f72}#analyticsLivePanel .an-partial,#analyticsLivePanel .an-manual{color:#ffd88a;border-color:#8a7234}#analyticsLivePanel .an-stale,#analyticsLivePanel .an-error{color:#ff9f8a;border-color:#8a4434}#analyticsLivePanel .an-bar{height:6px;background:#15303d;border-radius:3px;overflow:hidden;margin:3px 0 8px}#analyticsLivePanel .an-bar span{display:block;height:100%;background:#69eafa}
 @media(max-width:550px){#channels{gap:4px}#channels button{padding:8px;font-size:13px}#channels small{font-size:9px}}
 .team-intro{margin:0 0 18px}.team-roster{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px}.team-card{display:flex;flex-direction:column;padding:12px;border:1px solid #284353;background:linear-gradient(145deg,#0c1c2c,#07121d);border-radius:12px;min-width:0}.team-card svg{width:100%;max-width:154px;height:auto;align-self:center;aspect-ratio:160/172}.team-card h3{font-size:17px;color:#e2f5ff;margin:10px 0 3px}.team-card .team-role{font-size:11px;letter-spacing:.8px;text-transform:uppercase;color:#79e8fe}.team-card p{font-size:13px;line-height:1.45;margin:8px 0 12px;flex:1}.team-card button{font-size:12px;align-self:stretch}.team-card:first-child{border-color:#50b5c6;background:linear-gradient(145deg,#0c3543,#07121d)}@media(max-width:550px){.team-roster{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.team-card{padding:9px}.team-card svg{max-width:112px}.team-card h3{font-size:14px}.team-card p{font-size:12px}.team-card button{padding:7px 5px;font-size:11px}}
 </style></head>
@@ -42,6 +43,14 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <button data-network="Instagram">Instagram</button>
 <button data-network="YouTube">YouTube</button>
 </nav>
+<section id="analyticsLivePanel" style="margin-bottom:18px"><div class="bar"><h2>Live analytics · all channels</h2><div class="row"><small id="analyticsUpdated"></small><button type="button" id="analyticsRefresh">Refresh live data</button></div></div>
+<p id="analyticsState" role="status" class="muted">Awaiting sign-in.</p><div id="analyticsKpis" class="an-grid" aria-live="polite"></div>
+<h3>Platforms</h3><div id="analyticsPlatforms" class="an-grid"></div>
+<h3>Funnel · content to cash</h3><div id="analyticsFunnel" class="an-grid"></div>
+<h3>Monetization progress</h3><div id="analyticsMoney" class="an-grid"></div>
+<h3>Clients &amp; cash</h3><div id="analyticsBusiness" class="an-grid"></div>
+<details><summary>Data sources &amp; freshness</summary><div id="analyticsFreshness"></div></details>
+<p class="muted">Official read-only APIs and your private records. — means unknown, not zero. Nothing is posted or sent from this panel.</p></section>
 <div class="grid"><div class="stack">
 <section class="hero"><canvas width="680" height="680" id="core" aria-hidden="true"></canvas><article><small class="cyan" id="phase">Publishing queue</small><h3 id="next">Checking the ledger</h3><p id="slot"></p><p>AWS checks the publishing queue at 08:30, 13:30 and 19:30 IST.</p><a id="feed" href="https://www.linkedin.com/company/143744064/admin/page-posts/published/" target="_blank" rel="noopener">Open company posts ↗</a></article></section>
 <section><div class="bar"><h2>Post performance</h2><a id="analytics" href="https://www.linkedin.com/company/143744064/admin/analytics/updates/" target="_blank" rel="noopener">Analytics ↗</a></div>
@@ -187,7 +196,7 @@ function saved(){
  try{return JSON.parse(localStorage.getItem(storageKey))}catch{return null}
 }
 function lock(message){
- r5Reset();
+ r5Reset();analyticsReset();
  crmPending=null;el('crmFile').value='';el('crmImport').disabled=true;el('crmImportState').textContent='';el('crmDeals').replaceChildren();el('crmRuntimeReport').replaceChildren();
  el('nativeCRMReport').replaceChildren();el('nativeCRMState').textContent='Awaiting private CRM data.';
  r56Reset();renderContentRecovery(null);el('providerCheckResults').replaceChildren();el('providerCheckState').textContent='Not checked in this session.';salesReviewReset();el('executiveSummary').replaceChildren();el('executiveState').textContent='Awaiting authenticated executive report.';el('nickFuryTasks').replaceChildren();el('nickFuryEscalations').replaceChildren();el('nickFuryState').textContent='Awaiting authenticated manager report.';el('spidermanDrafts').replaceChildren();el('spidermanState').textContent='Awaiting authenticated editorial status.';
@@ -220,7 +229,7 @@ el('forget').onclick=async ()=>{
 };
 let ssoConfig, ssoExpiry=0, chatRevision=0, operationsAvailable=false;const ssoKey='friday.next.pkce';
 async function request(action,data={},token=access){
- if(!['status','history','ask','spiderman_status','executive_status','native_crm_status','native_crm_runtime_status','native_crm_list','native_crm_import_preview','native_crm_import_commit','native_crm_deal_create','native_crm_deal_stage','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive','sales_authorize_send','r5_business_view','r5_leads_preview','r5_leads_commit','r5_proposal_preview','r5_thor_view','r5_refresh_preview','r5_refresh_commit','r5_lead_promote_preview','r5_lead_promote_commit','r5_receipt_preview','r5_receipt_commit','r5_growth_view','r5_growth_snapshot_preview','r5_growth_snapshot_commit','r5_content_pack_create','r5_asset_approve_commit'].includes(action))throw Error('This action requires the existing operational dashboard.');
+ if(!['status','history','ask','spiderman_status','executive_status','native_crm_status','native_crm_runtime_status','native_crm_list','native_crm_import_preview','native_crm_import_commit','native_crm_deal_create','native_crm_deal_stage','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive','sales_authorize_send','r5_business_view','r5_leads_preview','r5_leads_commit','r5_proposal_preview','r5_thor_view','r5_refresh_preview','r5_refresh_commit','r5_lead_promote_preview','r5_lead_promote_commit','r5_receipt_preview','r5_receipt_commit','r5_growth_view','r5_growth_snapshot_preview','r5_growth_snapshot_commit','r5_content_pack_create','r5_asset_approve_commit','r5_analytics_view','r5_analytics_refresh'].includes(action))throw Error('This action requires the existing operational dashboard.');
  if(!token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session expired'),{status:401});
  const body=action==='ask'?{action,message:data.message,revision:chatRevision}:(action.startsWith('sales_')||action.startsWith('native_crm_')||action.startsWith('r5_'))?{...data,action}:{action};
  const response=await fetch(ssoConfig.endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store'});
@@ -386,6 +395,43 @@ el('r5GrowthRefresh').onclick=async()=>{
   );
  }catch(e){if(access===token)area.replaceChildren(node('p',e.message))}
 };
+// Live analytics panel: self-contained (analytics* ids and functions); contract = r5_analytics_view / r5_analytics_refresh.
+let analyticsLoadedAt=0,analyticsBusy=false;
+const analyticsNames={subscribers:'Subscribers',followers:'Followers',views_28d:'Views (28d)',watch_hours_28d:'Watch hours (28d)',watch_hours_365d:'Long-form watch hours (365d)',shorts_views_90d:'Shorts views (90d)',uploads_30d:'Uploads (30d)',avg_viewed_pct:'Avg viewed %',reach_28d:'Reach (28d)',saves_28d:'Saves (28d)',shares_28d:'Shares (28d)',save_share_rate_pct:'Save+share rate %',posts_30d:'Posts (30d)',impressions_total:'Impressions (lifetime)',clicks_total:'Clicks (lifetime)',engagement_rate_pct:'Engagement rate %'};
+const analyticsPicks={YouTube:['subscribers','views_28d','watch_hours_28d','watch_hours_365d','shorts_views_90d','uploads_30d','avg_viewed_pct'],Instagram:['followers','reach_28d','views_28d','saves_28d','shares_28d','save_share_rate_pct','posts_30d'],LinkedIn:['followers','impressions_total','clicks_total','engagement_rate_pct']};
+const analyticsBadgeText={ok:'Live',partial:'Partial',stale:'Stale',error:'Error',not_connected:'Not connected',disabled:'Off',manual:'Manual snapshot'};
+const analyticsFmt=v=>v===null||v===undefined||v===''?'—':typeof v==='number'?v.toLocaleString('en-IN'):String(v);
+const analyticsWhen=t=>t?date(t):'never';
+function analyticsBadge(status){return node('span',analyticsBadgeText[status]||String(status),'an-badge an-'+status)}
+function analyticsChange(k){const parts=[];if(typeof k.change_24h==='number')parts.push((k.change_24h>=0?'+':'')+analyticsFmt(k.change_24h)+' in 24h');if(typeof k.change_7d==='number')parts.push((k.change_7d>=0?'+':'')+analyticsFmt(k.change_7d)+' in 7d');return parts.join(' · ')}
+function analyticsCard(title,status){const c=node('div','','an-card'),h=node('small',title);h.append(analyticsBadge(status));c.append(h);return c}
+function analyticsBar(label,pct){const wrap=node('div','');wrap.append(node('p',label+': '+(pct===null||pct===undefined?'unknown':pct+'%'),'muted'));const bar=node('div','','an-bar'),fill=node('span','');fill.style.width=Math.max(0,Math.min(100,Number(pct)||0))+'%';bar.append(fill);wrap.append(bar);return wrap}
+function analyticsReset(){analyticsLoadedAt=0;analyticsBusy=false;for(const id of ['analyticsKpis','analyticsPlatforms','analyticsFunnel','analyticsMoney','analyticsBusiness','analyticsFreshness'])el(id).replaceChildren();el('analyticsUpdated').textContent='';el('analyticsState').textContent='Awaiting sign-in.'}
+function renderAnalytics(r){
+ el('analyticsUpdated').textContent='Live data '+analyticsWhen(r.last_refresh?.fetched_at)+(r.live_enabled?'':' · live collection off');
+ el('analyticsKpis').replaceChildren(...r.kpis.map(k=>{const c=analyticsCard(k.label,k.status);c.append(node('strong',k.unit==='INR'&&k.value!=null?'₹'+analyticsFmt(Number(k.value)):analyticsFmt(k.value)));const extra=[analyticsChange(k)];if(k.by_currency&&k.unit!=='deals')extra.push(Object.entries(k.by_currency).map(([c,v])=>c+' '+v).join(' · '));if(k.unit==='deals'&&k.by_currency)extra.push('Value: '+Object.entries(k.by_currency).map(([c,v])=>c+' '+v).join(' · '));if(k.complete===false&&k.value!=null)extra.push('Some platforms not connected');c.append(node('p',extra.filter(Boolean).join(' · ')||' ','muted'));return c}));
+ el('analyticsPlatforms').replaceChildren(...Object.entries(r.platforms).map(([name,p])=>{const c=analyticsCard(name,p.status);for(const k of analyticsPicks[name])if(p.metrics&&k in p.metrics)c.append(node('p',(analyticsNames[k]||k)+': '+analyticsFmt(p.metrics[k])));if(p.publishing)c.append(node('p','Published via queue (30d): '+analyticsFmt(p.publishing.published_30d)+' · scheduled: '+analyticsFmt(p.publishing.scheduled)));for(const t of (p.top||[]).slice(0,3))c.append(node('p','▲ '+(t.title||t.id)+' · '+analyticsFmt(t.views_28d??t.metrics?.reach??t.metrics?.views),'muted'));c.append(node('p','Source: '+(p.source||'none')+' · updated '+analyticsWhen(p.fetched_at),'muted'));for(const n of (p.notes||[]).slice(0,2))c.append(node('p',n,'muted'));if(p.hint)c.append(node('p',p.hint));return c}));
+ el('analyticsFunnel').replaceChildren(...r.funnel.map(f=>{const c=analyticsCard(f.label,f.value==null?'not_connected':'ok');c.append(node('strong',f.stage==='cash'&&f.value!=null?'₹'+analyticsFmt(Number(f.value)):analyticsFmt(f.value)),node('p',f.conversion_pct==null?' ':f.conversion_pct+'% of previous step','muted'));return c}));
+ const yt=r.monetization.YouTube,ig=r.monetization.Instagram,li=r.monetization.LinkedIn;
+ const m1=analyticsCard('YouTube fan funding (Tier 1)',yt.ypp_tier1_fan_funding.eligible?'ok':'partial');m1.append(analyticsBar('500 subscribers',yt.ypp_tier1_fan_funding.subs_pct),analyticsBar('3 uploads in 90 days',yt.ypp_tier1_fan_funding.uploads_pct),analyticsBar('3,000 watch hours',yt.ypp_tier1_fan_funding.watch_hours_pct),analyticsBar('or 3M Shorts views',yt.ypp_tier1_fan_funding.shorts_views_pct),node('p','Data: '+(yt.source||'none'),'muted'));
+ const m2=analyticsCard('YouTube ads (Tier 2)',yt.ypp_tier2_adsense.eligible?'ok':'partial');m2.append(analyticsBar('1,000 subscribers',yt.ypp_tier2_adsense.subs_pct),analyticsBar('4,000 watch hours',yt.ypp_tier2_adsense.watch_hours_pct),analyticsBar('or 10M Shorts views',yt.ypp_tier2_adsense.shorts_views_pct),node('p','Fastest path: '+(yt.recommended_path==='SHORTS_VIEWS'?'Shorts views':'long-form watch hours'),'muted'));
+ const m3=analyticsCard('Instagram creator',ig.viral_benchmark_3pct_met?'ok':'partial');m3.append(analyticsBar('10K followers',ig.creator_10k_pct),node('p','Save+share rate: '+analyticsFmt(ig.save_share_rate_pct)+'% (target 3%)'),node('p','Data: '+(ig.source||'none'),'muted'));
+ const m4=analyticsCard('LinkedIn',li.source?'ok':'not_connected');m4.append(node('p','Followers: '+analyticsFmt(li.followers)),node('p','Verified cash: '+(li.verified_cash?Object.entries(li.verified_cash).map(([c,v])=>c+' '+v).join(' · '):'none recorded')),node('p','Data: '+(li.source||'none'),'muted'));
+ el('analyticsMoney').replaceChildren(m1,m2,m3,m4);
+ const bnames={pipeline:['open_deals','wins_30d','wins_lifetime','emails_out_30d','replies_in_30d'],cash:['receipts','receipts_30d'],email:['sent_7d','drafts_staged_7d','slots_observed_7d'],calendly:['bookings_30d','held_30d','upcoming','from_offer_pages','from_social'],vision:['closed_won_deals','matched_bookings','active_events'],website:['offer_clicks_30d']};
+ el('analyticsBusiness').replaceChildren(...Object.entries(r.business).map(([name,b])=>{const c=analyticsCard(b.label||name,b.status);for(const k of bnames[name]||[])if(b.metrics&&k in b.metrics)c.append(node('p',k.replace(/_/g,' ')+': '+analyticsFmt(b.metrics[k])));if(name==='cash'&&b.metrics)c.append(node('p','Total: '+(b.metrics.cash_total?Object.entries(b.metrics.cash_total).map(([c,v])=>c+' '+v).join(' · '):'none recorded')));for(const n of (b.notes||[]).slice(0,2))c.append(node('p',n,'muted'));if(b.hint)c.append(node('p',b.hint));return c}));
+ el('analyticsFreshness').replaceChildren(...r.freshness.map(f=>{const p=node('p',f.label+' · updated '+analyticsWhen(f.fetched_at)+(f.reason?' · '+f.reason:''));p.prepend(analyticsBadge(f.status));if(f.hint)p.append(node('span',' — '+f.hint,'muted'));return p}));
+}
+async function refreshAnalytics(force=false,collect=false){
+ const token=access;if(!token||analyticsBusy||(!force&&!collect&&Date.now()-analyticsLoadedAt<300000))return;
+ analyticsBusy=true;el('analyticsRefresh').disabled=true;if(!analyticsLoadedAt)el('analyticsState').textContent='Loading live analytics…';
+ try{const r=await request(collect?'r5_analytics_refresh':'r5_analytics_view',{},token);if(access!==token)return;analyticsLoadedAt=Date.now();renderAnalytics(r);
+  el('analyticsState').textContent=collect?(r.refresh?.state==='RATE_LIMITED'?'Refreshed recently. Next live refresh in '+Math.ceil(r.refresh.retry_after_seconds/60)+' min.':'Live refresh complete.'):'Auto-updates every 5 minutes while this tab is visible.'}
+ catch(e){if(access===token)el('analyticsState').textContent=e.message}
+ finally{analyticsBusy=false;el('analyticsRefresh').disabled=false}
+}
+el('analyticsRefresh').onclick=()=>refreshAnalytics(true,true);
+document.addEventListener?.('visibilitychange',()=>{if(!document.hidden)refreshAnalytics()});
 el('r5File').onchange=el('r5Mode').onchange=()=>{r5Pending=null;el('r5Commit').disabled=true;el('r5State').textContent='Preview required.'};
 el('r5Preview').onclick=async()=>{
  const token=access,file=el('r5File').files[0],mode=el('r5Mode').value;r5Pending=null;el('r5Commit').disabled=true;
@@ -871,7 +917,7 @@ async function refresh(){
   }
   operationsAvailable=false;el('status').textContent='Business data unavailable';el('sync').textContent='Operational snapshot unavailable. Refresh to retry.';el('readOnlyBanner').textContent='Chat is connected. Business data is unavailable or stale; displayed historical figures are not confirmed current.';
  }
- if(access===token){await Promise.allSettled([refreshExecutive(),refreshNickFury(),refreshSpiderMan(),salesCall('sales_read')])}
+ if(access===token){await Promise.allSettled([refreshAnalytics(),refreshExecutive(),refreshNickFury(),refreshSpiderMan(),salesCall('sales_read')])}
 }
 async function write(path,data){
  if(busy)return;busy=true;el('send').disabled=true;
