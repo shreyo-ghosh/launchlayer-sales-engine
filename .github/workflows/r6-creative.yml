@@ -1,0 +1,46 @@
+name: R6 creative acceptance
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'creative/**'
+      - 'nick-fury/**'
+      - '.github/workflows/r6-creative.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg espeak-ng fonts-dejavu-core
+          python -m pip install Pillow
+      - run: python -m unittest discover -s creative -p test_r6_creative.py -v
+      - run: python creative/r6_preview.py /tmp/r6-preview
+      - name: Require actual preview to be held
+        run: |
+          PYTHONPATH=creative python - <<'PY'
+          import json
+          from pathlib import Path
+          from r6_gate import assess
+          root=Path("/tmp/r6-preview")
+          m=json.loads((root/"manifest.json").read_text())
+          r=assess(root/"video.mp4",m,{"video_sha256":m["video_sha256"]})
+          assert r["state"]=="HOLD_SYNTHETIC_PREVIEW" and r["publication_authorized"] is False
+          print(r)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r6-incident-lab-review-only
+          path: /tmp/r6-preview
+          retention-days: 7
+          if-no-files-found: error

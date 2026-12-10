@@ -103,7 +103,7 @@ def prompt_for(brief,feedback=()):
         "Instagram and YouTube copy is a 12-65 word caption; each has exactly four sequential cards of 2-15 words and four narration segments of 6-35 words. "
         "Visual_brief describes original visual design or thumbnail, 10-60 words, no third-party logos or copyrighted assets. "
         "All copy must use declarative sentences, with no question marks, markdown headings, hashtags, links, prices, percentages, or angle brackets. Do not add the CTA. Aim for 100 words on LinkedIn, 35 words in other captions, 5-8 words per card, and 12-20 words per narration segment. Keep titles distinct and under 100 characters. If a strategy mentions a case study or testimonial, use an explicitly hypothetical educational demonstration instead. Never imply LaunchLayer has verified a result it has not. The approved CTA is appended by the application. "
-        "Use short, clear paragraphs and distinct platform-specific hooks. Return only the JSON array. "
+        "Use short, clear paragraphs and distinct platform-specific hooks. For video start with a concrete symptom and contradiction, then show evidence, diagnostic action and a verified resolution or next step. Use the visual brief to specify an original demonstration, terminal evidence, animated architecture and synchronized captions; text-only slides are not an acceptable final design. Label hypothetical labs, never invent terminal results, do not claim actual customer results. Return only the JSON array. "
         "Campaign brief: "+json.dumps(inputs,ensure_ascii=False))
 
 def field(value,limit):

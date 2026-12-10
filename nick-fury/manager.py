@@ -379,7 +379,7 @@ def channel_readiness(plan):
         outcome=matches[0].get("outcome") if len(matches)==1 else None
         channels[ch]={"technical_review":outcome if outcome in ("PASS","REVISE") else "UNVERIFIED",
                       "approval":"GLOBAL_GATE_UNCHANGED","publication":"NOT_VERIFIED",
-                      "media_required":ch!="LinkedIn"}
+                      "media_required":ch!="LinkedIn","final_media_gate":"NOT_REQUIRED_TEXT" if ch=="LinkedIn" else "HELD_FINAL_ASSET_REVIEW","video_publication_authorized":False}
     delivery=plan.get("hawkeye",{}).get("linkedin",{})
     if (bound and delivery.get("status")=="PUBLISHED" and delivery.get("day")==plan.get("day") and delivery.get("target")=="linkedin-143744064"
         and delivery.get("draft_fingerprint")==e.get("draft_fingerprint") and isinstance(delivery.get("provider_post_id"),str)
@@ -456,8 +456,7 @@ def revision_readiness(plan):
 def editorial_calendar(now):
     """Proposed weekly cadence; not provider reservations or publication permission."""
     start=now.astimezone(IST).date()
-    slots={0:("LinkedIn post","Instagram Reel"),1:("YouTube Short",),2:("LinkedIn post","YouTube Short"),
-           3:("Instagram Reel",),4:("LinkedIn post","YouTube Short"),5:("Instagram Reel","YouTube long-form"),6:("LinkedIn post",)}
+    slots={0:("Research and storyboard",),1:("Instagram Reel",),2:("Review and revise",),3:("YouTube Short",),4:("Measure and revise",),5:("Instagram Reel or YouTube Short",),6:("Weekly audience review",)}
     return {"state":"PROPOSED","days":[{"day":(start+timedelta(days=n)).isoformat(),"formats":list(slots[(start+timedelta(days=n)).weekday()])} for n in range(7)],
             "scope":"Planning only. No slots reserved, content approved, or posts scheduled."}
 
