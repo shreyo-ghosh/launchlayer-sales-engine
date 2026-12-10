@@ -314,3 +314,23 @@ resource "aws_lambda_permission" "signup" {
   source_arn     = aws_cognito_user_pool.friday.arn
   source_account = var.account_id
 }
+
+# Every 2 hours from 05:45 to 21:45 IST (00:15-16:15 UTC). Collection stays off until ANALYTICS_LIVE_ENABLED is true.
+resource "aws_cloudwatch_event_rule" "analytics" {
+  name                = "launchlayer-friday-analytics"
+  schedule_expression = "cron(15 0-16/2 * * ? *)"
+}
+
+resource "aws_cloudwatch_event_target" "analytics" {
+  rule  = aws_cloudwatch_event_rule.analytics.name
+  arn   = aws_lambda_function.chat.arn
+  input = jsonencode({ action = "analytics_live_collect" })
+}
+
+resource "aws_lambda_permission" "analytics" {
+  statement_id  = "AllowAnalyticsSchedule"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.chat.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.analytics.arn
+}
