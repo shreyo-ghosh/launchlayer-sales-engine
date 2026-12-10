@@ -90,5 +90,100 @@ class ReleaseGuardTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.release.assert_code_only({"before":before,"after":{**before,"environment":None},"after_unknown":{"environment":True}})
 
+
+class AnalyticsEnvironmentGuardTests(unittest.TestCase):
+    OWNER="user#test-owner_1"
+    BASE={"CHAT_TABLE":"t","MODEL_ID":"m","CLIENT_ID":"c","ISSUER":"i","OPERATIONS_TABLE":"o"}
+    def setUp(self):
+        path=Path(__file__).resolve().parents[1]/"bootstrap"/"deploy_friday_next.py"
+        spec=importlib.util.spec_from_file_location("friday_release_env",path)
+        self.release=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.release)
+    def change(self,after_vars,before_vars=None,unknown=None,owner_arg=None):
+        before={"source_code_hash":"old","handler":"chat.handler","environment":[{"variables":dict(self.BASE if before_vars is None else before_vars)}]}
+        after={**before,"source_code_hash":"new","environment":[{"variables":after_vars}]}
+        return {"before":before,"after":after,"after_unknown":{"environment":unknown if unknown is not None else [{}]}}
+    def on(self,**extra):
+        return {**self.BASE,"ANALYTICS_LIVE_ENABLED":"true","ANALYTICS_OWNER":self.OWNER,**extra}
+    def test_owner_supplied_enables_exactly_the_two_variables(self):
+        self.release.assert_code_only(self.change(self.on()),self.OWNER)
+    def test_no_owner_means_off_and_empty(self):
+        self.release.assert_code_only(self.change({**self.BASE,"ANALYTICS_LIVE_ENABLED":"false","ANALYTICS_OWNER":""}),"")
+    def test_existing_environment_is_unchanged_without_the_variables(self):
+        self.release.assert_code_only(self.change(dict(self.BASE)),"")
+        with self.assertRaises(SystemExit):
+            self.release.assert_code_only(self.change(dict(self.BASE)),self.OWNER)
+    def test_owner_must_match_the_supplied_value(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.release.assert_code_only(self.change(self.on()),"user#someone-else")
+        self.assertNotIn(self.OWNER,str(caught.exception));self.assertNotIn("someone-else",str(caught.exception))
+        with self.assertRaises(SystemExit):
+            self.release.assert_code_only(self.change(self.on(ANALYTICS_OWNER="user#other")),self.OWNER)
+    def test_flag_must_follow_the_owner(self):
+        with self.assertRaises(SystemExit):
+            self.release.assert_code_only(self.change(self.on(ANALYTICS_LIVE_ENABLED="false")),self.OWNER)
+        with self.assertRaises(SystemExit):
+            self.release.assert_code_only(self.change({**self.BASE,"ANALYTICS_LIVE_ENABLED":"true","ANALYTICS_OWNER":""}),"")
+        with self.assertRaises(SystemExit):
+            self.release.assert_code_only(self.change(self.on()),"")
+    def test_unrelated_environment_changes_are_rejected(self):
+        for vars_ in (self.on(CLIENT_ID="LEAKED-VALUE"),self.on(EXTRA="LEAKED-VALUE"),{k:v for k,v in self.on().items() if k!="ISSUER"}):
+            with self.subTest(vars_=sorted(vars_)),self.assertRaises(SystemExit) as caught:
+                self.release.assert_code_only(self.change(vars_),self.OWNER)
+            self.assertNotIn("LEAKED-VALUE",str(caught.exception))
+    def test_removing_live_analytics_variables_is_rejected(self):
+        live={**self.BASE,"ANALYTICS_LIVE_ENABLED":"true","ANALYTICS_OWNER":self.OWNER}
+        with self.assertRaises(SystemExit):
+            self.release.assert_code_only(self.change(dict(self.BASE),before_vars=live),"")
+    def test_unresolved_environment_values_are_rejected(self):
+        for unknown in (True,[{"variables":{"ANALYTICS_OWNER":True}}],[{"variables":{"CLIENT_ID":True}}]):
+            with self.subTest(unknown=unknown),self.assertRaises(SystemExit):
+                self.release.assert_code_only(self.change(self.on(),unknown=unknown),self.OWNER)
+    def test_malformed_owner_and_shape_are_rejected(self):
+        with self.assertRaises(SystemExit):
+            self.release.assert_code_only(self.change({**self.BASE,"ANALYTICS_LIVE_ENABLED":"true","ANALYTICS_OWNER":"owner"}),"owner")
+        change=self.change(self.on());change["after"]["environment"]=[{"variables":self.on(),"kms_key_arn":"k"}]
+        with self.assertRaises(SystemExit):
+            self.release.assert_code_only(change,self.OWNER)
+        change=self.change(self.on());change["after"]["environment"]=[{"variables":self.on()},{"variables":{}}]
+        with self.assertRaises(SystemExit):
+            self.release.assert_code_only(change,self.OWNER)
+    def test_other_fields_stay_guarded(self):
+        change=self.change(self.on());change["after"]["handler"]="wrong"
+        with self.assertRaises(SystemExit):
+            self.release.assert_code_only(change,self.OWNER)
+    def test_owner_must_match_live_daredevil(self):
+        live={"Environment":{"Variables":{"NATIVE_CRM_OWNER":self.OWNER}}}
+        self.release.verify_owner(self.OWNER,live);self.release.verify_owner("",{})
+        for config in ({},{"Environment":{"Variables":{"NATIVE_CRM_OWNER":"user#other"}}},{"Environment":{"Variables":{}}}):
+            with self.subTest(config=config),self.assertRaises(SystemExit) as caught:
+                self.release.verify_owner(self.OWNER,config)
+            self.assertNotIn(self.OWNER,str(caught.exception))
+    def test_post_apply_settings_allow_only_the_planned_environment(self):
+        before={"FunctionName":"f","Handler":"chat.handler","Timeout":25,"MemorySize":128,"Environment":{"Variables":dict(self.BASE)},"CodeSha256":"x"}
+        planned=self.on()
+        expected=self.release.expected_after_apply(before,planned)
+        applied={**before,"Environment":{"Variables":dict(planned)},"CodeSha256":"y"}
+        self.assertEqual(self.release.function_settings(applied),expected)
+        # Pre-apply Environment Error must not leak into the expected settings.
+        errored={**before,"Environment":{"Variables":dict(self.BASE),"Error":{"ErrorCode":"X"}}}
+        self.assertEqual(self.release.function_settings({**applied}),self.release.expected_after_apply(errored,planned))
+        self.assertNotEqual(self.release.function_settings({**applied,"Environment":{"Variables":self.on(CLIENT_ID="changed")}}),expected)
+        self.assertNotEqual(self.release.function_settings({**applied,"Timeout":30}),expected)
+        self.assertNotIn("Error",expected["Environment"])
+    def test_no_owner_post_apply_matches_when_absent(self):
+        before={"FunctionName":"f","Handler":"chat.handler","Environment":{"Variables":dict(self.BASE)}}
+        planned=self.release.assert_code_only(self.change(dict(self.BASE)),"")
+        applied={**before,"Environment":{"Variables":dict(self.BASE)}}
+        self.assertEqual(self.release.function_settings(applied),self.release.expected_after_apply(before,planned))
+    def test_assert_code_only_returns_the_planned_variables(self):
+        planned=self.release.assert_code_only(self.change(self.on()),self.OWNER)
+        self.assertEqual(planned["ANALYTICS_OWNER"],self.OWNER);self.assertEqual(planned["ANALYTICS_LIVE_ENABLED"],"true")
+
+    def test_terraform_does_not_commit_an_owner(self):
+        source=(Path(__file__).resolve().parent/"main.tf").read_text()
+        self.assertRegex(source,r'variable "analytics_owner" \{\s+type\s+= string\s+default = ""')
+        self.assertNotRegex(source,r'user#[A-Za-z0-9_-]{6,}')
+
 if __name__=="__main__":
     unittest.main()
