@@ -494,7 +494,9 @@ def _post_comment_reply_official(ssm,channel,comment_id,text,now,post_fn=_offici
     raise ValueError("unsupported comment channel")
 
 def _send_instagram_private_reply(ssm,comment_id,text,post_fn=_official_post):
-    tok,base,_=ig_secure(ssm)
+    tok,base,graph=ig_secure(ssm)
+    # Private replies through graph.facebook.com are unverified for system-user tokens; only Instagram Login sends them.
+    if graph:raise ValueError("instagram private replies need an Instagram Login token")
     return post_fn(base+f"{IG_ACTOR}/messages",tok,{"recipient":{"comment_id":comment_id},"message":{"text":text[:500]}})
 
 def _collect_raw_youtube(ssm,now,read=request):

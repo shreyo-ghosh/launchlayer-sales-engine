@@ -37,8 +37,11 @@ def debug_data(**over):
     return data
 
 
-def meta_http(token=UNI, login="unified", assigned=None, debug=None, self_debug=False, ident=None, denied=(), record=None):
-    """Fake Meta: graph.instagram.com refuses the token; graph.facebook.com accepts it for the chosen login."""
+def meta_http(token=UNI, login="unified", assigned=None, debug=None, self_debug=False, ident=None, denied=(), record=None,
+              assigned_pages=None, ig_failure=None, revoked=()):
+    """Fake Meta: graph.instagram.com refuses the token; graph.facebook.com accepts it for the chosen login.
+
+    assigned_pages: answers for me/assigned_instagram_accounts for any login, page n chosen by the `after` cursor."""
     calls = record if record is not None else []
 
     def http(url, headers=None, form=None, timeout=15):
@@ -46,7 +49,7 @@ def meta_http(token=UNI, login="unified", assigned=None, debug=None, self_debug=
         assert form is None, "Meta probes must be GET"
         q = parse_qs(urlsplit(url).query)
         if url.startswith(cc.IG_HOST):
-            raise cc.HttpFailure(400, None, 190)
+            raise ig_failure or cc.HttpFailure(400, None, 190)
         assert url.startswith(cc.FB_HOST + "v25.0/"), url
         path = urlsplit(url).path[len("/v25.0/"):]
         if path == "debug_token":
@@ -57,11 +60,18 @@ def meta_http(token=UNI, login="unified", assigned=None, debug=None, self_debug=
             return {"data": debug or debug_data()}
         assert headers == {"Authorization": "Bearer " + token}, headers
         assert "access_token" not in q
+        for needle in revoked:
+            if needle in path:
+                raise cc.HttpFailure(400, None, 190)
+        if path == "me/assigned_instagram_accounts" and assigned_pages is not None:
+            return assigned_pages[int(q.get("after", ["0"])[0])]
         if path == "me/assigned_instagram_accounts":
             if login != "unified":
                 raise cc.HttpFailure(400, None, 100)
             return {"data": assigned if assigned is not None else [{"id": cc.IG_ACTOR, "username": "launchlayer.tech"}]}
         if path == "me/accounts":
+            if login != "facebook":
+                return {"data": []}
             return {"data": [{"id": "1234", "instagram_business_account": {"id": cc.IG_ACTOR, "username": "launchlayer.tech"}}]}
         if path == "me":
             return {"client_business_id": "998877", "id": "app-scoped-1"}
@@ -211,6 +221,46 @@ class UnifiedConnect(unittest.TestCase):
         self.assertIn('"access_token": "<redacted', out)
         self.assertIn('"config_id": "2403935217111747"', out)
 
+    def test_empty_assigned_list_falls_through_to_page_based_login(self):
+        aws, code, out = self.connect([UNI, META_SECRET], ["yes"], login="facebook", assigned_pages=[{"data": []}])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(written(aws)[cc.INSTAGRAM_PARAM]["value"])["login"], "facebook")
+
+    def test_assigned_accounts_are_followed_across_pages(self):
+        pages = [{"data": [{"id": "1111", "username": "other"}], "paging": {"cursors": {"after": "1"}, "next": "https://graph.facebook.com/next"}},
+                 {"data": [{"id": cc.IG_ACTOR, "username": "launchlayer.tech"}]}]
+        aws, code, out = self.connect([UNI, META_SECRET], ["yes"], assigned_pages=pages)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(written(aws)[cc.INSTAGRAM_PARAM]["value"])["login"], "unified")
+
+    def test_meta_outage_is_not_reported_as_an_invalid_token(self):
+        def http(url, headers=None, form=None, timeout=15):
+            if url.startswith(cc.IG_HOST):
+                raise cc.HttpFailure(503)
+            raise cc.HttpFailure(400, None, 190)
+        aws = FakeAws()
+        code, out = run(["instagram"], aws, FakeIo(hidden=[UNI]), http=http)
+        self.assertEqual((code, aws.puts), (1, []))
+        self.assertIn("server problem", out)
+        self.assertNotIn("invalid, expired or revoked", out)
+
+    def test_wrong_app_secret_is_named(self):
+        _, code, out = self.connect([UNI, "wrong-secret-value-0000"], ["never", "yes"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("Meta did not accept the app secret", out)
+        self.assertNotIn("wrong-secret-value-0000", out)
+
+    def test_token_revoked_during_permission_tests_stores_nothing(self):
+        aws, code, out = self.connect([UNI, ""], [], revoked=("/insights",))
+        self.assertEqual((code, aws.puts), (1, []))
+        self.assertIn("stopped accepting this token", out)
+
+    def test_page_based_missing_permission_points_to_facebook_login_dialog(self):
+        aws, code, out = self.connect([UNI, ""], ["never", "no"], login="facebook", denied=("/insights",))
+        self.assertEqual((code, aws.puts), (1, []))
+        self.assertIn("Facebook Login dialog", out)
+        self.assertNotIn("Add them in configuration", out)
+
 
 class UnifiedHealth(unittest.TestCase):
     def cred(self, **over):
@@ -257,6 +307,26 @@ class UnifiedHealth(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertIn("instagram_content_publish: Meta refused", out)
         self.assertIn(cc.META_CONFIG_ID, out)
+
+    def test_meta_invalid_or_foreign_app_token_fails_health_despite_stored_expiry(self):
+        for debug, expected in ((debug_data(is_valid=False), "not valid"), (debug_data(app_id="999"), "different Meta app")):
+            _, code, out = self.health(self.cred(), meta={"never_expires": True}, self_debug=True, debug=debug)
+            self.assertEqual(code, 3, out)
+            self.assertIn(expected, out)
+            self.assertNotIn("does not expire", out)
+
+    def test_page_based_credential_health(self):
+        _, code, out = self.health(self.cred(login="facebook", config_id=None), meta={"never_expires": True},
+                                   login="facebook", denied=("content_publishing_limit",))
+        self.assertEqual(code, 3)
+        self.assertIn("Instagram API with Facebook Login", out)
+        self.assertIn("Facebook Login dialog", out)
+
+    def test_revoked_during_probes_is_a_token_failure_not_a_missing_permission(self):
+        _, code, out = self.health(self.cred(), meta={"never_expires": True}, revoked=("/insights",))
+        self.assertEqual(code, 3)
+        self.assertIn("token was rejected during the permission tests", out)
+        self.assertNotIn("Meta refused", out)
 
     def test_unknown_expiry_is_a_warning(self):
         _, code, out = self.health(self.cred())
@@ -338,6 +408,23 @@ class Transport(unittest.TestCase):
             hint = cc.proxy_hint()
         self.assertIn("proxy.corp", hint)
         self.assertNotIn("pw-secret", hint)
+        with patch.object(cc.urllib.request, "getproxies", lambda: {"https": "user:pw-secret@proxy.corp:8080"}):
+            hint = cc.proxy_hint()
+        self.assertIn("proxy.corp", hint)
+        self.assertNotIn("pw-secret", hint)
+
+    def test_genuine_403_behind_cloudflare_is_not_called_a_firewall_block(self):
+        for body in (b"<html><body>Forbidden</body></html>", b'[{"title":"Permission Denied"}]',
+                     b'{"title":"Permission Denied","details":"' + b"x" * 5000 + b'"}'):
+            _, exc = self.send(http_error(403, body))
+            self.assertIsNone(exc.blocked, body[:30])
+            self.assertIn("permission or scope is missing", cc.explain_http(exc, "Calendly"))
+
+    def test_cloudflare_challenge_header_is_a_block(self):
+        err = http_error(403, b"<html>challenge</html>")
+        err.headers["cf-mitigated"] = "challenge"
+        _, exc = self.send(err)
+        self.assertIs(exc.blocked, True)
 
     def test_health_and_connect_report_a_block_as_a_block(self):
         def blocked(url, headers=None, form=None, timeout=15):
@@ -418,6 +505,44 @@ class InstagramConsumers(unittest.TestCase):
             self.assertEqual(headers["Authorization"], "Bearer " + UNI)
         self.assertEqual(hk._instagram_token(ssm_with(unified_value())), (UNI, hk.IG_FB_BASE))
         self.assertEqual(hk._instagram_token(ssm_with("ig_tok")), ("ig_tok", hk.IG_GRAPH_BASE))
+
+    def test_hawkeye_legacy_token_uses_graph_instagram_with_token_in_header(self):
+        import hawkeye as hk
+        calls = []
+
+        def http(url, headers=None, data=None, method=None):
+            calls.append((url, headers))
+            if url == hk.IG_GRAPH_BASE + "me?fields=user_id,username":
+                return {"user_id": hk.IG_ACTOR_ID, "username": "launchlayer.tech"}
+            if url == hk.IG_GRAPH_BASE + hk.IG_ACTOR_ID + "/media":
+                return {"id": "cont_8"}
+            if url == hk.IG_GRAPH_BASE + "cont_8?fields=status_code":
+                return {"status_code": "FINISHED"}
+            if url == hk.IG_GRAPH_BASE + hk.IG_ACTOR_ID + "/media_publish":
+                return {"id": "ig_post_8"}
+            raise AssertionError(url)
+        asset = {"media_url": "https://cdn.example/v.mp4", "copy": "Hello", "synthetic_media": False}
+        out = hk._publish_instagram_official(ssm_with("IGAA-legacy-token"), asset, NOW, http_fn=http, sleep=lambda s: None)
+        self.assertEqual(out, {"status": "PUBLISHED", "provider_post_id": "ig_post_8"})
+        for url, headers in calls:
+            self.assertNotIn("access_token", url)
+            self.assertEqual(headers["Authorization"], "Bearer IGAA-legacy-token")
+
+    def test_captain_america_private_reply_refuses_graph_facebook_credential(self):
+        import captain_america as ca
+        post = Mock(side_effect=AssertionError("must not send"))
+        with self.assertRaises(ValueError):
+            ca._send_instagram_private_reply(ssm_with(unified_value()), "1790001", "hi", post_fn=post)
+        sent = []
+        ca._send_instagram_private_reply(ssm_with("ig_tok"), "1790001", "hi", post_fn=lambda u, t, b: sent.append(u))
+        self.assertEqual(sent, [ca.IG_BASE + ca.IG_ACTOR + "/messages"])
+
+    def test_legacy_manager_refuses_foreign_or_non_object_json(self):
+        import instagram as legacy
+        foreign = json.dumps({"schema": 2, "login": "unified", "api_host": "graph.facebook.com", "access_token": UNI, "ig_user_id": "555"})
+        for bad in (foreign, "{not json"):
+            with self.assertRaises(ValueError):
+                legacy.credential(bad)
 
     def test_hawkeye_refuses_malformed_or_foreign_json(self):
         import hawkeye as hk

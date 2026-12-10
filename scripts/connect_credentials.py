@@ -192,10 +192,10 @@ def _error_info(exc):
     or the Cloudflare block code. Nothing else from the body is kept."""
     info = {}
     try:
-        server = str(exc.headers.get("Server", "") if exc.headers else "").lower()
+        mitigated = str(exc.headers.get("cf-mitigated", "") if exc.headers else "").lower()
         raw = exc.read(4096)
     except Exception:
-        server, raw = "", b""
+        mitigated, raw = "", b""
     finally:
         try:
             exc.close()
@@ -218,9 +218,12 @@ def _error_info(exc):
                 info["blocked"] = int(edge.group(1)) if edge else True
             elif re.fullmatch(r"[A-Za-z ]{1,40}", title):
                 info["title"] = title
-    elif "cloudflare" in server and exc.code == 403:
+    elif exc.code == 403:
         edge = re.search(rb"error code: (1[0-9]{3})", raw or b"")
-        info["blocked"] = int(edge.group(1)) if edge else True
+        if edge:
+            info["blocked"] = int(edge.group(1))
+    if "blocked" not in info and mitigated == "challenge":
+        info["blocked"] = True
     return info
 
 
@@ -230,7 +233,10 @@ def proxy_hint():
         proxy = urllib.request.getproxies().get("https")
     except Exception:
         proxy = None
-    host = urlsplit(proxy).hostname if proxy and "//" in proxy else proxy
+    try:
+        host = urlsplit(proxy if "//" in proxy else "//" + proxy).hostname if proxy else None
+    except ValueError:
+        host = None
     return " (Python is using the HTTPS proxy %s)" % host if host else ""
 
 
@@ -777,26 +783,49 @@ def discover_instagram(token):
         return {"login": "instagram", "me": me}
     except HttpFailure as exc:
         failures.append(exc)
-    try:
-        got = ig_get(FB_HOST, token, "me/assigned_instagram_accounts", {"fields": "id,username"})
-        return {"login": "unified", "accounts": [x for x in got.get("data") or [] if isinstance(x, dict)]}
-    except HttpFailure as exc:
-        failures.append(exc)
-    try:
-        got = ig_get(FB_HOST, token, "me/accounts", {"fields": "instagram_business_account{id,username}", "limit": 25})
-        accounts = [x["instagram_business_account"] for x in got.get("data") or []
-                    if isinstance(x, dict) and isinstance(x.get("instagram_business_account"), dict)]
-        return {"login": "facebook", "accounts": accounts}
-    except HttpFailure as exc:
-        failures.append(exc)
+    answered = []
+    for login, path, fields, pick in (
+            ("unified", "me/assigned_instagram_accounts", "id,username", lambda x: x),
+            ("facebook", "me/accounts", "instagram_business_account{id,username}",
+             lambda x: x.get("instagram_business_account"))):
+        try:
+            accounts = graph_list(token, path, fields, pick)
+        except HttpFailure as exc:
+            failures.append(exc)
+            continue
+        found = {"login": login, "accounts": accounts}
+        if any(str(a.get("id")) == IG_ACTOR for a in accounts):
+            return found
+        answered.append(found)
+    if answered:
+        return answered[0]
     blocked = [f for f in failures if f.blocked]
     if blocked:
         raise Abort(explain_http(blocked[0], "Meta") + " Nothing stored.")
+    busy = [f for f in failures if f.status >= 500 or f.status == 429 or f.code in (4, 17, 32, 613)]
+    if busy:
+        raise Abort("Meta could not check this token right now: " + explain_http(busy[0], "Meta") + " Nothing stored.")
     if all(f.code == 190 or f.status == 401 for f in failures):
         raise Abort("Meta did not accept this token on any Instagram API (invalid, expired or revoked: code 190). "
                     "Nothing stored.")
     raise Abort("Meta accepted the token on none of the Instagram APIs: " +
                 explain_http(failures[-1], "Meta") + " Nothing stored.")
+
+
+def graph_list(token, path, fields, pick, pages=4):
+    """Instagram accounts from a paged graph.facebook.com list, following `after` cursors up to `pages` pages."""
+    accounts, params = [], {"fields": fields, "limit": 100}
+    for _ in range(pages):
+        got = ig_get(FB_HOST, token, path, params)
+        for row in got.get("data") or [] if isinstance(got, dict) else []:
+            item = pick(row) if isinstance(row, dict) else None
+            if isinstance(item, dict):
+                accounts.append(item)
+        after = ((got.get("paging") or {}).get("cursors") or {}).get("after") if isinstance(got, dict) else None
+        if not isinstance(after, str) or not (got.get("paging") or {}).get("next") or not re.fullmatch(r"[A-Za-z0-9_=-]{1,200}", after):
+            break
+        params = {"fields": fields, "limit": 100, "after": after}
+    return accounts
 
 
 def meta_token_info(token, app_secret):
@@ -807,7 +836,10 @@ def meta_token_info(token, app_secret):
     REDACT.add(access)
     try:
         got = http_json(FB_HOST + IG_VERSION + "/debug_token?" + urlencode({"input_token": token}), bearer(access))
-    except HttpFailure:
+    except HttpFailure as exc:
+        if app_secret:
+            say("Meta did not accept the app secret for token details: " + explain_http(exc, "Meta") +
+                " Check App settings > Basic > App secret for app " + META_APP_ID + ".")
         return None
     data = got.get("data") if isinstance(got, dict) else None
     return data if isinstance(data, dict) else None
@@ -850,10 +882,14 @@ def ig_graph_probes(token, now):
         except SkipProbe:
             found[name] = None
         except HttpFailure as exc:
-            if exc.blocked or exc.status >= 500 or exc.status == 429:
+            if exc.blocked:
                 found[name] = None
-            else:
+            elif exc.status == 401 or exc.code == 190:
+                raise
+            elif exc.status == 403 or exc.code in (10, 200, 3):
                 found[name] = False
+            else:
+                found[name] = None
     since, until = int((now - timedelta(days=7)).timestamp()), int(now.timestamp())
     test("instagram_basic", lambda: get(IG_ACTOR, {"fields": "id,username"}))
     test("instagram_manage_insights", lambda: get(IG_ACTOR + "/insights", {"metric": "reach", "period": "day",
@@ -924,7 +960,11 @@ def connect_graph_instagram(args, aws, io, now, token, found):
     else:
         say("Meta did not share token details (that needs the app secret). Testing permissions with read-only requests instead.")
         expires, never, data_access, token_type, scopes = None, False, None, None, None
-        probes = ig_graph_probes(token, now)
+        try:
+            probes = ig_graph_probes(token, now)
+        except HttpFailure as exc:
+            raise Abort("Meta stopped accepting this token while testing permissions: " +
+                        explain_http(exc, "Meta") + " Nothing stored.") from None
         missing = [k for k in IG_REQUIRED if probes.get(k) is False]
         extra = []
         untested = [k for k in IG_REQUIRED if probes.get(k) is None]
@@ -933,7 +973,8 @@ def connect_graph_instagram(args, aws, io, now, token, found):
         expires, never, source = ask_configured_expiry(io, now)
     if missing:
         say("Missing permissions LaunchLayer needs: " + ", ".join(missing) + ".")
-        say("Add them in configuration " + META_CONFIG_ID + " (Edit permissions), then generate a new token.")
+        say(("Add them in configuration " + META_CONFIG_ID + " (Edit permissions), then generate a new token."
+             if login == "unified" else "Grant them in the Facebook Login dialog, then generate a new token."))
         if not io.confirm("Store this token anyway? Features that need the missing permissions stay unavailable."):
             raise Abort("Nothing stored.")
     for scope, why in extra:
@@ -1257,7 +1298,7 @@ def health_instagram(aws, now, rep):
         ", " + str(me.get("account_type"))[:20] if me.get("account_type") else ""))
     if cred["login"] == "unified":
         try:
-            assigned = [str(x.get("id")) for x in get("me/assigned_instagram_accounts", {"fields": "id"}).get("data") or [] if isinstance(x, dict)]
+            assigned = [str(x.get("id")) for x in graph_list(token, "me/assigned_instagram_accounts", "id", lambda x: x)]
             rep.add("PASS" if IG_ACTOR in assigned else "FAIL", "@%s is %sassigned to this system-user token" % (
                 IG_USERNAME, "" if IG_ACTOR in assigned else "NOT "))
         except HttpFailure as exc:
@@ -1269,7 +1310,14 @@ def health_instagram(aws, now, rep):
     except (AwsFailure, ValueError):
         meta = None
     info = meta_token_info(token, None) if unified else None
-    if info is not None and info.get("is_valid") is True:
+    if info is not None and info.get("is_valid") is not True:
+        rep.add("FAIL", "Meta's token details report this token as not valid. Generate a new one and rerun the instagram step.")
+        return
+    if info is not None and str(info.get("app_id")) != META_APP_ID:
+        rep.add("FAIL", "Meta's token details show this token belongs to a different Meta app, not LaunchLayer FRIDAY (%s). "
+                        "Rerun the instagram step with a token from that app." % META_APP_ID)
+        return
+    if info is not None:
         expires, never, data_access = token_expiry_from_debug(info)
         live = {"never_expires": never, "expires_at": expires.isoformat() if expires else None,
                 "data_access_expires_at": data_access.isoformat() if data_access else None, "expiry_source": "debug_token"}
@@ -1297,7 +1345,13 @@ def health_instagram(aws, now, rep):
                 perm, "granted" if perm not in missing else "NOT granted", "Meta token details" if info else "recorded when stored"))
         for scope, why in extra:
             rep.add("INFO" if scope in IG_TOLERATED else "WARN", "least privilege: %s is granted but %s" % (scope, why))
-    probes = ig_graph_probes(token, now)
+    try:
+        probes = ig_graph_probes(token, now)
+    except HttpFailure as exc:
+        rep.add("FAIL", "token was rejected during the permission tests: " + explain_http(exc, "Meta"))
+        return
+    fix = ("Add it to configuration %s and reconnect." % META_CONFIG_ID if cred["login"] == "unified"
+           else "Grant it in the Facebook Login dialog and reconnect.")
     labels = {"instagram_basic": "an account read", "instagram_manage_insights": "an insights read",
               "instagram_manage_comments": "a comments read", "instagram_content_publish": "the publishing-quota read (nothing was published)"}
     for perm in IG_REQUIRED:
@@ -1305,7 +1359,7 @@ def health_instagram(aws, now, rep):
         if state is True:
             rep.add("PASS", "%s works (%s)" % (perm, labels[perm]))
         elif state is False:
-            rep.add("FAIL", "%s: Meta refused %s. Add it to configuration %s and reconnect." % (perm, labels[perm], META_CONFIG_ID))
+            rep.add("FAIL", "%s: Meta refused %s. %s" % (perm, labels[perm], fix))
         else:
             rep.add("SKIP", "%s: could not be tested now" % perm)
     rep.add("INFO", "DM replies stay OFF regardless of instagram_manage_messages.")

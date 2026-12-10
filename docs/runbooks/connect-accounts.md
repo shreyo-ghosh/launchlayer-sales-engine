@@ -232,8 +232,8 @@ until the separately reviewed IAM change is applied (see the last section).
   agent with `403` (Cloudflare error 1010) before Calendly sees the token. PowerShell's
   `Invoke-RestMethod` sends its own agent, which is why it worked. The helper, Vision, Daredevil and the
   FRIDAY analytics collector now send `LaunchLayer-FRIDAY/1.0`. Errors are classified: a Cloudflare
-  block is reported as a block (not a token problem), `401` as invalid or revoked, `403` from Calendly
-  as a missing scope. If Python uses an HTTPS proxy (environment or Windows settings), its host is named.
+  block (an `Error 1xxx` title, `error code: 1xxx` body or `cf-mitigated: challenge` header) is reported
+  as a block, not a token problem; `401` as invalid or revoked; any other `403` as a missing scope. If Python uses an HTTPS proxy (environment or Windows settings), its host is named.
 - Tests: `friday-next/test_connect_credentials.py`, `friday-next/test_connect_health.py` and `friday-next/test_instagram_unified.py` (every network and AWS call mocked). They also feed
   the stored shapes into the real readers in `chat.py`, `hawkeye.py`, `captain_america.py`,
   `gmail_outbound.py`, `daredevil.py` and `vision.py`.
@@ -258,7 +258,7 @@ and never prints it).
 | Insights (analytics) | `friday-next/chat.py` `analytics_instagram` | `GET /<IG_ID>/insights`, `GET /<MEDIA_ID>/insights` | `instagram_manage_insights` |
 | Comment read and replies | `nick-fury/captain_america.py` | `GET /<MEDIA_ID>/comments`, `POST /<COMMENT_ID>/replies` | `instagram_manage_comments` |
 | Reel publishing | `nick-fury/hawkeye.py` `_publish_instagram_official` | `POST /<IG_ID>/media`, poll `GET /<CONTAINER_ID>?fields=status_code` until `FINISHED`, then `POST /<IG_ID>/media_publish` | `instagram_content_publish` |
-| Private reply (DM) | `nick-fury/captain_america.py` `_send_instagram_private_reply` | `POST /<IG_ID>/messages` | `instagram_manage_messages` (stays OFF) |
+| Private reply (DM) | `nick-fury/captain_america.py` `_send_instagram_private_reply` | `POST /<IG_ID>/messages`, legacy Instagram Login only; refused for a `graph.facebook.com` credential until Meta's system-user behaviour is verified | `instagram_manage_messages` (stays OFF) |
 
 Least privilege: LaunchLayer needs exactly `instagram_basic`, `instagram_content_publish`,
 `instagram_manage_insights` and `instagram_manage_comments`. Meta's default Unified Login configuration

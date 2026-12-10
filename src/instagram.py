@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 HANDLE = "launchlayer.tech"
+ACCOUNT_ID = "17841476097716229"
 
 
 def credential(value):
@@ -15,8 +16,9 @@ def credential(value):
     if not value.startswith("{"):
         return value, "https://graph.instagram.com/v25.0/", None
     cfg = json.loads(value)
-    if (cfg.get("schema") != 2 or cfg.get("login") not in ("unified", "facebook") or cfg.get("api_host") != "graph.facebook.com"
-            or not str(cfg.get("ig_user_id", "")).isdigit() or not str(cfg.get("access_token", "")).strip()):
+    if (not isinstance(cfg, dict) or cfg.get("schema") != 2 or cfg.get("login") not in ("unified", "facebook")
+            or cfg.get("api_host") != "graph.facebook.com" or str(cfg.get("ig_user_id", "")) != ACCOUNT_ID
+            or not isinstance(cfg.get("access_token"), str) or not cfg["access_token"].strip()):
         raise ValueError("Instagram credential shape")
     return cfg["access_token"].strip(), "https://graph.facebook.com/v25.0/", str(cfg["ig_user_id"])
 
