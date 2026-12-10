@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import urllib.request
 from datetime import datetime,timedelta,timezone
 from botocore.exceptions import ClientError
@@ -507,7 +508,10 @@ def reconcile(table,day,now,api):
 def handler(event,context):
     import boto3
     now=datetime.now(IST)
-    if not isinstance(event,dict) or event.get("day")!=now.date().isoformat():
+    today=now.astimezone(IST).date()
+    # Manager dispatches reconcile for yesterday's still-SUBMITTED delivery; everything else is today only.
+    days={today.isoformat(),(today-timedelta(days=1)).isoformat()} if isinstance(event,dict) and event.get("action")=="hawkeye_reconcile" else {today.isoformat()}
+    if not isinstance(event,dict) or event.get("day") not in days:
         return {"status":"REJECTED"}
     action=event.get("action")
     table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
@@ -725,7 +729,7 @@ def _publish_youtube_official(ssm,asset,now,http_fn=_official_http):
         raise ValueError("missing YouTube video id")
     return {"status":"PUBLISHED","provider_post_id":vid}
 
-def _publish_instagram_official(ssm,asset,now,http_fn=_official_http):
+def _publish_instagram_official(ssm,asset,now,http_fn=_official_http,sleep=time.sleep):
     try:
         param=ssm.get_parameter(Name="/launchlayer/instagram/access-token",WithDecryption=True)["Parameter"]
         if param["Type"]!="SecureString" or not param["Value"].strip():
@@ -746,7 +750,34 @@ def _publish_instagram_official(ssm,asset,now,http_fn=_official_http):
         urllib.parse.urlencode({"media_type":"REELS","video_url":asset["media_url"],"caption":caption,"share_to_feed":"true"}).encode(),
     )
     cid=str(container.get("id",""))
-    if not cid:raise ValueError("instagram container id missing")
+    if not IG_CONTAINER_ID.fullmatch(cid):raise ValueError("instagram container id missing")
+    return _instagram_finish(token,cid,http_fn,sleep)
+
+IG_CONTAINER_ID=re.compile(r"[A-Za-z0-9_]{1,64}")
+IG_STATUS_ATTEMPTS=4
+IG_STATUS_INTERVAL=3
+IG_CONTAINER_TTL=timedelta(hours=24)
+
+def _instagram_container_status(token,cid,http_fn):
+    res=http_fn(f"{IG_GRAPH_BASE}{cid}?fields=status_code",{"Authorization":"Bearer "+token,"Accept":"application/json"})
+    code=res.get("status_code") if isinstance(res,dict) else None
+    return code if code in ("FINISHED","IN_PROGRESS","ERROR","EXPIRED","PUBLISHED") else "UNKNOWN"
+
+def _instagram_finish(token,cid,http_fn,sleep,attempts=IG_STATUS_ATTEMPTS):
+    """Publish an existing Reel container only once Meta reports FINISHED; never re-create it."""
+    import urllib.parse
+    code="UNKNOWN"
+    for attempt in range(attempts):
+        if attempt:sleep(IG_STATUS_INTERVAL)
+        try:code=_instagram_container_status(token,cid,http_fn)
+        except Exception:code="UNKNOWN"
+        if code not in ("IN_PROGRESS","UNKNOWN"):break
+    if code in ("ERROR","EXPIRED"):
+        return {"status":"CONTAINER_FAILED","reason":"instagram container "+code,"container_id":cid}
+    if code=="PUBLISHED":
+        raise ValueError("instagram container already published; reconcile manually")
+    if code!="FINISHED":
+        return {"status":"CONTAINER_PENDING","reason":"instagram container still processing; publish deferred","container_id":cid}
     pub=http_fn(
         f"{IG_GRAPH_BASE}{IG_ACTOR_ID}/media_publish",
         {"Content-Type":"application/x-www-form-urlencoded","Authorization":"Bearer "+token},
@@ -756,7 +787,65 @@ def _publish_instagram_official(ssm,asset,now,http_fn=_official_http):
     if not pid:raise ValueError("instagram publish id missing")
     return {"status":"PUBLISHED","provider_post_id":pid}
 
-def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_disabled=False,config=None):
+def _instagram_token(ssm):
+    try:
+        p=ssm.get_parameter(Name="/launchlayer/instagram/access-token",WithDecryption=True)["Parameter"]
+        return p["Value"].strip() if p.get("Type")=="SecureString" else ""
+    except Exception:
+        return ""
+
+def _settle_instagram(table,day,now,fp,out,idemp_key,created_at=None):
+    """Only a published Reel consumes the fingerprint; pending keeps the lock, failure releases it."""
+    channel="Instagram";expires=int(now.timestamp())+TTL
+    fp_pk=f"nickfury#autonomy#published-fp-v1#{fp}";state_pk=f"nickfury#autonomy#delivery-state-v1#{channel}"
+    status=out["status"]
+    if status=="PUBLISHED":
+        table.put_item(Item={"pk":fp_pk,"status":"PUBLISHED","channel":channel,"provider_post_id":out.get("provider_post_id"),"day":day,"expires":expires})
+        table.put_item(Item={"pk":state_pk,"status":"PUBLISHED","channel":channel,"fingerprint":fp,"day":day,"expires":expires})
+        try:save_used_fingerprint(table,channel,fp,now)
+        except Exception:pass
+        _autonomy_log(table,now,idempotency_key=idemp_key,channel=channel,action="reserve_published",target_hash=fp,status="EXECUTED",detail="Published Instagram reserve asset")
+    elif status=="CONTAINER_PENDING":
+        table.put_item(Item={"pk":fp_pk,"status":"CONTAINER_PENDING","channel":channel,"day":day,"expires":expires})
+        table.put_item(Item={"pk":state_pk,"status":"CONTAINER_PENDING","channel":channel,"fingerprint":fp,"container_id":out["container_id"],
+                             "container_created_at":created_at or now.isoformat(),"day":day,"expires":expires})
+        _autonomy_log(table,now,idempotency_key=idemp_key,channel=channel,action="publish_deferred",target_hash=fp,status="DEFERRED",detail=out["reason"])
+    else:
+        table.put_item(Item={"pk":fp_pk,"status":"RELEASED","channel":channel,"day":day,"expires":expires})
+        table.put_item(Item={"pk":state_pk,"status":"CONTAINER_FAILED","channel":channel,"fingerprint":fp,"day":day,"expires":expires})
+        _autonomy_log(table,now,idempotency_key=idemp_key,channel=channel,action="publish_failed",target_hash=fp,status="FAILED",detail=out["reason"])
+    return out
+
+def _resume_instagram(table,ssm,day,now,ch_state,http_fn,sleep):
+    fp=ch_state.get("fingerprint");cid=ch_state.get("container_id")
+    if not valid_fp(fp) or not isinstance(cid,str) or not IG_CONTAINER_ID.fullmatch(cid):
+        return {"status":"RECONCILIATION_REQUIRED","reason":"invalid pending container record"}
+    idemp_key=digest({"lane":"social_publish","channel":"Instagram","fingerprint":fp})
+    created=ch_state.get("container_created_at")
+    try:
+        created_at=datetime.fromisoformat(created)
+        expired=created_at.utcoffset() is None or now-created_at>=IG_CONTAINER_TTL
+    except (TypeError,ValueError):
+        expired=True
+    if expired:
+        return _settle_instagram(table,day,now,fp,{"status":"CONTAINER_FAILED","reason":"instagram container EXPIRED","container_id":cid},idemp_key)
+    token=_instagram_token(ssm)
+    if not token:
+        return {"status":"MISSING_CREDENTIALS","reason":"instagram token missing","container_id":cid}
+    try:
+        out=_instagram_finish(token,cid,http_fn,sleep)
+    except Exception as exc:
+        expires=int(now.timestamp())+TTL
+        try:
+            table.put_item(Item={"pk":f"nickfury#autonomy#published-fp-v1#{fp}","status":"UNCERTAIN","channel":"Instagram","day":day,"expires":expires})
+            table.put_item(Item={"pk":"nickfury#autonomy#delivery-state-v1#Instagram","status":"UNCERTAIN","channel":"Instagram","fingerprint":fp,"day":day,"expires":expires})
+        except Exception:
+            pass
+        _autonomy_log(table,now,idempotency_key=idemp_key,channel="Instagram",action="publish_uncertain",target_hash=fp,status="UNCERTAIN",detail=type(exc).__name__)
+        return {"status":"UNCERTAIN","reason":type(exc).__name__}
+    return _settle_instagram(table,day,now,fp,out,idemp_key,created_at=created)
+
+def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_disabled=False,config=None,sleep=None):
     """Scheduled auto-publish from owner-approved reserve (single writer per channel, default OFF)."""
     if os.environ.get("AUTONOMY_ENABLED")!="true" or os.environ.get("AUTO_PUBLISH_ENABLED")!="true":
         return {"status":"DISABLED","published":0,"channels":{}}
@@ -790,6 +879,7 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
     used_assets,_=load_used_assets(table,now)
     results={};published=0
     http_fn=http_request or _official_http
+    sleep=sleep or time.sleep
     for channel in ("LinkedIn","Instagram","YouTube"):
         ch_cfg=config.get("social",{}).get("channels",{}).get(channel,{})
         if ch_cfg.get("paused") is True:
@@ -799,6 +889,10 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
         ch_state=table.get_item(Key={"pk":f"nickfury#autonomy#delivery-state-v1#{channel}"},ConsistentRead=True).get("Item") or {}
         if ch_state.get("status") in ("SUBMITTED","UNCERTAIN"):
             results[channel]={"status":"RECONCILIATION_REQUIRED","reason":"uncertain prior delivery"};continue
+        if channel=="Instagram" and ch_state.get("status")=="CONTAINER_PENDING":
+            results[channel]=_resume_instagram(table,ssm,day,now,ch_state,http_fn,sleep)
+            if results[channel].get("status")=="PUBLISHED":published+=1
+            continue
         if channel=="LinkedIn" and li_row.get("status") in ("RESERVED","SUBMITTED","UNCERTAIN"):
             results[channel]={"status":"RECONCILIATION_REQUIRED","reason":"prior LinkedIn delivery unresolved"};continue
 
@@ -807,7 +901,7 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
         for asset in assets:
             if asset.get("channel")!=channel:continue
             fp=asset.get("fingerprint","")
-            if fp and (fp in used_assets.get(channel,()) or table.get_item(Key={"pk":f"nickfury#autonomy#published-fp-v1#{fp}"},ConsistentRead=True).get("Item")):
+            if fp and (fp in used_assets.get(channel,()) or (table.get_item(Key={"pk":f"nickfury#autonomy#published-fp-v1#{fp}"},ConsistentRead=True).get("Item") or {"status":"RELEASED"}).get("status")!="RELEASED"):
                 continue
             ok,why=_asset_eligible(asset,channel)
             if ok:chosen=asset;break
@@ -861,15 +955,17 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
 
         idemp_key=digest({"lane":"social_publish","channel":channel,"fingerprint":fp})
         fp_pk=f"nickfury#autonomy#published-fp-v1#{fp}"
+        released=(table.get_item(Key={"pk":fp_pk},ConsistentRead=True).get("Item") or {}).get("status")=="RELEASED"
+        lock={"ConditionExpression":"#s = :s","ExpressionAttributeNames":{"#s":"status"},"ExpressionAttributeValues":{":s":"RELEASED"}} if released else {"ConditionExpression":"attribute_not_exists(pk)"}
         try:
-            table.put_item(Item={"pk":fp_pk,"status":"RESERVED","channel":channel,"day":day,"expires":int(now.timestamp())+TTL},
-                           ConditionExpression="attribute_not_exists(pk)")
+            table.put_item(Item={"pk":fp_pk,"status":"RESERVED","channel":channel,"day":day,"expires":int(now.timestamp())+TTL},**lock)
         except ClientError:
             results[channel]={"status":"ALREADY_RESERVED"};continue
-        try:
-            save_used_fingerprint(table,channel,fp,now)
-        except Exception:
-            pass
+        if channel!="Instagram":
+            try:
+                save_used_fingerprint(table,channel,fp,now)
+            except Exception:
+                pass
 
         state_pk=f"nickfury#autonomy#delivery-state-v1#{channel}"
         try:
@@ -886,7 +982,10 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
             elif channel=="YouTube":
                 out=_publish_youtube_official(ssm,chosen,now,http_fn=http_fn)
             else:
-                out=_publish_instagram_official(ssm,chosen,now,http_fn=http_fn)
+                out=_publish_instagram_official(ssm,chosen,now,http_fn=http_fn,sleep=sleep)
+                results[channel]=_settle_instagram(table,day,now,fp,out,idemp_key)
+                if out["status"]=="PUBLISHED":published+=1
+                continue
 
             final_status=out["status"]
             table.put_item(Item={"pk":fp_pk,"status":final_status,"channel":channel,"provider_post_id":out.get("provider_post_id"),"day":day,"expires":int(now.timestamp())+TTL})

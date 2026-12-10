@@ -86,11 +86,17 @@ def campaigns(legacy,now):
     return sorted(tracked,key=lambda x:x["published_at"],reverse=True)
 
 OFFER_TAGS={"r5-partner-pilot":"agency_partnership","r5-cost-assessment":"cloud_cost_assessment"}
-MAX_CALENDAR_EVENTS=25
+# One Calendly page (count=100); a further page means an incomplete window.
+MAX_CALENDAR_EVENTS=100
+INVITEE_WORKERS=4
+# 10X pack links (friday-next r5_build_10x_pack) land on the offer pages, which forward UTMs to Calendly.
+OFFER_SOCIAL_SOURCES=("youtube","instagram","linkedin")
+OFFER_SOCIAL_MEDIUMS=("social","organic_social","carousel","long_form","shorts","reels","stories")
 
 def classify_offer(tags,created_at,now):
-    if not isinstance(tags,dict):return None
-    if (tags.get("utm_source"),tags.get("utm_medium"),tags.get("utm_campaign"))!=("website","website","r5_offer"):return None
+    if not isinstance(tags,dict) or tags.get("utm_campaign")!="r5_offer":return None
+    source,medium=tags.get("utm_source"),tags.get("utm_medium")
+    if not ((source,medium)==("website","website") or (source in OFFER_SOCIAL_SOURCES and medium in OFFER_SOCIAL_MEDIUMS)):return None
     tag=tags.get("utm_content")
     if tag not in OFFER_TAGS or date(created_at)>now:return None
     return OFFER_TAGS[tag]
@@ -108,10 +114,13 @@ def calendar(ssm,now,tracked,read=request):
         raise ValueError("calendar window exceeds bound")
     known={p["campaign"]:p for p in tracked};matches=[];offer_matches=[];seen=set()
     for event in rows:
-        uri=event["uri"]
-        if not re.fullmatch(r"https://api.calendly.com/scheduled_events/[A-Za-z0-9-]+",uri):
+        if not re.fullmatch(r"https://api.calendly.com/scheduled_events/[A-Za-z0-9-]+",event["uri"]):
             raise ValueError("invalid event")
-        guests=get("scheduled_events/"+uri.split("/")[-1]+"/invitees?status=active&count=100")
+    def invitees(event):
+        return get("scheduled_events/"+event["uri"].split("/")[-1]+"/invitees?status=active&count=100")
+    with ThreadPoolExecutor(max_workers=INVITEE_WORKERS) as pool:
+        windows=list(pool.map(invitees,rows))
+    for guests in windows:
         if guests["pagination"].get("next_page"):
             raise ValueError("incomplete invitee window")
         for guest in guests["collection"]:
@@ -121,7 +130,7 @@ def calendar(ssm,now,tracked,read=request):
             tags=guest.get("tracking") or {}
             offer=classify_offer(tags,guest["created_at"],now)
             if offer:
-                seen.add(ref);offer_matches.append({"offer":offer,"campaign":tags.get("utm_content"),"source":"website","at":date(guest["created_at"]).isoformat()})
+                seen.add(ref);offer_matches.append({"offer":offer,"campaign":tags.get("utm_content"),"source":tags["utm_source"],"at":date(guest["created_at"]).isoformat()})
                 continue
             tag=tags.get("utm_content")
             if not isinstance(tag,str) or tag not in known:

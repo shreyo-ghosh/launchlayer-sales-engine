@@ -174,6 +174,8 @@ class AutonomySocialCommentsTests(unittest.TestCase):
                 return {"user_id": hk.IG_ACTOR_ID, "username": "launchlayer.tech"}
             if url.endswith("/media"):
                 return {"id": "cont_1"}
+            if url == hk.IG_GRAPH_BASE + "cont_1?fields=status_code":
+                return {"id": "cont_1", "status_code": "FINISHED"}
             if url.endswith("/media_publish"):
                 return {"id": "ig_post_1"}
             raise AssertionError(url)
@@ -182,6 +184,107 @@ class AutonomySocialCommentsTests(unittest.TestCase):
             ok = hk.auto_publish(table, ssm, DAY, NOW, http_request=fake_http, legacy_disabled=True, config=cfg)
         self.assertEqual(ok["published"], 2)
         self.assertIn('"containsSyntheticMedia": true', yt_upload_bodies[0])
+
+    def _instagram_fixture(self, fp):
+        table, ssm = Table(), Mock()
+        table.rows["nickfury#delivery#approved-assets-v1"] = {
+            "pk": "nickfury#delivery#approved-assets-v1",
+            "data": json.dumps({"schema": 1, "assets": [make_video_asset("Instagram", fp)]}),
+        }
+        ssm.get_parameter.side_effect = lambda Name, WithDecryption=True: {
+            "/launchlayer/instagram/access-token": {"Parameter": {"Type": "SecureString", "Value": "ig_tok"}},
+        }[Name]
+        return table, ssm
+
+    def _instagram_http(self, statuses, calls):
+        def fake_http(url, headers=None, data=None, method=None):
+            calls.append(url.split("?")[0].rsplit("/", 1)[-1])
+            if "graph.instagram.com/v25.0/me" in url:
+                return {"user_id": hk.IG_ACTOR_ID, "username": "launchlayer.tech"}
+            if url.endswith("/media"):
+                return {"id": "cont_9"}
+            if url == hk.IG_GRAPH_BASE + "cont_9?fields=status_code":
+                self.assertEqual(headers["Authorization"], "Bearer ig_tok")
+                return {"id": "cont_9", "status_code": statuses.pop(0) if len(statuses) > 1 else statuses[0]}
+            if url.endswith("/media_publish"):
+                self.assertIn(b"creation_id=cont_9", data)
+                return {"id": "ig_post_9"}
+            raise AssertionError(url)
+        return fake_http
+
+    def _used_instagram(self, table):
+        row = table.rows.get("nickfury#delivery#used-assets-v1")
+        return json.loads(row["data"])["channels"]["Instagram"] if row else []
+
+    def test_instagram_reel_publishes_only_after_container_finished(self):
+        fp = "6" * 64
+        table, ssm = self._instagram_fixture(fp)
+        calls, sleeps = [], []
+        http = self._instagram_http(["IN_PROGRESS", "FINISHED"], calls)
+        with patch.dict(os.environ, {"AUTONOMY_ENABLED": "true", "AUTO_PUBLISH_ENABLED": "true"}):
+            res = hk.auto_publish(table, ssm, DAY, NOW, http_request=http, legacy_disabled=True, config=base_config(li=False, ig=True), sleep=sleeps.append)
+        self.assertEqual((res["published"], res["channels"]["Instagram"]), (1, {"status": "PUBLISHED", "provider_post_id": "ig_post_9"}))
+        self.assertEqual(calls, ["me", "media", "cont_9", "cont_9", "media_publish"])
+        self.assertEqual(sleeps, [hk.IG_STATUS_INTERVAL])
+        self.assertIn(fp, self._used_instagram(table))
+        self.assertEqual(table.rows["nickfury#autonomy#published-fp-v1#" + fp]["status"], "PUBLISHED")
+
+    def test_instagram_reel_in_progress_defers_without_consuming_or_recreating(self):
+        fp = "7" * 64
+        table, ssm = self._instagram_fixture(fp)
+        calls, sleeps = [], []
+        http = self._instagram_http(["IN_PROGRESS"], calls)
+        env = {"AUTONOMY_ENABLED": "true", "AUTO_PUBLISH_ENABLED": "true"}
+        with patch.dict(os.environ, env):
+            res = hk.auto_publish(table, ssm, DAY, NOW, http_request=http, legacy_disabled=True, config=base_config(li=False, ig=True), sleep=sleeps.append)
+        out = res["channels"]["Instagram"]
+        self.assertEqual((res["published"], out["status"], out["container_id"]), (0, "CONTAINER_PENDING", "cont_9"))
+        self.assertNotIn("media_publish", calls)
+        self.assertEqual(calls.count("cont_9"), hk.IG_STATUS_ATTEMPTS)
+        self.assertEqual(len(sleeps), hk.IG_STATUS_ATTEMPTS - 1)
+        self.assertNotIn(fp, self._used_instagram(table))
+        state = table.rows["nickfury#autonomy#delivery-state-v1#Instagram"]
+        self.assertEqual((state["status"], state["container_id"], state["fingerprint"]), ("CONTAINER_PENDING", "cont_9", fp))
+
+        # The next run resumes the same container: no second /media creation.
+        calls.clear()
+        http = self._instagram_http(["FINISHED"], calls)
+        with patch.dict(os.environ, env):
+            res2 = hk.auto_publish(table, ssm, DAY, NOW + timedelta(hours=1), http_request=http, legacy_disabled=True, config=base_config(li=False, ig=True), sleep=sleeps.append)
+        self.assertEqual((res2["published"], res2["channels"]["Instagram"]["status"]), (1, "PUBLISHED"))
+        self.assertEqual(calls, ["cont_9", "media_publish"])
+        self.assertIn(fp, self._used_instagram(table))
+
+    def test_instagram_reel_error_fails_cleanly_and_releases_fingerprint(self):
+        fp = "8" * 64
+        table, ssm = self._instagram_fixture(fp)
+        calls = []
+        env = {"AUTONOMY_ENABLED": "true", "AUTO_PUBLISH_ENABLED": "true"}
+        for code in ("ERROR", "EXPIRED"):
+            with self.subTest(code=code):
+                table.rows.pop("nickfury#autonomy#social-quota#" + DAY + "#Instagram", None)
+                calls.clear()
+                with patch.dict(os.environ, env):
+                    res = hk.auto_publish(table, ssm, DAY, NOW, http_request=self._instagram_http([code], calls), legacy_disabled=True, config=base_config(li=False, ig=True), sleep=lambda s: None)
+                out = res["channels"]["Instagram"]
+                self.assertEqual((res["published"], out["status"], out["reason"]), (0, "CONTAINER_FAILED", "instagram container " + code))
+                self.assertEqual(calls, ["me", "media", "cont_9"])
+                self.assertNotIn(fp, self._used_instagram(table))
+                self.assertEqual(table.rows["nickfury#autonomy#published-fp-v1#" + fp]["status"], "RELEASED")
+                self.assertEqual(table.rows["nickfury#autonomy#delivery-state-v1#Instagram"]["status"], "CONTAINER_FAILED")
+
+    def test_instagram_pending_container_expires_after_24h(self):
+        fp = "9" * 64
+        table, ssm = self._instagram_fixture(fp)
+        calls = []
+        env = {"AUTONOMY_ENABLED": "true", "AUTO_PUBLISH_ENABLED": "true"}
+        with patch.dict(os.environ, env):
+            hk.auto_publish(table, ssm, DAY, NOW, http_request=self._instagram_http(["IN_PROGRESS"], calls), legacy_disabled=True, config=base_config(li=False, ig=True), sleep=lambda s: None)
+            calls.clear()
+            res = hk.auto_publish(table, ssm, DAY, NOW + timedelta(hours=25), http_request=self._instagram_http(["FINISHED"], calls), legacy_disabled=True, config=base_config(li=False, ig=True), sleep=lambda s: None)
+        self.assertEqual(res["channels"]["Instagram"]["status"], "CONTAINER_FAILED")
+        self.assertEqual(calls, [])
+        self.assertEqual(table.rows["nickfury#autonomy#published-fp-v1#" + fp]["status"], "RELEASED")
 
     def test_hawkeye_uncertain_delivery_never_retries(self):
         table, ssm = Table(), Mock()
