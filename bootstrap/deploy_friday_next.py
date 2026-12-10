@@ -85,7 +85,71 @@ def known_difference(before,after,unknown):
     return before!=after
 
 
-def assert_code_only(change):
+ANALYTICS_ENV=("ANALYTICS_LIVE_ENABLED","ANALYTICS_OWNER")
+OWNER_PATTERN=re.compile(r"user#[A-Za-z0-9_-]{1,128}")
+
+
+def has_unknown(v):
+    return v is True or (isinstance(v,dict) and any(has_unknown(x) for x in v.values())) or (isinstance(v,list) and any(has_unknown(x) for x in v))
+
+
+def expected_analytics_env(owner):
+    # Live analytics is on exactly when an owner was supplied at apply time.
+    return {"ANALYTICS_LIVE_ENABLED":"true" if owner else "false","ANALYTICS_OWNER":owner}
+
+
+def environment_parts(value):
+    # Terraform JSON holds at most one {"variables": {...}} block. Messages never carry values.
+    if value is None or value==[]:
+        return {},{}
+    if not isinstance(value,list) or len(value)!=1 or not isinstance(value[0],dict):
+        raise SystemExit("STOP: unexpected FRIDAY environment shape")
+    rest=dict(value[0]);variables=rest.pop("variables",None) or {}
+    if not isinstance(variables,dict) or not all(isinstance(k,str) and isinstance(v,str) for k,v in variables.items()):
+        raise SystemExit("STOP: unresolved FRIDAY environment value")
+    return variables,rest
+
+
+def assert_environment(before,after,unknown,owner):
+    """Allow only the two analytics variables, set exactly from the owner supplied at apply time."""
+    if has_unknown(unknown):
+        raise SystemExit("STOP: unresolved FRIDAY environment value")
+    if owner and not OWNER_PATTERN.fullmatch(owner):
+        raise SystemExit("STOP: ANALYTICS_OWNER must look like user#<subject>")
+    old,old_rest=environment_parts(before);new,new_rest=environment_parts(after)
+    if old_rest!=new_rest:
+        raise SystemExit("STOP: unexpected FRIDAY environment change")
+    for key in set(old)|set(new):
+        if key not in ANALYTICS_ENV and ((key in old)!=(key in new) or old.get(key)!=new.get(key)):
+            raise SystemExit("STOP: unrelated FRIDAY environment variable changed")
+    for key,value in expected_analytics_env(owner).items():
+        if key in new:
+            mismatch=new[key]!=value
+        else:
+            mismatch=bool(owner) or key in old  # missing is fine only when off and never set
+        if mismatch:
+            raise SystemExit("STOP: analytics environment does not match the owner supplied at apply time")
+
+
+def verify_owner(owner,daredevil_config):
+    # The owner must be the one Daredevil already uses; the value is never printed.
+    if not owner:
+        return
+    live=((daredevil_config or {}).get("Environment") or {}).get("Variables",{}).get("NATIVE_CRM_OWNER")
+    if not live or live!=owner:
+        raise SystemExit("STOP: ANALYTICS_OWNER does not match the live Daredevil owner")
+
+
+def expected_settings(before,owner):
+    # Pre-apply settings, with only the two analytics variables set from the supplied owner.
+    out=json.loads(json.dumps(function_settings(before)))
+    env=dict(out.get("Environment") or {})
+    env["Variables"]={**(env.get("Variables") or {}),**expected_analytics_env(owner)}
+    out["Environment"]=env
+    return out
+
+
+def assert_code_only(change,owner=""):
     before=change["before"];after=change["after"];unknown=change.get("after_unknown") or {}
     package_fields={"filename","source_code_hash"}
     computed={"last_modified","code_sha256","source_code_size","version","qualified_arn","qualified_invoke_arn","signing_job_arn","signing_profile_version_arn","architectures","ephemeral_storage","logging_config","tracing_config"}
@@ -96,12 +160,13 @@ def assert_code_only(change):
         if k in package_fields or k in metadata:
             continue
         u=unknown.get(k,False)
+        if k=="environment":
+            assert_environment(before.get(k),after.get(k),u,owner)
+            continue
         if known_difference(before.get(k),after.get(k),u):
             raise SystemExit("STOP: unexpected FRIDAY configuration field "+k)
         if u and k not in computed:
             # An empty nested unknown map/list is not an unknown value.
-            def has_unknown(v):
-                return v is True or (isinstance(v,dict) and any(has_unknown(x) for x in v.values())) or (isinstance(v,list) and any(has_unknown(x) for x in v))
             if has_unknown(u):
                 raise SystemExit("STOP: unresolved FRIDAY configuration field "+k)
 
@@ -181,6 +246,9 @@ def main():
     signup_before=fn.get_function_configuration(FunctionName="launchlayer-friday-next-signup")
     if chat_before.get("Handler")!="chat.handler" or signup_before.get("Handler")!="chat.signup":
         raise SystemExit("STOP: existing FRIDAY handler identity mismatch")
+    owner=env["TF_VAR_analytics_owner"]
+    if owner:
+        verify_owner(owner,fn.get_function_configuration(FunctionName="launchlayer-daredevil"))
     with tempfile.TemporaryDirectory(prefix="friday-private-") as directory, preserve_identity():
         plan = str(Path(directory) / "preview.tfplan")
         backend=Path(directory)/"friday.s3.tfbackend"
@@ -215,7 +283,7 @@ def main():
             raise SystemExit("STOP: unexpected plan changes; share only PLAN CHANGE and SAFE PLAN BLOCKERS lines")
         for item in doc.get("resource_changes",[]):
             if item.get("address")=="aws_lambda_function.chat" and item["change"]["actions"]==["update"]:
-                assert_code_only(item["change"])
+                assert_code_only(item["change"],owner)
         print("PASS: plan limited to FRIDAY chat code and chat policy; Cognito and signup unchanged",flush=True)
         if not args.apply:
             print("PLAN ONLY. No resources changed.")
@@ -226,12 +294,12 @@ def main():
         # Only explicitly approved public client configuration fields.
         print("PUBLIC_BROWSER_CONFIG="+json.dumps({k:config[k] for k in ("domain","client_id","endpoint","redirect")}))
         current=fn.get_function_configuration(FunctionName="launchlayer-friday-next")
-        if function_settings(current)!=function_settings(chat_before):
+        if function_settings(current)!=expected_settings(chat_before,owner):
             raise SystemExit("STOP: FRIDAY runtime settings differ after apply; inspect privately")
         signup_after=fn.get_function_configuration(FunctionName="launchlayer-friday-next-signup")
         if function_settings(signup_after)!=function_settings(signup_before) or signup_after.get("CodeSha256")!=signup_before.get("CodeSha256"):
             raise SystemExit("STOP: existing signup changed; inspect privately")
-        print("PASS: FRIDAY runtime settings and existing signup code unchanged")
+        print("PASS: FRIDAY runtime settings unchanged except the analytics switch; existing signup code unchanged")
         if current.get("State")!="Active" or current.get("LastUpdateStatus")!="Successful":
             raise SystemExit("STOP: chat update not confirmed")
         response=fn.invoke(FunctionName="launchlayer-friday-next",InvocationType="RequestResponse",Payload=b'{"action":"friday_executive_preview"}')
