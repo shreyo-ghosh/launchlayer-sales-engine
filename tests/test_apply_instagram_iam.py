@@ -15,7 +15,8 @@ def policy(*statements):
 LOGS = {"Effect": "Allow", "Action": ["logs:CreateLogStream", "logs:PutLogEvents"], "Resource": "arn:aws:logs:ap-south-1:197517025619:log-group:/aws/lambda/launchlayer-hawkeye:*"}
 PUBLORA = {"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": SSM + "publora/secure-key"}
 HAWKEYE = {"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": [SSM + "publora/secure-key", SSM + "instagram/access-token"]}
-CHAT = {"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": [SSM + "instagram/access-token", SSM + "instagram/token-meta"]}
+CHAT = {"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": [SSM + "instagram/access-token", SSM + "instagram/token-meta",
+        SSM + "youtube/oauth", SSM + "publora/secure-key", SSM + "calendly/read-token"]}
 
 
 def change(address, before, after, actions=("update",), **extra):
@@ -46,7 +47,7 @@ class ApplyInstagramIam(unittest.TestCase):
             iam.check([change("aws_iam_role_policy.hawkeye", policy(PUBLORA), policy(HAWKEYE), actions=("delete", "create"))], "nick-fury")
 
     def test_extra_grant_stops(self):
-        wider = dict(CHAT, Resource=CHAT["Resource"] + [SSM + "youtube/oauth"])
+        wider = dict(CHAT, Resource=CHAT["Resource"] + [SSM + "youtube/analytics-oauth"])
         with self.assertRaisesRegex(SystemExit, "beyond the Instagram read"):
             iam.check([change("aws_iam_role_policy.chat", policy(LOGS), policy(LOGS, wider))], "friday-next")
 

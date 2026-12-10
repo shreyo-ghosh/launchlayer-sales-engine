@@ -1,7 +1,7 @@
-"""Apply only the Instagram credential read grants for Hawkeye and FRIDAY chat.
+"""Apply only the listed read grants for Hawkeye and FRIDAY chat (Instagram, plus YouTube, Publora and Calendly for analytics).
 
 Plans each stack targeted at one IAM policy and stops unless the only change is
-the new ssm:GetParameter on the Instagram names. Nothing is applied without
+the new ssm:GetParameter read grants. Nothing is applied without
 --apply, and nothing is applied unless both plans pass. No secret is read or
 printed; inputs the two policies do not use get inert placeholders.
 """
@@ -21,7 +21,10 @@ INSTAGRAM = f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/launchlayer/instagram/"
 UNUSED = "unused-by-targeted-iam-plan"
 STACKS = {
     "nick-fury": {"address": "aws_iam_role_policy.hawkeye", "grants": {INSTAGRAM + "access-token"}},
-    "friday-next": {"address": "aws_iam_role_policy.chat", "grants": {INSTAGRAM + "access-token", INSTAGRAM + "token-meta"}},
+    "friday-next": {"address": "aws_iam_role_policy.chat", "grants": {INSTAGRAM + "access-token", INSTAGRAM + "token-meta",
+                    f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/launchlayer/youtube/oauth",
+                    f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/launchlayer/publora/secure-key",
+                    f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/launchlayer/calendly/read-token"}},
 }
 
 
@@ -170,7 +173,7 @@ def main():
             if not STACKS[stack]["grants"] <= _granted(live):
                 raise SystemExit(f"STOP: {stack} applied but the live policy does not show the grant")
             print(f"APPLIED: {stack} {STACKS[stack]['address']}; live policy verified")
-    print("DONE: only the two IAM policies changed. Next: bump INFRA_BASELINE in bootstrap/avengers_cd.py.")
+    print("DONE: only the IAM read grants changed. Next: bump INFRA_BASELINE in bootstrap/avengers_cd.py.")
 
 
 if __name__ == "__main__":
