@@ -24,13 +24,15 @@ and marks the external sources `disabled`. It makes no provider calls.
 
 ## Owner steps in plain language
 
-1. **YouTube.** Sign in once with the Google account that owns the LaunchLayer YouTube channel. Approve
-   two read-only permissions: "view your YouTube account" and "view YouTube Analytics reports".
-   FRIDAY can then read subscribers, views, watch hours, Shorts views and top videos. It cannot upload or
-   change anything.
-2. **Instagram.** In the Meta developer app that Captain America already uses, make sure the Instagram
-   token includes the "insights" permission. Then create a fresh long-lived token. FRIDAY reads followers,
-   reach, views, saves and shares.
+Connect accounts with one helper: see **[Connect your accounts](connect-accounts.md)** for the exact
+commands, prompts, renewals and safety properties.
+
+1. **YouTube.** `python3 scripts/connect_credentials.py youtube`. Sign in once with the Google account
+   that owns the LaunchLayer channel and approve all four permissions. The analytics card uses only the
+   read permissions; upload and comment permissions serve Hawkeye and Captain America, which stay OFF.
+2. **Instagram.** `python3 scripts/connect_credentials.py instagram` with an Instagram Login token
+   that includes `instagram_business_manage_insights`. FRIDAY reads followers, reach, views, saves and
+   shares, and warns when fewer than 14 days of the 60-day token remain.
 3. **LinkedIn.** Ask LinkedIn for "Community Management API" access for the LaunchLayer company page.
    LinkedIn reviews the request, which takes days to weeks and needs business verification. Until then,
    enter LinkedIn numbers by hand in FRIDAY, and they show as **Manual snapshot**.
@@ -44,17 +46,18 @@ and marks the external sources `disabled`. It makes no provider calls.
 
 | Platform | SSM parameter name | Value format | Scopes / permissions | Status |
 | --- | --- | --- | --- | --- |
-| YouTube (preferred) | `/launchlayer/youtube/analytics-oauth` | JSON `{"client_id","client_secret","refresh_token"}` | `https://www.googleapis.com/auth/youtube.readonly`, `https://www.googleapis.com/auth/yt-analytics.readonly` | **New** |
-| YouTube (fallback) | `/launchlayer/youtube/oauth` | same JSON (existing) | `youtube.force-ssl` only: Data API stats work; Analytics reports return 403, so the card shows **Partial** | Exists (Captain America) |
-| Instagram | `/launchlayer/instagram/access-token` | raw long-lived token | Instagram API with Instagram Login: `instagram_business_basic`, `instagram_business_manage_insights` | Exists; confirm insights scope |
+| YouTube | `/launchlayer/youtube/oauth` (read first) | JSON `{"client_id","client_secret","refresh_token","token_uri","scopes":[…]}` | `youtube.readonly`, `yt-analytics.readonly`, `youtube.upload`, `youtube.force-ssl` (one credential shared with Captain America and Hawkeye) | Written by `connect_credentials.py youtube` |
+| YouTube (legacy fallback) | `/launchlayer/youtube/analytics-oauth` | same JSON | read only if the unified name is missing; may be deleted afterwards | Legacy |
+| Instagram | `/launchlayer/instagram/access-token` | raw long-lived token string | Instagram API with Instagram Login: `instagram_business_basic`, `instagram_business_manage_insights` | Written by `connect_credentials.py instagram` |
+| Instagram expiry | `/launchlayer/instagram/token-meta` | **String** (not secret) JSON with `expires_at` | none; drives the "expires in N days" note under 14 days | Written by the same step |
 | LinkedIn | `/launchlayer/linkedin/analytics-token` | raw token, or JSON `{"access_token":"…","version":"YYYYMM"}` | Community Management API: `r_organization_social`, `rw_organization_admin` (page `143744064`) | **New**, needs LinkedIn approval |
 | Publora | `/launchlayer/publora/secure-key` | raw key (existing) | read `list-posts` | Exists (Hawkeye) |
 | Calendly | `/launchlayer/calendly/read-token` | raw token (existing) | read `users/me`, `scheduled_events`, invitees | Exists (Vision) |
 
-These names match the ones Captain America, Vision and Hawkeye already use. The autonomy branch
-(`r11-autonomous-ops`) adds no conflicting names. If it later introduces a dedicated read-only YouTube
-or Instagram parameter, add that name first in `ANALYTICS_PARAMS` in `friday-next/chat.py`. The loader
-tries names in order.
+These names match the ones Captain America, Vision, Hawkeye and Daredevil use. The earlier conflict
+(`analytics-oauth` here versus `oauth` for autonomy) is resolved: one credential at
+`/launchlayer/youtube/oauth` carries all four scopes, and `ANALYTICS_PARAMS` in `friday-next/chat.py`
+tries it first, then the legacy name.
 
 Collector safety properties:
 
@@ -68,40 +71,42 @@ Collector safety properties:
 
 ### Storing a secret without putting it on argv
 
+Use `scripts/connect_credentials.py` for YouTube, Instagram, Gmail and Calendly
+([Connect your accounts](connect-accounts.md)). For LinkedIn, until the helper covers it:
+
 ```bash
 umask 077
 tmp="$(mktemp)"          # paste the JSON or token into this file with an editor, not echo
 ${EDITOR:-vi} "$tmp"
 aws ssm put-parameter --region ap-south-1 --type SecureString --overwrite \
-  --name /launchlayer/youtube/analytics-oauth --value "file://$tmp"
+  --name /launchlayer/linkedin/analytics-token --value "file://$tmp"
 rm -P "$tmp" 2>/dev/null || shred -u "$tmp"
 ```
 
 ### YouTube: Google Cloud setup
 
-1. Use the Google Cloud project that owns the existing YouTube OAuth client (`connect_youtube.py`).
-   Enable **YouTube Data API v3** and **YouTube Analytics API**.
-2. On the OAuth consent screen, add the two read-only scopes above. Set publishing status to **In
-   production**. In *Testing* mode, refresh tokens expire after 7 days.
-3. Create a refresh token for the channel owner with those two scopes only. For example, use the
-   Google OAuth 2.0 Playground with "Use your own OAuth credentials". Store the JSON at
-   `/launchlayer/youtube/analytics-oauth`. Do not widen the publishing token's scopes.
-4. Quota: about 4 Data API units per run (channels, playlistItems, videos). At 9-15 runs/day that is
+1. Project `launchlayer-analytics`: **YouTube Data API v3** and **YouTube Analytics API** enabled. The
+   consent screen lists `youtube.readonly`, `yt-analytics.readonly`, `youtube.upload` and
+   `youtube.force-ssl`. Set publishing status to **In production**; in *Testing* mode refresh tokens
+   expire after 7 days.
+2. Run `python3 scripts/connect_credentials.py youtube`. It runs a loopback PKCE sign-in requesting
+   exactly those four scopes, checks the granted scopes and the channel, and stores
+   `/launchlayer/youtube/oauth`.
+3. Quota: about 4 Data API units per run (channels, playlistItems, videos). At 9-15 runs/day that is
    under 60 of the 10,000 daily units. Analytics API quota is separate.
-5. Not available from the API: impressions click-through rate and Shorts "stayed to watch". The card
+4. Not available from the API: impressions click-through rate and Shorts "stayed to watch". The card
    says so. Use YouTube Studio for those.
 
 ### Instagram: Meta setup
 
-1. Meta app (the one Captain America uses) → Instagram → API setup with Instagram login. Grant
-   `instagram_business_basic` and `instagram_business_manage_insights` for the `launchlayer.tech`
-   professional account.
-2. Exchange for a long-lived token (60 days). Store it at `/launchlayer/instagram/access-token`.
-3. **Expiry gap:** the token must be refreshed before 60 days with
-   `GET https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token`. That refresh
-   is not automated here. Coordinate with the autonomy branch, which owns Instagram publishing
-   credentials. When the token expires, the card shows **Not connected · token_rejected** and keeps the
-   last good numbers marked **Stale**.
+1. Meta app "LaunchLayer FRIDAY" > Instagram > *API setup with Instagram business login*. The token
+   needs `instagram_business_basic` and `instagram_business_manage_insights` for `launchlayer.tech`.
+2. Run `python3 scripts/connect_credentials.py instagram`. It exchanges a short-lived token for a
+   60-day token (`ig_exchange_token`, needs the Instagram app secret) or confirms the expiry of a
+   dashboard token (`ig_refresh_token`). It stores the raw token and the expiry note.
+3. **Expiry:** 60 days. The card adds "Instagram token expires in N days" under 14 days and
+   **Not connected · token_rejected** after expiry, keeping the last good numbers marked **Stale**.
+   Renew by generating a token again and rerunning the step. Automatic refresh is not implemented.
 4. Meta retired `impressions`. FRIDAY reports `views`, and the save+share rate uses 28-day account reach.
    If account insights are unavailable, the rate falls back to the latest posts and is labelled
    `recent_posts`.
@@ -126,9 +131,10 @@ owner's `user#…` prefix in `launchlayer-friday-next`. No KMS statement is need
 
 ```hcl
 { Effect = "Allow", Action = "ssm:GetParameter", Resource = [
-  "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/youtube/analytics-oauth",
   "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/youtube/oauth",
+  "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/youtube/analytics-oauth",
   "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/instagram/access-token",
+  "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/instagram/token-meta",
   "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/linkedin/analytics-token",
   "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/publora/secure-key",
   "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/calendly/read-token"
@@ -195,7 +201,7 @@ panel is visible about 4 h/day with 5-minute auto-refresh, about 1,440 views/mon
 | DynamoDB writes | ~110 WRU/collection (latest ~25 KB + history ≤120 KB + lock) → ~50K WRU | ~₹7 |
 | DynamoDB reads | ~150 RRU/view, ~200 RRU/collection → ~0.3M RRU | ~₹9 |
 | API Gateway HTTP API | ~1,900 requests | ~₹0.2 |
-| SSM Standard parameters + `aws/ssm` KMS decrypts | 2 new params; ~2,300 decrypts (free tier 20K) | ₹0 |
+| SSM Standard parameters + `aws/ssm` KMS decrypts | 1-2 new params; ~2,300 decrypts (free tier 20K) | ₹0 |
 | EventBridge scheduled rule, CloudWatch Logs (1 status line/run, 7-day retention) | 1 rule; <1 MB | ₹0 |
 | YouTube Data/Analytics, Instagram Graph, LinkedIn, Calendly, Publora APIs | official free quotas / existing plans | ₹0 |
 | Paid AI | none (no model calls in analytics) | ₹0 |
@@ -209,8 +215,9 @@ target and its 90% hard stop. Analytics makes no paid AI calls, so the budget gu
 - **Website offer-page clicks:** no counter exists on GitHub Pages. Funnel "clicks" shows `—` with a hint.
   Calendly bookings already carry `r5_offer` / `organic_social` UTM attribution, shown on the Calendly card.
   A free counter (for example Cloudflare Web Analytics) needs a separate approved change.
-- **Instagram and LinkedIn token refresh** is manual (60-day tokens). Expiry shows as Not connected with
-  the last good data marked Stale.
+- **Instagram and LinkedIn token refresh** is manual (60-day tokens). Instagram warns under 14 days
+  (from `/launchlayer/instagram/token-meta`); expiry shows as Not connected with the last good data
+  marked Stale.
 - **YouTube CTR and Shorts "stayed to watch"** are not available from the YouTube Analytics API.
 - **HubSpot** is read only via Vision's accepted report. Native CRM is the live pipeline source.
 - **LinkedIn per-post analytics** are not collected. Page-level lifetime totals and FRIDAY-computed

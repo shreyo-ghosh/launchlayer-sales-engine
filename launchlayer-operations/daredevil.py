@@ -518,6 +518,18 @@ def execute_approved_cold_batch(ledger, table, ssm, owner, crm, *, clock=e.now, 
     return {"state": "EXECUTED", "sent": sent, "uncertain": uncertain, "blocked": blocked}
 
 
+def calendly_token(ssm):
+    """Raw personal access token (shared with Vision and analytics) or legacy JSON {"access_token": ...}."""
+    item = ssm.get_parameter(Name=CALENDLY_PARAMETER, WithDecryption=True)["Parameter"]
+    if item["Type"] != "SecureString":
+        raise PermissionError("SecureString required")
+    value = item["Value"].strip()
+    if value.startswith("{"):
+        value = json.loads(value).get("access_token")
+    if not isinstance(value, str) or not value.strip() or any(c.isspace() for c in value.strip()):
+        raise ValueError("credential shape")
+    return value.strip()
+
 def process_booking_confirmations(ledger, table, ssm, owner, crm, *, clock=e.now, transport=None, request=o.request_json):
     """Auto-send Calendly booking confirmations and 24h reminders (default OFF)."""
     validate_owner(owner)
@@ -526,8 +538,7 @@ def process_booking_confirmations(ledger, table, ssm, owner, crm, *, clock=e.now
     if not _autonomy_env_on("AUTO_BOOKING_ENABLED") or not cfg["global_enabled"] or cfg["kill_switch"] or not cfg["email"]["booking_confirmations_enabled"]:
         return {"state": "DISABLED", "sent": 0, "uncertain": 0}
     try:
-        tok = e.secure_json(ssm, CALENDLY_PARAMETER)
-        access_token = tok["access_token"] if isinstance(tok, dict) else str(tok)
+        access_token = calendly_token(ssm)
     except Exception:
         return {"state": "MISSING_CREDENTIALS", "sent": 0, "uncertain": 0}
     headers = {"Authorization": "Bearer " + access_token, "Accept": "application/json"}

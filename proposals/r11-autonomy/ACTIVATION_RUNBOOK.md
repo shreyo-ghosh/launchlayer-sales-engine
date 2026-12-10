@@ -19,30 +19,27 @@ Checked on `2026-12-10` from `/Users/shreyo.ghosh/Documents/ll-autonomy`:
 
 ## 2. Credentials & SSM Parameters Required (Zero Secrets in argv)
 
-Never paste tokens on the command line (`--value "$SECRET"` enters shell history and process lists). Read from a `0600` file or hidden stdin (`IFS= read -rsp ...`) via `file://` or `python3` / stdin pipe:
+**Connect accounts with the helper:** [`docs/runbooks/connect-accounts.md`](../../docs/runbooks/connect-accounts.md) lists the exact commands (`python3 scripts/connect_credentials.py check|youtube|instagram|gmail|calendly`), their prompts and renewals. The helper stores the shapes below, verifies the account identity, and never puts a secret on argv. Connecting accounts flips no flag.
+
+Never paste tokens on the command line (`--value "$SECRET"` enters shell history and process lists).
 
 | SSM Parameter (`ap-south-1`, `SecureString`) | Used By | Required Scopes / Format | Status Check Command |
 |---|---|---|---|
 | `/launchlayer/gmail/oauth` | Daredevil (`ReadMailbox`) | `gmail.readonly` for `admin@launchlayer.in` | `aws ssm get-parameter --name /launchlayer/gmail/oauth --query Parameter.Type` |
-| `/launchlayer/gmail/send-oauth` | Daredevil (`GmailTransport`) | `gmail.send`, `gmail.metadata` for `admin@launchlayer.in` | Verify JSON has `client_id`, `client_secret`, `refresh_token`, `scopes` |
-| `/launchlayer/calendly/read-token` | Vision & Daredevil bookings | Personal access token JSON `{"access_token": "..."}` or raw token | Confirm active `users/me` read |
+| `/launchlayer/gmail/send-oauth` | Daredevil (`GmailTransport`) | JSON `{"client_id","client_secret","refresh_token","token_uri","scopes":[gmail.send, gmail.metadata],"account"}`, exactly those two scopes, for `admin@launchlayer.in` (separate grant, `include_granted_scopes=false`) | `connect_credentials.py gmail` checks `users.getProfile` before storing |
+| `/launchlayer/calendly/read-token` | Vision, analytics, legacy manager & Daredevil bookings | **Raw** personal access token string (Vision/analytics send it as-is; Daredevil also accepts legacy JSON `{"access_token": "..."}`) | `connect_credentials.py calendly` checks `users/me` |
 | `/launchlayer/publora/secure-key` | Hawkeye (LinkedIn single writer) | Publora API key (`SecureString`) | Run `hawkeye_preflight` |
 | `/launchlayer/gemini/api-key` | Spider-Man (free tier) | Google AI Studio key (`gemini-3.1-flash-lite`) | Run `spiderman_connection_probe` |
-| `/launchlayer/youtube/oauth` | Captain America & Hawkeye YouTube | `youtube.readonly`, `youtube.force-ssl` (comment reply), `youtube.upload` (video auto-publish) for channel `UCOafZATka7QRig0GFKX9n6w` | Check `scopes` list in JSON |
-| `/launchlayer/instagram/access-token` | Captain America & Hawkeye Instagram | IG Graph API token for `17841476097716229` (`launchlayer.tech`) with `instagram_basic`, `instagram_manage_comments`, `instagram_content_publish` (posting), `instagram_manage_messages` (Private Reply DM) | Check token permissions in Meta App Dashboard |
+| `/launchlayer/youtube/oauth` | Captain America, Hawkeye **and** live analytics (one shared credential) | JSON `{"client_id","client_secret","refresh_token","token_uri","scopes":[…]}` with all four full-URL scopes `youtube.readonly`, `yt-analytics.readonly`, `youtube.upload` (Hawkeye checks the `scopes` list), `youtube.force-ssl` (comment reply) for channel `UCOafZATka7QRig0GFKX9n6w` | `connect_credentials.py youtube` checks granted scopes and the channel |
+| `/launchlayer/instagram/access-token` | Captain America, Hawkeye & analytics | **Raw** long-lived Instagram Login token (`graph.instagram.com/v25.0`) for `17841476097716229` (`launchlayer.tech`) with `instagram_business_basic`, `instagram_business_manage_comments` (comment replies), `instagram_business_content_publish` (posting), `instagram_business_manage_insights` (analytics). Private-reply DMs additionally need `instagram_business_manage_messages`, which the current token lacks: keep DMs OFF | `connect_credentials.py instagram` checks `/me` and records expiry |
+| `/launchlayer/instagram/token-meta` | `check`, analytics expiry note | **String** (not secret): `expires_at`, `renew_by`, host, username | Written by the same step; 60-day token, warning under 14 days |
 
-Example safe SSM write without exposing secret in argv:
+For any other SecureString, write from a `0600` file and delete it afterwards:
 ```bash
-# Write secret JSON to a 0600 temporary file via editor or stdin, then upload and shred:
 umask 077
-cat > /tmp/yt_oauth.json   # paste JSON, press Ctrl-D
-aws ssm put-parameter \
-  --region ap-south-1 \
-  --name /launchlayer/youtube/oauth \
-  --type SecureString \
-  --overwrite \
-  --value "file:///tmp/yt_oauth.json"
-rm -f /tmp/yt_oauth.json
+tmp="$(mktemp)"; ${EDITOR:-vi} "$tmp"     # paste the value in the editor, never with echo
+aws ssm put-parameter --region ap-south-1 --name <NAME> --type SecureString --overwrite --value "file://$tmp"
+rm -P "$tmp"
 ```
 
 ---
@@ -239,7 +236,9 @@ Recommended phased enablement via FRIDAY dashboard (`autonomy_config_preview` ->
 1. **Stage 1 (Shadow & Budget Guard):** Enable `AUTONOMY_BUDGET_GUARD_ENABLED=true`, verify `autonomy_status` shows `budget_target_inr: 500`, `hard_stop_inr: 450`, `kill_switch: false`.
 2. **Stage 2 (Warm Email + Bookings + Lead Enrichment):** Set `global_enabled: true`, `email.warm_enabled: true`, `email.booking_confirmations_enabled: true`, `email.warmup_enabled: true`, `email.warmup_start_day: "YYYY-MM-DD"` (starts at 5/day for 7 days -> 10/day -> 20/day), `extras.lead_enrichment_enabled: true`. Keep `cold_batch_enabled: false` until verified.
 3. **Stage 3 (Cold Batch + LinkedIn Auto-Publish + Safe Comments):** Enable `email.cold_batch_enabled: true` (cold drafts still stay in `PENDING_APPROVAL` until one-tap `autonomy_batch_approve`), `social.auto_publish_enabled: true`, `social.channels.LinkedIn.enabled: true`, `comments.auto_reply_enabled: true`.
-4. **Stage 4 (YouTube & Instagram Official APIs):** Once `/launchlayer/youtube/oauth` (`youtube.upload`) and `/launchlayer/instagram/access-token` (`instagram_content_publish`, `instagram_manage_messages`) are stored and verified, enable `social.channels.YouTube.enabled: true`, `social.channels.Instagram.enabled: true`, and `comments.dm_enabled: true`.
+4. **Stage 4 (YouTube & Instagram Official APIs):** Once `/launchlayer/youtube/oauth` (`youtube.upload`) and `/launchlayer/instagram/access-token` (`instagram_business_content_publish`) are stored and verified, enable `social.channels.YouTube.enabled: true`. Enable `social.channels.Instagram.enabled: true` only after the Hawkeye Reel-status fix below ships. Enable `comments.dm_enabled: true` and `AUTO_COMMENT_DM_ENABLED` only after `instagram_business_manage_messages` is added to the Meta app, a new token is stored, and one private reply is tested by hand.
+
+**Open issue (separate backend PR):** `nick-fury/hawkeye.py` `_publish_instagram_official` (lines 728-757) calls `media_publish` (line 751) immediately after creating the Reel container, without polling `GET /<CONTAINER_ID>?fields=status_code` until `FINISHED`, as Meta's content-publishing guide requires for video. The identity check on line 739 also sends the token in the URL query instead of the Bearer header. Details: `docs/runbooks/connect-accounts.md`.
 
 ---
 

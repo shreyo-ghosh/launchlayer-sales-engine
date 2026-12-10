@@ -209,14 +209,14 @@ class CollectorNormalizationTests(unittest.TestCase):
         out = chat.analytics_guard("youtube", lambda: chat.analytics_youtube(secret_store(ALL_SECRETS), youtube_router(channel="UCother"), NOW))
         self.assertEqual(out, {"status": "error", "reason": "ValueError", "http_status": None})
 
-    def test_youtube_prefers_dedicated_read_only_credential(self):
+    def test_youtube_reads_unified_credential_then_legacy_name(self):
         seen = []
 
         def load(names):
             seen.append(names)
             return YT_CFG
         chat.analytics_youtube(load, youtube_router(), NOW)
-        self.assertEqual(seen[0], ("/launchlayer/youtube/analytics-oauth", "/launchlayer/youtube/oauth"))
+        self.assertEqual(seen[0], ("/launchlayer/youtube/oauth", "/launchlayer/youtube/analytics-oauth"))
 
     def test_instagram_normalizes_account_and_posts(self):
         r = chat.analytics_instagram(secret_store(ALL_SECRETS), instagram_router(), NOW)

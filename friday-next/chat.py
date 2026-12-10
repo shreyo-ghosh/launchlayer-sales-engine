@@ -1851,7 +1851,7 @@ ANALYTICS_HISTORY_SPACING=50*60
 ANALYTICS_STALE_AFTER=6*3600
 ANALYTICS_DEADLINE=15.0
 ANALYTICS_EXTERNAL=("youtube","instagram","linkedin","publora","calendly")
-ANALYTICS_PARAMS={"youtube":("/launchlayer/youtube/analytics-oauth","/launchlayer/youtube/oauth"),
+ANALYTICS_PARAMS={"youtube":("/launchlayer/youtube/oauth","/launchlayer/youtube/analytics-oauth"),
     "instagram":("/launchlayer/instagram/access-token",),"linkedin":("/launchlayer/linkedin/analytics-token",),
     "publora":("/launchlayer/publora/secure-key",),"calendly":("/launchlayer/calendly/read-token",)}
 ANALYTICS_URLS=("https://oauth2.googleapis.com/token","https://www.googleapis.com/youtube/v3/","https://youtubeanalytics.googleapis.com/v2/reports?",
@@ -1871,8 +1871,8 @@ PUBLORA_TARGETS={"linkedin-143744064":"LinkedIn","instagram-17841476097716229":"
 ANALYTICS_LABELS={"youtube":"YouTube","instagram":"Instagram","linkedin":"LinkedIn","publora":"Publishing queue (Publora)","calendly":"Calendly bookings",
     "pipeline":"Native CRM pipeline","cash":"Verified cash receipts","email":"Email outreach ledger","vision":"Vision attribution report","website":"Website offer clicks"}
 ANALYTICS_HINTS={
-    "youtube":"Connect YouTube: approve read-only YouTube and YouTube Analytics access for the LaunchLayer channel (activation runbook, YouTube).",
-    "instagram":"Connect Instagram: store a long-lived Instagram professional-account token with insights permission (activation runbook, Instagram).",
+    "youtube":"Connect YouTube: run scripts/connect_credentials.py youtube and approve all four YouTube permissions (runbook, Connect your accounts).",
+    "instagram":"Connect Instagram: run scripts/connect_credentials.py instagram with a token that has insights permission (runbook, Connect your accounts).",
     "linkedin":"Connect LinkedIn: page analytics need LinkedIn Community Management API approval. Until then, enter a manual LinkedIn snapshot.",
     "publora":"Connect publishing counts: allow FRIDAY to read the existing Publora key (activation runbook, Publora).",
     "calendly":"Connect Calendly: allow FRIDAY to read the existing Calendly token (activation runbook, Calendly).",
@@ -1915,7 +1915,29 @@ def analytics_secret_loader(ssm):
             if p.get("Type")!="SecureString" or not str(p.get("Value","")).strip():raise AnalyticsNotConnected("credential_not_secure_string")
             return p["Value"].strip()
         raise AnalyticsNotConnected(reason)
+    def plain(name):
+        # Non-secret metadata (type String) only; any failure means "unknown".
+        try:p=ssm.get_parameter(Name=name)["Parameter"]
+        except Exception:return None
+        return p["Value"] if p.get("Type")=="String" and isinstance(p.get("Value"),str) else None
+    load.plain=plain
     return load
+
+IG_TOKEN_META="/launchlayer/instagram/token-meta"
+IG_TOKEN_WARN_DAYS=14
+
+def analytics_ig_token_note(secret,now):
+    plain=getattr(secret,"plain",None)
+    if plain is None:return None
+    try:
+        meta=json.loads(plain(IG_TOKEN_META) or "null")
+        expires=analytics_time(meta.get("expires_at")) if isinstance(meta,dict) else None
+    except (ValueError,TypeError,AttributeError):return None
+    if expires is None:return None
+    days=(expires-now).total_seconds()/86400
+    if days<0:return "Instagram token expired: run scripts/connect_credentials.py instagram with a newly generated token."
+    if days<IG_TOKEN_WARN_DAYS:return "Instagram token expires in %d days: run scripts/connect_credentials.py instagram to renew it."%int(days)
+    return None
 
 def analytics_int(value):
     if type(value) is int and 0<=value<=10**15:return value
@@ -2054,6 +2076,8 @@ def analytics_instagram(secret,read,now):
              "posts_30d":sum(now-d<=timedelta(days=30) for d in stamps),"reach_28d":acct["reach"],"views_28d":acct["views"],"saves_28d":acct["saves"],
              "shares_28d":acct["shares"],"interactions_28d":acct["total_interactions"],"profile_link_taps_28d":acct["profile_links_taps"],"impressions_28d":None}
     notes=["Meta retired 'impressions' for Instagram; 'views' is reported instead."]
+    expiry=analytics_ig_token_note(secret,now)
+    if expiry:notes.insert(0,expiry)
     if media.get("paging",{}).get("next") and stamps and all(now-d<=timedelta(days=30) for d in stamps):notes.append("Posts in 30 days is a lower bound (latest 10 read).")
     basis="account_28d"
     reach,saves,shares=metrics["reach_28d"],metrics["saves_28d"],metrics["shares_28d"]
