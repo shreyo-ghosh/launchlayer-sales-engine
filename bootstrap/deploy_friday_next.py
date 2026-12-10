@@ -266,7 +266,8 @@ def main():
         print("Existing FRIDAY state verified; initializing unchanged S3 backend.",flush=True)
         run("init", "-input=false", "-reconfigure", "-no-color", "-backend-config="+str(backend))
         run("validate", "-no-color")
-        run("plan", "-input=false", "-no-color", "-target=aws_lambda_function.chat", "-out="+plan)
+        run("plan", "-input=false", "-no-color", "-target=aws_lambda_function.chat",
+            "-target=aws_iam_role.analytics_verify", "-target=aws_iam_role_policy.analytics_verify", "-out="+plan)
         doc = json.loads(run("show", "-json", plan))
         changes = [(r["address"], r["change"]["actions"])
                    for r in doc.get("resource_changes", []) if r.get("mode") == "managed"]
@@ -285,8 +286,10 @@ def main():
             if isinstance(unknown,dict):
                 fields=sorted(set(fields)|{k for k,v in unknown.items() if v})
             print("PLAN CHANGE:",json.dumps({"resource":item["address"],"actions":actions,"fields":fields}),flush=True)
-        allowed={"aws_lambda_function.chat","aws_iam_role_policy.chat"}
-        unexpected=[(address,actions) for address,actions in changes if actions!=["no-op"] and (address not in allowed or actions!=["update"])]
+        # Exact action per address: chat code/policy update; the daily check role and its one grant may be created.
+        allowed={"aws_lambda_function.chat":["update"],"aws_iam_role_policy.chat":["update"],
+                 "aws_iam_role.analytics_verify":["create"],"aws_iam_role_policy.analytics_verify":["create"]}
+        unexpected=[(address,actions) for address,actions in changes if actions!=["no-op"] and allowed.get(address)!=actions]
         if unexpected:
             print("SAFE PLAN BLOCKERS:",json.dumps([{"resource":a,"actions":v} for a,v in unexpected]),flush=True)
             raise SystemExit("STOP: unexpected plan changes; share only PLAN CHANGE and SAFE PLAN BLOCKERS lines")
