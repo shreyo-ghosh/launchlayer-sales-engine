@@ -7,8 +7,9 @@ They never appear on a command line, in printed output or in error messages.
 The AWS CLI receives the secret through a 0600 file passed with
 --cli-input-json; the file is overwritten and deleted straight after the call.
 
-Usage (from the repository root, in your own Mac terminal):
+Usage (from the repository root, in your own terminal; Windows PowerShell: use `python` or `py -3`):
     python3 scripts/connect_credentials.py check
+    python3 scripts/connect_credentials.py health   [--only youtube instagram gmail gmail-read calendly]
     python3 scripts/connect_credentials.py youtube   [--dry-run]
     python3 scripts/connect_credentials.py instagram [--dry-run]
     python3 scripts/connect_credentials.py gmail     [--dry-run]
@@ -32,6 +33,8 @@ import sys
 import tempfile
 import threading
 import time
+import warnings
+import csv
 import urllib.error
 import urllib.request
 import webbrowser
@@ -40,6 +43,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+IS_WINDOWS = os.name == "nt"
 REGION = "ap-south-1"
 ACCOUNT = "197517025619"
 
@@ -74,8 +78,10 @@ IG_WARN_DAYS = 14
 CALENDLY_ME = "https://api.calendly.com/users/me"
 CALENDLY_URL = "https://calendly.com/launchlayer-techh"
 
-ALLOWED_URLS = (GOOGLE_TOKEN, "https://www.googleapis.com/youtube/v3/",
-                "https://gmail.googleapis.com/gmail/v1/users/me/profile", IG_HOST, CALENDLY_ME)
+YT_ANALYTICS = "https://youtubeanalytics.googleapis.com/v2/reports?"
+ALLOWED_URLS = (GOOGLE_TOKEN, "https://www.googleapis.com/youtube/v3/", YT_ANALYTICS,
+                "https://gmail.googleapis.com/gmail/v1/users/me/profile", IG_HOST, "https://api.calendly.com/")
+SECRET_NAMES = frozenset((YOUTUBE_PARAM, INSTAGRAM_PARAM, GMAIL_PARAM, GMAIL_READ_PARAM, CALENDLY_PARAM))
 CALLBACK_TIMEOUT = 420
 
 # Shapes of well-known credential strings, redacted even if never registered.
@@ -138,7 +144,8 @@ def http_json(url, headers=None, form=None, timeout=15):
         with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout) as res:
             raw = res.read(1_000_001)
     except urllib.error.HTTPError as exc:
-        raise HttpFailure(exc.code) from None
+        error, code = _error_info(exc)
+        raise HttpFailure(exc.code, error, code) from None
     except (urllib.error.URLError, OSError):
         raise Abort("Could not reach " + urlsplit(url).netloc + ". Check your internet connection and try again.") from None
     if len(raw) > 1_000_000:
@@ -150,21 +157,100 @@ def http_json(url, headers=None, form=None, timeout=15):
 
 
 class HttpFailure(Exception):
-    def __init__(self, status):
+    """An HTTP error. Carries only the status and short, pattern-checked error identifiers, never a body."""
+
+    def __init__(self, status, error=None, code=None):
         super().__init__("HTTP " + str(status))
         self.status = status
+        self.error = error
+        self.code = code
+
+
+def _error_info(exc):
+    """Extract a short error word (Google) or numeric code (Meta) from an error body, nothing else."""
+    try:
+        body = json.loads(exc.read(4096))
+    except Exception:
+        return None, None
+    finally:
+        try:
+            exc.close()
+        except Exception:
+            pass
+    err = body.get("error") if isinstance(body, dict) else None
+    if isinstance(err, str):
+        return (err if re.fullmatch(r"[a-z_]{1,40}", err) else None), None
+    if isinstance(err, dict):
+        code = err.get("code")
+        return None, (code if type(code) is int else None)
+    return None, None
 
 
 # ---------------------------------------------------------------- AWS CLI
 
-AWS_FIX = ("Your AWS command-line login is not working, so nothing can be stored yet.\n"
-           "  Likely fix: sign in again, then rerun this check.\n"
-           "    - If you use AWS IAM Identity Center (SSO):  aws configure sso   (first time)\n"
-           "                                                aws sso login        (afterwards)\n"
-           "    - If you use the AWS console sign-in:        aws login\n"
-           "    - If you use access keys:                    aws configure   (create a new key in IAM;\n"
-           "      'InvalidClientTokenId' means the saved key was deleted or deactivated)\n"
-           "  If you use a named profile, run:  export AWS_PROFILE=<profile name>")
+def aws_fix():
+    profile = ('  If you use a named profile, PowerShell:  $env:AWS_PROFILE = "<profile name>"' if IS_WINDOWS
+               else "  If you use a named profile, run:  export AWS_PROFILE=<profile name>")
+    return ("Your AWS command-line login is not working, so nothing can be stored yet.\n"
+            "  Likely fix: sign in again, then rerun this check.\n"
+            "    - If you use AWS IAM Identity Center (SSO):  aws configure sso   (first time)\n"
+            "                                                aws sso login        (afterwards)\n"
+            "    - If you use the AWS console sign-in:        aws login\n"
+            "    - If you use access keys:                    aws configure   (create a new key in IAM;\n"
+            "      'InvalidClientTokenId' means the saved key was deleted or deactivated)\n" + profile)
+
+
+# ---------------------------------------------------------------- private temporary files
+
+BROAD_PRINCIPALS = ("everyone", "builtin\\users", "authenticated users", "nt authority\\interactive",
+                    "nt authority\\network", "domain users")
+
+
+def _windows_user(run):
+    """Return (account name, SID) of the current Windows user from `whoami`."""
+    res = run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, encoding="utf-8",
+              errors="replace", timeout=30, stdin=subprocess.DEVNULL)
+    row = next(csv.reader([(res.stdout or "").strip().splitlines()[0]]), []) if res.returncode == 0 and (res.stdout or "").strip() else []
+    if len(row) != 2 or not re.fullmatch(r"S-1-\d+(-\d+)+", row[1]):
+        raise Abort("Could not identify your Windows account, so no temporary credential file was created.")
+    return row[0], row[1]
+
+
+def acl_is_private(listing):
+    """True when an icacls listing shows exactly one access entry and no broad group."""
+    low = (listing or "").lower()
+    return low.count(":(") == 1 and not any(name in low for name in BROAD_PRINCIPALS)
+
+
+def lock_down(path, is_dir, run=subprocess.run):
+    """Make `path` readable by the current user only. Fails closed: raises Abort if that cannot be proven."""
+    if IS_WINDOWS:
+        _, sid = _windows_user(run)
+        grant = "*%s:(OI)(CI)F" % sid if is_dir else "*%s:F" % sid
+        res = run(["icacls", path, "/inheritance:r", "/grant:r", grant], capture_output=True, encoding="utf-8",
+                  errors="replace", timeout=30, stdin=subprocess.DEVNULL)
+        if res.returncode != 0:
+            raise Abort("Could not restrict the temporary credential folder to your Windows account. Nothing was written.")
+        res = run(["icacls", path], capture_output=True, encoding="utf-8", errors="replace", timeout=30,
+                  stdin=subprocess.DEVNULL)
+        if res.returncode != 0 or not acl_is_private(res.stdout):
+            raise Abort("The temporary credential folder is not private to your Windows account. Nothing was written.")
+        return
+    os.chmod(path, 0o700 if is_dir else 0o600)
+    st = os.stat(path)
+    if st.st_mode & 0o077 or (hasattr(os, "geteuid") and st.st_uid != os.geteuid()):
+        raise Abort("Could not make the temporary credential file private. Nothing was written.")
+
+
+def shred(path, size):
+    try:
+        with open(path, "r+b") as f:
+            f.write(b"\0" * max(size, 1))
+            f.flush()
+            os.fsync(f.fileno())
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
 
 
 class Aws:
@@ -173,13 +259,19 @@ class Aws:
         self._which = which
 
     def call(self, args, input_file=None):
-        if not self._which("aws"):
-            raise Abort("The AWS CLI is not installed. Install it with:  brew install awscli")
-        cmd = ["aws", *args, "--region", REGION, "--output", "json"]
+        exe = self._which("aws")
+        if not exe:
+            raise Abort("The AWS CLI is not installed. Install it from https://aws.amazon.com/cli/ "
+                        "(Windows: the MSI installer; Mac: brew install awscli).")
+        cmd = [exe, *args, "--region", REGION, "--output", "json"]
         if input_file:
             cmd += ["--cli-input-json", "file://" + input_file]
         env = {**os.environ, "AWS_PAGER": ""}
-        res = self._run(cmd, capture_output=True, text=True, env=env, timeout=60)
+        try:
+            res = self._run(cmd, capture_output=True, encoding="utf-8", errors="replace", env=env,
+                            timeout=60, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise Abort("The AWS CLI did not answer within 60 seconds. Check your internet connection.") from None
         if res.returncode != 0:
             raise AwsFailure(REDACT(res.stderr or ""))
         return json.loads(res.stdout or "{}")
@@ -197,36 +289,56 @@ class Aws:
         p = self.call(["ssm", "get-parameter", "--name", name])["Parameter"]
         return p["Value"] if p.get("Type") == "String" else None
 
+    def get_secret(self, name):
+        """Decrypt one of the five known credential parameters (health command only). None if absent."""
+        if name not in SECRET_NAMES:
+            raise Abort("Refusing to decrypt an unexpected parameter.")
+        try:
+            p = self.call(["ssm", "get-parameter", "--name", name, "--with-decryption"])["Parameter"]
+        except AwsFailure as exc:
+            if "ParameterNotFound" in str(exc):
+                return None
+            raise
+        register_secret_text(p.get("Value"))
+        return p
+
     def put(self, name, value, ptype, overwrite, description):
-        """Write through a 0600 file so the value never reaches argv or the environment."""
-        folder = tempfile.mkdtemp(prefix="ll-ssm-")
-        os.chmod(folder, 0o700)
-        path = os.path.join(folder, "input.json")
+        """Write through a private (current-user-only) file so the value never reaches argv or the environment."""
         body = json.dumps({"Name": name, "Value": value, "Type": ptype, "Overwrite": bool(overwrite),
                            "Tier": "Standard", "Description": description}).encode()
+        folder = tempfile.mkdtemp(prefix="ll-ssm-")
+        path = os.path.join(folder, "input.json")
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            with os.fdopen(fd, "wb") as f:
+            lock_down(folder, True, self._run)
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600))
+            lock_down(path, False, self._run)
+            with open(path, "r+b") as f:
                 f.write(body)
+                f.flush()
+                os.fsync(f.fileno())
             return self.call(["ssm", "put-parameter"], input_file=path)
         finally:
             shred(path, len(body))
             shutil.rmtree(folder, ignore_errors=True)
 
 
+def register_secret_text(value):
+    """Teach the redactor a stored secret: the raw token, or the secret fields of a JSON credential."""
+    if not isinstance(value, str):
+        return
+    REDACT.add(value.strip())
+    try:
+        data = json.loads(value)
+    except ValueError:
+        return
+    if isinstance(data, dict):
+        for key in ("client_secret", "refresh_token", "access_token"):
+            if isinstance(data.get(key), str):
+                REDACT.add(data[key])
+
+
 class AwsFailure(Exception):
     pass
-
-
-def shred(path, size):
-    try:
-        with open(path, "r+b") as f:
-            f.write(b"\0" * max(size, 1))
-            f.flush()
-            os.fsync(f.fileno())
-        os.unlink(path)
-    except FileNotFoundError:
-        pass
 
 
 def explain_aws(text):
@@ -234,7 +346,7 @@ def explain_aws(text):
     if any(k in t for k in ("InvalidClientTokenId", "ExpiredToken", "UnrecognizedClientException",
                             "Unable to locate credentials", "Token has expired", "SSO session",
                             "sso", "SignatureDoesNotMatch", "could not be found")):
-        return AWS_FIX
+        return aws_fix()
     if "AccessDenied" in t or "not authorized" in t:
         return ("Your AWS login works but is not allowed to do this. Sign in with the LaunchLayer "
                 "administrator profile (account " + ACCOUNT + ") and try again.")
@@ -249,7 +361,13 @@ class Io:
         self.hidden = hidden
 
     def secret(self, prompt):
-        value = self.hidden(prompt).strip()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                value = self.hidden(prompt).strip()
+            except getpass.GetPassWarning:
+                raise Abort("This terminal cannot hide what you type, so no secret was requested. "
+                            "Run the helper in PowerShell, Windows Terminal, Terminal.app or the VS Code terminal.") from None
         REDACT.add(value)
         return value
 
@@ -329,6 +447,8 @@ def cmd_check(args, aws, io, now):
             say("  [missing] " + name)
     if found.get(YOUTUBE_LEGACY_PARAM) and not found.get(YOUTUBE_PARAM):
         say("Note: only the old YouTube analytics name exists. Run the youtube step to create " + YOUTUBE_PARAM + ".")
+    say("")
+    say("To test the stored logins against YouTube, Instagram, Gmail and Calendly (read-only), run the health command.")
     if found.get(INSTAGRAM_META_PARAM):
         try:
             meta = json.loads(aws.get_plain(INSTAGRAM_META_PARAM) or "null")
@@ -340,16 +460,26 @@ def cmd_check(args, aws, io, now):
     return 0
 
 
-def instagram_expiry_line(meta, now):
+def instagram_expiry_status(meta, now):
+    """Return (PASS|INFO|WARN|FAIL, plain sentence) from the non-secret token-meta record."""
     expires = datetime.fromisoformat(str(meta["expires_at"]).replace("Z", "+00:00"))
     days = (expires - now).total_seconds() / 86400
+    estimated = meta.get("expiry_source") == "estimated"
     if days < 0:
-        return "WARNING: the Instagram token EXPIRED on %s. Generate a new one and rerun the instagram step." % expires.date()
-    line = "Instagram token expires %s (%d days left%s)." % (expires.date(), int(days),
-                                                            ", estimated" if meta.get("expiry_source") == "estimated" else "")
+        return "FAIL", "token EXPIRED on %s. Generate a new one and rerun the instagram step." % expires.date()
+    text = "expires %s (%d days left%s)." % (expires.date(), int(days), ", estimated" if estimated else "")
     if days < IG_WARN_DAYS:
-        line = "WARNING: " + line + " Renew now: rerun the instagram step."
-    return line
+        return "WARN", text + " Renew now: rerun the instagram step."
+    return ("INFO" if estimated else "PASS"), text
+
+
+def instagram_expiry_line(meta, now):
+    status, text = instagram_expiry_status(meta, now)
+    if status == "FAIL":
+        return "WARNING: Instagram " + text
+    if status == "WARN":
+        return "WARNING: Instagram token " + text
+    return "Instagram token " + text
 
 
 # ---------------------------------------------------------------- Google OAuth
@@ -361,11 +491,14 @@ def pkce_pair():
 
 
 def load_client(path_text):
-    path = Path(path_text.strip().strip("'\"")).expanduser()
+    text = path_text.strip()
+    if text.startswith("& "):  # PowerShell prefixes dragged paths with "& "
+        text = text[2:].strip()
+    path = Path(text.strip("'\"")).expanduser()
     if not path.is_file():
         raise Abort("No file at that path. Drag the downloaded JSON file into the terminal window, then press Enter.")
     mode = path.stat().st_mode
-    if mode & (stat.S_IRGRP | stat.S_IROTH):
+    if not IS_WINDOWS and mode & (stat.S_IRGRP | stat.S_IROTH):
         say("Tip: other users on this Mac can read that file. Run:  chmod 600 " + str(path))
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -640,9 +773,304 @@ def cmd_calendly(args, aws, io, now):
     return 0
 
 
+# ---------------------------------------------------------------- health (read-only)
+
+class Report:
+    """Collects PASS/WARN/FAIL/INFO/SKIP rows and prints them as they are added."""
+
+    def __init__(self):
+        self.rows = []
+
+    def head(self, title):
+        say("")
+        say(title)
+
+    def add(self, status, text):
+        self.rows.append((status, text))
+        say("  [%s] %s" % (status, text))
+
+    def count(self, status):
+        return sum(1 for st, _ in self.rows if st == status)
+
+
+def short_scope(url):
+    return url.rsplit("/", 1)[-1]
+
+
+def json_secret(rep, aws, name):
+    """Fetch and parse a JSON credential. Returns the dict, or None after adding a FAIL row."""
+    item = aws.get_secret(name)
+    if item is None:
+        rep.add("FAIL", name + " is not stored. Run the matching connect step.")
+        return None
+    if item.get("Type") != "SecureString":
+        rep.add("FAIL", name + " is not a SecureString.")
+        return None
+    try:
+        cfg = json.loads(item.get("Value", ""))
+    except ValueError:
+        cfg = None
+    if not isinstance(cfg, dict) or not all(isinstance(cfg.get(k), str) and cfg[k] for k in ("client_id", "client_secret", "refresh_token")):
+        rep.add("FAIL", name + " is not the expected JSON (client_id, client_secret, refresh_token). Rerun the connect step.")
+        return None
+    register_secret_text(item.get("Value"))
+    rep.add("PASS", "stored as SecureString, version %s, changed %s; JSON shape is valid" % (item.get("Version"), item.get("LastModifiedDate")))
+    return cfg
+
+
+def refresh_google(rep, cfg):
+    """Standard refresh-token exchange (creates a 1-hour access token; changes nothing stored). Returns response or None."""
+    try:
+        resp = http_json(GOOGLE_TOKEN, form={"client_id": cfg["client_id"], "client_secret": cfg["client_secret"],
+                                             "refresh_token": cfg["refresh_token"], "grant_type": "refresh_token"})
+    except HttpFailure as exc:
+        if exc.error == "invalid_grant":
+            rep.add("FAIL", "Google refused the stored refresh token (invalid_grant): it was revoked, expired, or the "
+                            "app was still in 'Testing' for 7 days. Rerun the connect step.")
+        elif exc.error in ("invalid_client", "unauthorized_client"):
+            rep.add("FAIL", "Google does not accept this client ID/secret (%s). The OAuth client may have been deleted or its secret reset." % exc.error)
+        else:
+            rep.add("FAIL", "Google token check failed (HTTP %d)." % exc.status)
+        return None
+    REDACT.add(resp.get("access_token"))
+    rep.add("PASS", "refresh token is valid: Google issued a new access token (lasts about %s minutes)" %
+            (int(resp["expires_in"]) // 60 if type(resp.get("expires_in")) in (int, float) else "?"))
+    return resp
+
+
+def compare_scopes(rep, granted, expected, exact):
+    got = set(str(granted or "").split())
+    missing = sorted(short_scope(x) for x in expected if x not in got)
+    extra = sorted(short_scope(x) for x in got - set(expected))
+    if missing:
+        rep.add("FAIL", "permissions missing: " + ", ".join(missing))
+    if extra:
+        rep.add("FAIL" if exact else "WARN", "extra permissions granted: " + ", ".join(extra))
+    if not missing and not extra:
+        rep.add("PASS", "granted permissions: " + ", ".join(short_scope(x) for x in expected))
+    elif not missing:
+        rep.add("PASS", "all required permissions granted: " + ", ".join(short_scope(x) for x in expected))
+
+
+def health_youtube(aws, now, rep):
+    rep.head("YouTube  (" + YOUTUBE_PARAM + ")")
+    cfg = json_secret(rep, aws, YOUTUBE_PARAM)
+    if not cfg:
+        return
+    stored = set(cfg.get("scopes") or []) | set(str(cfg.get("scope", "")).split())
+    missing = [short_scope(x) for x in YOUTUBE_SCOPES if x not in stored]
+    rep.add("FAIL" if missing else "PASS", ("stored scope list is missing: " + ", ".join(missing) + " (Hawkeye checks this list)")
+            if missing else "stored scope list has all four permissions")
+    resp = refresh_google(rep, cfg)
+    if not resp:
+        return
+    compare_scopes(rep, resp.get("scope"), YOUTUBE_SCOPES, exact=False)
+    auth = bearer(resp["access_token"])
+    try:
+        items = http_json("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", auth).get("items") or []
+        if len(items) == 1 and items[0].get("id") == YOUTUBE_CHANNEL:
+            title = re.sub(r"[\x00-\x1f]", "", str((items[0].get("snippet") or {}).get("title", "")))[:80]
+            rep.add("PASS", "channel identity: %s (%s)" % (title, YOUTUBE_CHANNEL))
+        else:
+            rep.add("FAIL", "this credential belongs to a different YouTube channel than " + YOUTUBE_CHANNEL)
+    except HttpFailure as exc:
+        rep.add("FAIL", "could not read the channel (HTTP %d). Is the YouTube Data API enabled?" % exc.status)
+    day = (now - timedelta(days=2)).date()
+    try:
+        http_json(YT_ANALYTICS + urlencode({"ids": "channel==MINE", "startDate": (day - timedelta(days=6)).isoformat(),
+                                            "endDate": day.isoformat(), "metrics": "views"}), auth)
+        rep.add("PASS", "YouTube Analytics API answered a read-only report request")
+    except HttpFailure as exc:
+        rep.add("WARN", "YouTube Analytics report failed (HTTP %d): enable the YouTube Analytics API or reconnect with yt-analytics.readonly." % exc.status)
+    rep.add("INFO", "youtube.upload and youtube.force-ssl are confirmed as granted by Google but NOT exercised (they would upload or post).")
+    created = _parse_time(cfg.get("created_at"))
+    if created:
+        days = (now - created).days
+        rep.add("WARN" if days < 7 else "INFO", "credential stored %d days ago%s" % (
+            days, "; if the Google app is still in 'Testing' it stops working 7 days after sign-in. Confirm it is 'In production'." if days < 7 else ""))
+    rep.add("INFO", "a refresh token has no fixed expiry; it stops only if revoked, unused for 6 months, or the app is in Testing.")
+
+
+def _parse_time(value):
+    try:
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return at if at.utcoffset() is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def health_gmail(aws, now, rep, name, scopes, label):
+    rep.head("%s  (%s)" % (label, name))
+    cfg = json_secret(rep, aws, name)
+    if not cfg:
+        return
+    resp = refresh_google(rep, cfg)
+    if not resp:
+        return
+    compare_scopes(rep, resp.get("scope"), scopes, exact=True)
+    try:
+        address = str(http_json("https://gmail.googleapis.com/gmail/v1/users/me/profile", bearer(resp["access_token"])).get("emailAddress", "")).lower()
+        if address == GMAIL_MAILBOX:
+            rep.add("PASS", "mailbox identity: " + GMAIL_MAILBOX)
+        else:
+            rep.add("FAIL", "this credential is for an account at %s, not %s" % (address.rsplit("@", 1)[-1] or "unknown", GMAIL_MAILBOX))
+    except HttpFailure as exc:
+        rep.add("FAIL", "could not read the Gmail profile (HTTP %d). Is the Gmail API enabled?" % exc.status)
+    rep.add("INFO", "no email was sent or read; sending stays disabled (NATIVE_SEND_ENABLED is not changed here).")
+
+
+def health_instagram(aws, now, rep):
+    rep.head("Instagram  (" + INSTAGRAM_PARAM + ")")
+    item = aws.get_secret(INSTAGRAM_PARAM)
+    if item is None:
+        rep.add("FAIL", INSTAGRAM_PARAM + " is not stored. Run the instagram step.")
+        return
+    token = str(item.get("Value", "")).strip()
+    if item.get("Type") != "SecureString" or not token_ok(token) or token.startswith("{"):
+        rep.add("FAIL", "stored value is not a raw token SecureString (readers expect the plain token string).")
+        return
+    rep.add("PASS", "stored as SecureString raw token, version %s, changed %s" % (item.get("Version"), item.get("LastModifiedDate")))
+
+    def get(path, params):
+        return http_json(IG_HOST + IG_VERSION + "/" + path + "?" + urlencode(params), bearer(token))
+    try:
+        me = get("me", {"fields": "user_id,username,account_type"})
+    except HttpFailure as exc:
+        rep.add("FAIL", "Instagram rejected the token (HTTP %d%s). It is expired or revoked: generate a new token and rerun the instagram step."
+                % (exc.status, ", code %d" % exc.code if exc.code else ""))
+        return
+    if isinstance(me.get("data"), list) and len(me["data"]) == 1 and isinstance(me["data"][0], dict):
+        me = me["data"][0]
+    if str(me.get("user_id")) != IG_ACTOR or str(me.get("username", "")).casefold() != IG_USERNAME:
+        rep.add("FAIL", "this token belongs to a different Instagram account than @" + IG_USERNAME)
+        return
+    rep.add("PASS", "token is valid (graph.instagram.com %s); account @%s, %s, id %s" % (IG_VERSION, IG_USERNAME, str(me.get("account_type", "unknown"))[:20], IG_ACTOR))
+    rep.add("PASS", "instagram_business_basic: granted (the account lookup succeeded)")
+    try:
+        meta = json.loads(aws.get_plain(INSTAGRAM_META_PARAM) or "null")
+        status, text = instagram_expiry_status(meta, now)
+        rep.add(status, "expiry: " + text)
+    except (AwsFailure, ValueError, TypeError, KeyError):
+        rep.add("WARN", "expiry unknown: %s is missing. Meta offers no read-only way to ask a token's expiry. Generate a new "
+                        "token and rerun the instagram step (it asks before replacing) to record it." % INSTAGRAM_META_PARAM)
+
+    def probe(permission, call, missing_status, what):
+        try:
+            call()
+            rep.add("PASS", "%s: granted (%s worked)" % (permission, what))
+        except HttpFailure as exc:
+            if exc.code == 190 or exc.status == 401:
+                rep.add("FAIL", "%s: token was rejected during the test" % permission)
+            elif exc.status in (400, 403):
+                rep.add(missing_status, "%s: NOT granted or not available (HTTP %d%s)" % (permission, exc.status, ", code %d" % exc.code if exc.code else ""))
+            else:
+                rep.add("WARN", "%s: could not be tested (HTTP %d)" % (permission, exc.status))
+    since, until = int((now - timedelta(days=7)).timestamp()), int(now.timestamp())
+    probe("instagram_business_manage_insights", lambda: get(IG_ACTOR + "/insights", {"metric": "reach", "period": "day", "metric_type": "total_value",
+                                                                                      "since": since, "until": until}), "WARN", "an insights read")
+
+    def comments():
+        media = get(IG_ACTOR + "/media", {"fields": "id", "limit": 1}).get("data") or []
+        if not media or not re.fullmatch(r"[0-9]{1,30}", str(media[0].get("id", ""))):
+            raise SkipProbe()
+        get(str(media[0]["id"]) + "/comments", {"fields": "id", "limit": 1})
+    try:
+        probe("instagram_business_manage_comments", comments, "WARN", "a comments read")
+    except SkipProbe:
+        rep.add("SKIP", "instagram_business_manage_comments: no posts to test against")
+    probe("instagram_business_content_publish", lambda: get(IG_ACTOR + "/content_publishing_limit", {"fields": "quota_usage"}), "WARN",
+          "the publishing-quota read (nothing was published)")
+    probe("instagram_business_manage_messages", lambda: get("me/conversations", {"platform": "instagram", "limit": 1}), "INFO",
+          "a conversation-list read (nothing was read or sent)")
+    if any("manage_messages: NOT granted" in text for _, text in rep.rows):
+        rep.add("INFO", "DM replies stay OFF until that permission is added to the Meta app and a new token is generated.")
+
+
+class SkipProbe(Exception):
+    pass
+
+
+def health_calendly(aws, now, rep):
+    rep.head("Calendly  (" + CALENDLY_PARAM + ")")
+    item = aws.get_secret(CALENDLY_PARAM)
+    if item is None:
+        rep.add("FAIL", CALENDLY_PARAM + " is not stored. Run the calendly step.")
+        return
+    token = str(item.get("Value", "")).strip()
+    if item.get("Type") != "SecureString" or not token:
+        rep.add("FAIL", "stored value is not a SecureString token.")
+        return
+    if token.startswith("{"):
+        try:
+            token = str(json.loads(token).get("access_token", "")).strip()
+        except ValueError:
+            token = ""
+        rep.add("WARN", "stored as legacy JSON {\"access_token\"}: Vision and analytics send the value as-is, so rerun the calendly step to store the raw token.")
+    if not token_ok(token):
+        rep.add("FAIL", "no usable token found in the stored value.")
+        return
+    rep.add("PASS", "stored as SecureString, version %s, changed %s" % (item.get("Version"), item.get("LastModifiedDate")))
+    try:
+        user = http_json(CALENDLY_ME, bearer(token)).get("resource") or {}
+    except HttpFailure as exc:
+        rep.add("FAIL", "Calendly rejected the token (HTTP %d). It was revoked (also happens when the account's login email, password or login method changes). Create a new token and rerun the calendly step." % exc.status)
+        return
+    email = str(user.get("email", ""))
+    name = re.sub(r"[\x00-\x1f]", "", str(user.get("name", "")))[:60]
+    if str(user.get("scheduling_url", "")).rstrip("/") != CALENDLY_URL:
+        rep.add("FAIL", "this token is for a different Calendly account than " + CALENDLY_URL)
+        return
+    rep.add("PASS", "token is valid (users:read); account %s, email at %s, %s" % (name, email.rsplit("@", 1)[-1] if "@" in email else "unknown domain", CALENDLY_URL))
+    uri = user.get("uri")
+    if isinstance(uri, str) and re.fullmatch(r"https://api\.calendly\.com/users/[A-Za-z0-9-]+", uri):
+        try:
+            http_json("https://api.calendly.com/scheduled_events?" + urlencode({"user": uri, "count": 1, "status": "active"}), bearer(token))
+            rep.add("PASS", "scheduled_events:read: granted (a bookings read worked)")
+        except HttpFailure as exc:
+            rep.add("WARN", "scheduled_events:read: could not read bookings (HTTP %d). Create a token with that scope." % exc.status)
+    rep.add("INFO", "expiry: Calendly personal access tokens do not expire; they are revoked by you or when the account's login email, password or login method changes.")
+
+
+HEALTH = {
+    "youtube": health_youtube,
+    "instagram": health_instagram,
+    "gmail": lambda aws, now, rep: health_gmail(aws, now, rep, GMAIL_PARAM, GMAIL_SCOPES, "Gmail send"),
+    "gmail-read": lambda aws, now, rep: health_gmail(aws, now, rep, GMAIL_READ_PARAM, ("https://www.googleapis.com/auth/gmail.readonly",), "Gmail read"),
+    "calendly": health_calendly,
+}
+
+
+def cmd_health(args, aws, io, now):
+    say("Credential health check. Read-only: no post, upload, email or setting is changed.")
+    say("It decrypts the five stored logins in memory on this computer to test them. Nothing secret is printed.")
+    try:
+        ident = aws.identity()
+    except AwsFailure as exc:
+        say(explain_aws(str(exc)))
+        return 2
+    if ident.get("Account") != ACCOUNT:
+        raise Abort("You are signed in to AWS account %s, not the LaunchLayer account %s." % (ident.get("Account"), ACCOUNT))
+    say("AWS login OK: account %s" % ident.get("Account"))
+    rep = Report()
+    for name in (args.only or list(HEALTH)):
+        try:
+            HEALTH[name](aws, now, rep)
+        except HttpFailure as exc:
+            rep.add("FAIL", "%s check stopped: an online service returned HTTP %d." % (name, exc.status))
+        except Abort as exc:
+            rep.add("FAIL", "%s check stopped: %s" % (name, exc))
+        except AwsFailure as exc:
+            rep.add("FAIL", "%s check stopped: %s" % (name, explain_aws(str(exc)).splitlines()[0]))
+        except Exception as exc:
+            rep.add("FAIL", "%s check stopped: unexpected %s." % (name, type(exc).__name__))
+    say("")
+    say("Summary: %d passed, %d warnings, %d failed, %d for information." % (rep.count("PASS"), rep.count("WARN"), rep.count("FAIL"), rep.count("INFO")))
+    return 3 if rep.count("FAIL") else 0
+
+
 # ---------------------------------------------------------------- main
 
-COMMANDS = {"check": cmd_check, "youtube": cmd_youtube, "instagram": cmd_instagram,
+COMMANDS = {"check": cmd_check, "health": cmd_health, "youtube": cmd_youtube, "instagram": cmd_instagram,
             "gmail": cmd_gmail, "calendly": cmd_calendly}
 
 
@@ -650,14 +1078,26 @@ def parser():
     p = argparse.ArgumentParser(description="Connect LaunchLayer accounts to AWS SSM without exposing secrets.")
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("check", help="Check AWS login and which credentials exist (names only).")
+    h = sub.add_parser("health", help="Read-only test of the stored credentials against YouTube, Instagram, Gmail and Calendly.")
+    h.add_argument("--only", nargs="+", choices=sorted(HEALTH), help="Test only these credentials.")
     for name in ("youtube", "instagram", "gmail", "calendly"):
         s = sub.add_parser(name, help="Connect " + name.capitalize() + ".")
         s.add_argument("--dry-run", action="store_true", help="Validate and show what would be stored; write nothing.")
     return p
 
 
+def harden_streams():
+    """Never crash on a character the console cannot show (older Windows code pages)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except Exception:
+            pass
+
+
 def main(argv=None, aws=None, io=None, clock=lambda: datetime.now(timezone.utc)):
     sys.tracebacklimit = 0
+    harden_streams()
     args = parser().parse_args(argv)
     aws = aws or Aws()
     io = io or Io()

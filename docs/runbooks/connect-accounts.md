@@ -1,7 +1,7 @@
 # Connect your accounts (YouTube, Instagram, Gmail, Calendly)
 
 This is the one place that explains how to connect LaunchLayer's accounts to FRIDAY. You run one
-helper in your own Mac terminal. It opens the sign-in pages, checks that each login belongs to the
+helper in your own terminal (Mac Terminal, or Windows 11 PowerShell: see the Windows section below). It opens the sign-in pages, checks that each login belongs to the
 right LaunchLayer account, and saves the result in AWS (Mumbai, `ap-south-1`) as an encrypted
 `SecureString`. You never paste a password or token into chat, a command, or a file in this repo.
 
@@ -53,6 +53,44 @@ step to check everything without saving. Press `Ctrl-C` at any time to stop; not
 
 Hidden prompts show nothing while you paste. That is expected. Press Enter after pasting.
 
+On Windows, use `python` (or `py -3`) instead of `python3`; every command is otherwise identical.
+Step 7 (optional, any time): `python scripts/connect_credentials.py health` tests the stored logins
+without changing anything. See "Health check" below.
+
+## Windows 11 (PowerShell)
+
+Written for: Windows PowerShell 5.1 or PowerShell 7, Python 3.9 or newer, AWS CLI v2. Use the VS Code
+terminal or Windows Terminal. Do not use the legacy `cmd.exe` console for secrets.
+
+```powershell
+cd $HOME\Documents\launchlayer-sales-engine     # your clone
+git pull --ff-only
+python --version                                # 3.9 or newer. `python3` may be a Store stub on Windows: use `python`
+aws --version                                   # AWS CLI v2
+aws sts get-caller-identity                     # Account must be 197517025619
+python scripts\connect_credentials.py check
+python scripts\connect_credentials.py health
+```
+
+- **Named AWS profile:** `$env:AWS_PROFILE = "<profile name>"` (lasts for this window only).
+- **Python not found:** install from <https://www.python.org/downloads/windows/> and tick *Add python.exe
+  to PATH*, or use `py -3 scripts\connect_credentials.py ...`.
+- **Client JSON path:** type or drag the file into the window. PowerShell turns a dragged path into
+  `& 'C:\Users\you\launchlayer-secrets\client.json'`; the helper accepts that, plain paths and quoted paths.
+- **Hidden prompts:** nothing appears while you paste. If the helper says "This terminal cannot hide
+  what you type", switch to PowerShell, Windows Terminal or the VS Code terminal. It will not ask for a
+  secret on a terminal that would show it.
+- **Stuck sign-in:** the Google step opens your browser at `http://127.0.0.1:<port>`. If Windows
+  Defender Firewall asks, choose *Cancel* or *Private networks only*; loopback needs no firewall rule.
+- **Client file safety on Windows:** keep it in a folder only you can read (for example
+  `%USERPROFILE%\launchlayer-secrets`). Windows has no `chmod`; to restrict it yourself run
+  `icacls "$HOME\launchlayer-secrets" /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F"`.
+- **Temporary files.** The helper creates a private folder under `%TEMP%`, runs `icacls /inheritance:r
+  /grant:r *<your SID>:F` on the folder and the file, then reads the access list back. If the access
+  list is not exactly "you only" (no Everyone, Users, Authenticated Users or SYSTEM entry), it stops
+  **before** the secret is written. The file is overwritten and deleted straight after the AWS call,
+  even on failure. On Mac and Linux the same folder is `0700` and the file `0600`, verified by `stat`.
+
 ## What gets stored
 
 | SSM name (`ap-south-1`) | Type | Value | Used by |
@@ -74,6 +112,52 @@ collector reads `/launchlayer/youtube/oauth` first and only falls back to the ol
 is missing. Once `youtube` is stored, you may delete the old parameter.
 
 The existing read-only Gmail credential `/launchlayer/gmail/oauth` (inbound review) is unchanged.
+
+## Health check (read-only)
+
+`python scripts/connect_credentials.py health` (or `health --only instagram calendly`). It reads the
+five stored logins from AWS **in memory only**, tests each against its own service, and prints
+`[PASS]`, `[WARN]`, `[FAIL]`, `[INFO]` or `[SKIP]` rows. It never prints a token, a refresh token, a
+full email address or a client secret. Exit code: `0` all good, `3` at least one `[FAIL]`, `2` AWS login
+problem, `1` wrong AWS account.
+
+| Credential | What it calls (all read-only) | Reports |
+| --- | --- | --- |
+| YouTube | Google token endpoint (refresh-token exchange), `channels?mine=true`, one YouTube Analytics report for views | Channel identity, granted permissions, refresh-token validity, stored scope list, age (7-day Testing-mode warning) |
+| Instagram | `graph.instagram.com/v25.0/me`, insights read, media and comments list, `content_publishing_limit` (quota read), `me/conversations` (list) | Account identity, token validity, which of the five permissions work, expiry from `token-meta` |
+| Gmail send | Token refresh, `users/me/profile` | Mailbox identity, exactly `gmail.send` + `gmail.metadata`, token validity |
+| Gmail read | Token refresh, `users/me/profile` | Mailbox identity, `gmail.readonly`, token validity |
+| Calendly | `users/me`, `scheduled_events?count=1` | Account identity, token validity, bookings read permission |
+
+What it deliberately does **not** do: upload, publish (`media_publish`), reply to comments or DMs, send
+or read email, call Instagram's token-refresh endpoint (it would change the token), write to SSM, or
+touch any flag. `youtube.upload` and `youtube.force-ssl` are confirmed from Google's granted-scope list
+but not exercised, because the only way to exercise them is to upload or post.
+
+Limits you should know:
+
+- Instagram offers no read-only way to ask a token's expiry. If `/launchlayer/instagram/token-meta` is
+  missing, the report says `expiry unknown`. Generate a new token and run step 3; it asks before replacing
+  the old one and records the expiry.
+- Calendly personal access tokens do not expire, and scopes can only be seen in the Calendly page.
+  A `403` on bookings means the token was created without `scheduled_events:read`.
+- A Google refresh exchange issues a fresh one-hour access token. It changes nothing stored, but it is a
+  request Google can see in the account's security log.
+
+## Legacy SSM names: which Lambdas still depend on them
+
+Checked by `friday-next/test_connect_health.py` (`LegacyNames`) on every CI run.
+
+| Legacy name | Status | Who still reads it |
+| --- | --- | --- |
+| `/launchlayer/youtube/analytics-oauth` | Superseded by `/launchlayer/youtube/oauth` | Only `friday-next/chat.py` as a **second** fallback (first `/launchlayer/youtube/oauth`). That file ships inside `launchlayer-friday-next` and `launchlayer-daredevil`. No Lambda requires the old name; no Terraform grants it. It is safe to delete once `health` shows YouTube passing. |
+| Calendly JSON `{"access_token": ...}` in `/launchlayer/calendly/read-token` | Superseded by the raw token string | `daredevil.calendly_token()` still accepts it; Vision and the analytics collector send the stored value as-is, so store the raw token (step 5). `health` warns if it finds the JSON form. |
+| `/launchlayer/gmail/oauth` | Not legacy: the read-only inbound credential | Daredevil inbound review. Unchanged. |
+
+All other names the Lambdas read (`youtube/oauth`, `instagram/access-token`, `calendly/read-token`,
+`gmail/send-oauth`, `hubspot/*`, `publora/secure-key`, `gemini/api-key`, `linkedin/analytics-token`) are
+current. The `friday-next` role currently has no SSM grant, so analytics shows `runtime_permission_missing`
+until the separately reviewed IAM change is applied (see the last section).
 
 ## Renewals
 
@@ -119,7 +203,12 @@ The existing read-only Gmail credential `/launchlayer/gmail/oauth` (inbound revi
 - Identity checks match what the Lambdas enforce: YouTube channel `UCOafZATka7QRig0GFKX9n6w`,
   Instagram `17841476097716229` / `launchlayer.tech`, Gmail `admin@launchlayer.in`, Calendly
   `https://calendly.com/launchlayer-techh`.
-- Tests: `friday-next/test_connect_credentials.py` (every network and AWS call mocked). They also feed
+- The `health` command reads secrets only for the five known names (it refuses any other name), keeps
+  them in memory, registers them with the redactor, and issues only GET requests plus the standard
+  Google refresh-token exchange. Tests assert that no request mentions publishing, messaging or sending.
+- Console safety: on Windows consoles with an older code page the helper replaces characters it cannot
+  show instead of crashing; the AWS CLI is run by its full path with no shell, no stdin and UTF-8 output.
+- Tests: `friday-next/test_connect_credentials.py` and `friday-next/test_connect_health.py` (every network and AWS call mocked). They also feed
   the stored shapes into the real readers in `chat.py`, `hawkeye.py`, `captain_america.py`,
   `gmail_outbound.py`, `daredevil.py` and `vision.py`.
 

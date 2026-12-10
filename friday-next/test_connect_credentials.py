@@ -453,7 +453,8 @@ class AwsCli(unittest.TestCase):
         self.assertEqual(seen["mode"], 0o600)
         self.assertFalse(any(CAL_TOKEN in part for part in seen["cmd"]))
         self.assertFalse(any(CAL_TOKEN in v for v in seen["env"].values()))
-        self.assertEqual(seen["cmd"][:3], ["aws", "ssm", "put-parameter"])
+        self.assertEqual(seen["cmd"][1:3], ["ssm", "put-parameter"])
+        self.assertEqual(seen["cmd"][0], "/usr/bin/aws")
         self.assertIn("ap-south-1", seen["cmd"])
         self.assertEqual(seen["body"], {"Name": cc.CALENDLY_PARAM, "Value": CAL_TOKEN, "Type": "SecureString", "Overwrite": True,
                                         "Tier": "Standard", "Description": "desc"})
