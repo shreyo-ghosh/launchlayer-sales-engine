@@ -716,6 +716,9 @@ def handler(event, context):
             data["community"] = "YouTube comments unavailable. Check authorization and Studio for pending replies."
         ig = None
         try:
+            # Instagram replies and Reels belong to the Avengers; the legacy manager stays off unless explicitly enabled.
+            if os.environ.get("LEGACY_INSTAGRAM_ENABLED") != "true":
+                raise PermissionError()
             import instagram, youtube
             param = boto3.client("ssm").get_parameter(Name="/launchlayer/instagram/access-token", WithDecryption=True)["Parameter"]
             if param["Type"] != "SecureString" or context.get_remaining_time_in_millis() < 45000:
@@ -724,6 +727,9 @@ def handler(event, context):
             actor = instagram.verify(token)
             ig = (instagram, token, actor)
             data["instagram_status"] = instagram.observe(token, actor, data["posts"], now, reserve, youtube.answer)
+        except PermissionError:
+            ig = None
+            data["instagram_status"] = "Instagram is handled by the Avengers. Legacy Instagram replies and Reels are off."
         except Exception:
             data["instagram_status"] = "Instagram native review unavailable. Check Meta access."
         if (os.environ.get("MEDIA_BUCKET") and now.hour == 8 and now.weekday() == 0

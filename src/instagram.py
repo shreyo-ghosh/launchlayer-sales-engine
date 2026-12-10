@@ -24,7 +24,9 @@ def credential(value):
 
 
 def api(value, path, fields=None, payload=None):
-    token, base, _ = credential(value)
+    token, base, account = credential(value)
+    if payload is not None and account:
+        raise PermissionError("The legacy manager only reads with a Unified or Facebook Login credential")
     url = base + path
     if fields:
         url += "?" + urlencode(fields)
