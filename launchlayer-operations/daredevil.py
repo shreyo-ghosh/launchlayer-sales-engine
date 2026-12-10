@@ -21,6 +21,8 @@ import chat as friday
 
 CALENDLY_PARAMETER = "/launchlayer/calendly/read-token"
 CALENDLY_API = "https://api.calendly.com/"
+# Cloudflare in front of api.calendly.com answers urllib's default agent with 403 (error 1010).
+CALENDLY_USER_AGENT = "LaunchLayer-FRIDAY/1.0 (+https://shreyo-ghosh.github.io/launchlayer-sales-engine/)"
 UNSUB_LINE = "If this is not relevant, reply unsubscribe or let me know and I won't follow up."
 
 def validate_owner(owner):
@@ -541,7 +543,7 @@ def process_booking_confirmations(ledger, table, ssm, owner, crm, *, clock=e.now
         access_token = calendly_token(ssm)
     except Exception:
         return {"state": "MISSING_CREDENTIALS", "sent": 0, "uncertain": 0}
-    headers = {"Authorization": "Bearer " + access_token, "Accept": "application/json"}
+    headers = {"Authorization": "Bearer " + access_token, "Accept": "application/json", "User-Agent": CALENDLY_USER_AGENT}
     try:
         me = request(CALENDLY_API + "users/me", headers)["resource"]
         events = request(

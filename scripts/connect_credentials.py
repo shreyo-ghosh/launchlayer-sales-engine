@@ -69,7 +69,22 @@ YOUTUBE_CHANNEL = "UCOafZATka7QRig0GFKX9n6w"
 GMAIL_MAILBOX = "admin@launchlayer.in"
 
 IG_HOST = "https://graph.instagram.com/"
+FB_HOST = "https://graph.facebook.com/"
 IG_VERSION = "v25.0"
+META_APP_ID = "1531294118923221"
+META_CONFIG_ID = "2403935217111747"
+# Least privilege for what LaunchLayer does: read profile/media, read insights, read/reply comments, publish Reels.
+IG_REQUIRED = ("instagram_basic", "instagram_content_publish", "instagram_manage_insights", "instagram_manage_comments")
+IG_TOLERATED = {
+    "instagram_manage_messages": "Meta requires it in Unified Login configurations; LaunchLayer keeps DM replies OFF",
+    "business_management": "only needed to refresh tokens through Meta's token management API",
+    "pages_show_list": "needed only by the Page-based Facebook Login setup",
+    "pages_read_engagement": "needed only by the Page-based Facebook Login setup",
+    "public_profile": "granted to every Meta login",
+}
+IG_LOGIN_LABELS = {"instagram": "Instagram API with Instagram Login (graph.instagram.com)",
+                   "unified": "Instagram API with Unified Login (graph.facebook.com, system-user token)",
+                   "facebook": "Instagram API with Facebook Login (graph.facebook.com, Page-linked)"}
 IG_ACTOR = "17841476097716229"
 IG_USERNAME = "launchlayer.tech"
 IG_LIFETIME_DAYS = 60
@@ -77,10 +92,13 @@ IG_WARN_DAYS = 14
 
 CALENDLY_ME = "https://api.calendly.com/users/me"
 CALENDLY_URL = "https://calendly.com/launchlayer-techh"
+# api.calendly.com sits behind Cloudflare, which rejects urllib's default "Python-urllib/x.y"
+# agent with 403 error 1010 before Calendly sees the token. Every request names itself instead.
+USER_AGENT = "LaunchLayer-FRIDAY/1.0 (+https://shreyo-ghosh.github.io/launchlayer-sales-engine/)"
 
 YT_ANALYTICS = "https://youtubeanalytics.googleapis.com/v2/reports?"
 ALLOWED_URLS = (GOOGLE_TOKEN, "https://www.googleapis.com/youtube/v3/", YT_ANALYTICS,
-                "https://gmail.googleapis.com/gmail/v1/users/me/profile", IG_HOST, "https://api.calendly.com/")
+                "https://gmail.googleapis.com/gmail/v1/users/me/profile", IG_HOST, FB_HOST, "https://api.calendly.com/")
 SECRET_NAMES = frozenset((YOUTUBE_PARAM, INSTAGRAM_PARAM, GMAIL_PARAM, GMAIL_READ_PARAM, CALENDLY_PARAM))
 CALLBACK_TIMEOUT = 420
 
@@ -91,7 +109,7 @@ SECRET_PATTERNS = (
     re.compile(r"GOCSPX-[0-9A-Za-z_-]+"),
     re.compile(r"\b(?:IG|EAA)[0-9A-Za-z_-]{20,}"),
     re.compile(r"\beyJ[0-9A-Za-z._-]{20,}"),
-    re.compile(r"(?i)((?:access_token|refresh_token|client_secret|code|code_verifier)=)[^&\s\"']+"),
+    re.compile(r"(?i)((?:access_token|input_token|fb_exchange_token|refresh_token|client_secret|code|code_verifier)=)[^&\s\"']+"),
 )
 
 
@@ -136,7 +154,7 @@ def http_json(url, headers=None, form=None, timeout=15):
     if not url.startswith(ALLOWED_URLS) or any(c.isspace() for c in url):
         raise Abort("Refusing to contact an unexpected address.")
     data = urlencode(form).encode() if form is not None else None
-    head = {"Accept": "application/json", **(headers or {})}
+    head = {"Accept": "application/json", "User-Agent": USER_AGENT, **(headers or {})}
     if data is not None:
         head["Content-Type"] = "application/x-www-form-urlencoded"
     req = urllib.request.Request(url, data=data, headers=head)
@@ -144,10 +162,9 @@ def http_json(url, headers=None, form=None, timeout=15):
         with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout) as res:
             raw = res.read(1_000_001)
     except urllib.error.HTTPError as exc:
-        error, code = _error_info(exc)
-        raise HttpFailure(exc.code, error, code) from None
+        raise HttpFailure(exc.code, **_error_info(exc)) from None
     except (urllib.error.URLError, OSError):
-        raise Abort("Could not reach " + urlsplit(url).netloc + ". Check your internet connection and try again.") from None
+        raise Abort("Could not reach " + urlsplit(url).netloc + ". Check your internet connection" + proxy_hint() + " and try again.") from None
     if len(raw) > 1_000_000:
         raise Abort("The response from " + urlsplit(url).netloc + " was unexpectedly large.")
     try:
@@ -157,33 +174,89 @@ def http_json(url, headers=None, form=None, timeout=15):
 
 
 class HttpFailure(Exception):
-    """An HTTP error. Carries only the status and short, pattern-checked error identifiers, never a body."""
+    """An HTTP error. Carries only the status and short, pattern-checked identifiers, never a body.
 
-    def __init__(self, status, error=None, code=None):
+    blocked: the Cloudflare 1xxx code (or True) when a network firewall answered instead of the API."""
+
+    def __init__(self, status, error=None, code=None, blocked=None, title=None):
         super().__init__("HTTP " + str(status))
         self.status = status
         self.error = error
         self.code = code
+        self.blocked = blocked
+        self.title = title
 
 
 def _error_info(exc):
-    """Extract a short error word (Google) or numeric code (Meta) from an error body, nothing else."""
+    """Short identifiers from an error response: Google error word, Meta error code, Calendly title,
+    or the Cloudflare block code. Nothing else from the body is kept."""
+    info = {}
     try:
-        body = json.loads(exc.read(4096))
+        mitigated = str(exc.headers.get("cf-mitigated", "") if exc.headers else "").lower()
+        raw = exc.read(4096)
     except Exception:
-        return None, None
+        mitigated, raw = "", b""
     finally:
         try:
             exc.close()
         except Exception:
             pass
-    err = body.get("error") if isinstance(body, dict) else None
-    if isinstance(err, str):
-        return (err if re.fullmatch(r"[a-z_]{1,40}", err) else None), None
-    if isinstance(err, dict):
-        code = err.get("code")
-        return None, (code if type(code) is int else None)
-    return None, None
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, str) and re.fullmatch(r"[a-z_]{1,40}", err):
+            info["error"] = err
+        elif isinstance(err, dict) and type(err.get("code")) is int:
+            info["code"] = err["code"]
+        title = body.get("title")
+        if isinstance(title, str):
+            edge = re.fullmatch(r"Error (1[0-9]{3}): [A-Za-z ]{1,40}", title)
+            if edge or "cloudflare" in str(body.get("type", "")).lower():
+                info["blocked"] = int(edge.group(1)) if edge else True
+            elif re.fullmatch(r"[A-Za-z ]{1,40}", title):
+                info["title"] = title
+    elif exc.code == 403:
+        edge = re.search(rb"error code: (1[0-9]{3})|Error(?:</span><span>| )(1[0-9]{3})", raw or b"")
+        if edge:
+            info["blocked"] = int(edge.group(1) or edge.group(2))
+    if "blocked" not in info and exc.code == 403 and mitigated == "challenge":
+        info["blocked"] = True
+    return info
+
+
+def proxy_hint():
+    """Name the HTTPS proxy Python will use (environment or Windows settings), without credentials."""
+    try:
+        proxy = urllib.request.getproxies().get("https")
+    except Exception:
+        proxy = None
+    try:
+        host = urlsplit(proxy if "//" in proxy else "//" + proxy).hostname if proxy else None
+    except ValueError:
+        host = None
+    return " (Python is using the HTTPS proxy %s)" % host if host else ""
+
+
+def explain_http(exc, service):
+    """One plain sentence for an HTTP failure. Never claims a token problem unless the service said so."""
+    if exc.blocked:
+        code = " %s" % exc.blocked if exc.blocked is not True else ""
+        return ("%s's network firewall (Cloudflare%s) blocked this request before %s checked the token. "
+                "This is not a token problem%s." % (service, code, service, proxy_hint()))
+    if exc.status == 401 or exc.code == 190:
+        return "%s says the token is invalid, expired or revoked (HTTP %d%s)." % (
+            service, exc.status, ", code 190" if exc.code == 190 else "")
+    if exc.status == 403 or exc.code in (10, 200, 3):
+        return "%s accepted the token but refused this request: a permission or scope is missing (HTTP %d%s%s)." % (
+            service, exc.status, ", code %d" % exc.code if exc.code else "", ", " + exc.title if exc.title else "")
+    if exc.status == 429 or exc.code in (4, 17, 32, 613):
+        return "%s is rate-limiting requests (HTTP %d). Wait a few minutes and retry." % (service, exc.status)
+    if exc.status >= 500:
+        return "%s had a server problem (HTTP %d). Retry later." % (service, exc.status)
+    return "%s refused the request (HTTP %d%s)." % (service, exc.status, ", code %d" % exc.code if exc.code else "")
 
 
 # ---------------------------------------------------------------- AWS CLI
@@ -379,7 +452,8 @@ def redacted_shape(value):
     if isinstance(value, dict):
         public = {"scopes", "token_uri", "account", "channel_id", "schema", "api_host", "api_version",
                   "username", "user_id", "account_type", "stored_at", "expires_at", "expiry_source",
-                  "renew_by", "token_type", "login", "created_at", "created_by"}
+                  "renew_by", "token_type", "login", "created_at", "created_by", "ig_user_id", "app_id",
+                  "config_id", "client_business_id", "never_expires", "data_access_expires_at"}
         return {k: (v if k in public else "<redacted, %d characters>" % len(str(v))) for k, v in value.items()}
     return "<redacted raw token, %d characters>" % len(value)
 
@@ -461,7 +535,18 @@ def cmd_check(args, aws, io, now):
 
 
 def instagram_expiry_status(meta, now):
-    """Return (PASS|INFO|WARN|FAIL, plain sentence) from the non-secret token-meta record."""
+    """Return (PASS|INFO|WARN|FAIL, plain sentence) from the non-secret token-meta record.
+    Expiry depends on how the token was issued; nothing here assumes 60 days."""
+    if meta.get("never_expires") is True:
+        text = "does not expire (%s)." % ("Meta reports no expiry" if meta.get("expiry_source") == "debug_token"
+                                          else "the Meta configuration says 'never'")
+        data_access = _parse_time(meta.get("data_access_expires_at"))
+        if data_access and (data_access - now).total_seconds() < IG_WARN_DAYS * 86400:
+            return "WARN", text + " Data access ends %s: reconnect before then." % data_access.date()
+        return "PASS", text
+    if not meta.get("expires_at"):
+        return "WARN", ("unknown: check the token expiration shown in the Meta configuration preview, then rerun "
+                        "the instagram step to record it.")
     expires = datetime.fromisoformat(str(meta["expires_at"]).replace("Z", "+00:00"))
     days = (expires - now).total_seconds() / 86400
     estimated = meta.get("expiry_source") == "estimated"
@@ -478,7 +563,7 @@ def instagram_expiry_line(meta, now):
     if status == "FAIL":
         return "WARNING: Instagram " + text
     if status == "WARN":
-        return "WARNING: Instagram token " + text
+        return "WARNING: Instagram token expiry " + text if text.startswith("unknown") else "WARNING: Instagram token " + text
     return "Instagram token " + text
 
 
@@ -672,15 +757,264 @@ def token_ok(value):
     return 20 <= len(value) <= 4096 and not any(c.isspace() for c in value)
 
 
+def ig_get(host, token, path, params):
+    return http_json(host + IG_VERSION + "/" + path + "?" + urlencode(params), bearer(token))
+
+
 def instagram_me(token):
     try:
-        me = http_json(IG_HOST + IG_VERSION + "/me?" + urlencode({"fields": "user_id,username,account_type"}), bearer(token))
+        me = ig_get(IG_HOST, token, "me", {"fields": "user_id,username,account_type"})
     except HttpFailure as exc:
-        raise Abort("Instagram rejected this token (HTTP %d). Generate a new one in the Meta dashboard: "
-                    "Instagram > API setup with Instagram business login > Generate token. Nothing stored." % exc.status) from None
+        raise Abort("Instagram rejected this token: " + explain_http(exc, "Instagram") + " Nothing stored.") from None
     if isinstance(me.get("data"), list) and len(me["data"]) == 1 and isinstance(me["data"][0], dict):
         me = me["data"][0]
     return me
+
+
+def discover_instagram(token):
+    """Ask Meta which Instagram API setup accepts this token. The token's text is never used to decide.
+
+    Returns {"login": "instagram"|"unified"|"facebook", ...}. Raises Abort with Meta's own answer."""
+    failures = []
+    try:
+        me = ig_get(IG_HOST, token, "me", {"fields": "user_id,username,account_type"})
+        if isinstance(me.get("data"), list) and len(me["data"]) == 1 and isinstance(me["data"][0], dict):
+            me = me["data"][0]
+        return {"login": "instagram", "me": me}
+    except HttpFailure as exc:
+        failures.append(exc)
+    answered = []
+    for login, path, fields, pick in (
+            ("unified", "me/assigned_instagram_accounts", "id,username", lambda x: x),
+            ("facebook", "me/accounts", "instagram_business_account{id,username}",
+             lambda x: x.get("instagram_business_account"))):
+        try:
+            accounts = graph_list(token, path, fields, pick)
+        except HttpFailure as exc:
+            failures.append(exc)
+            continue
+        found = {"login": login, "accounts": accounts}
+        if any(str(a.get("id")) == IG_ACTOR for a in accounts):
+            return found
+        answered.append(found)
+    if answered:
+        return answered[0]
+    blocked = [f for f in failures if f.blocked]
+    if blocked:
+        raise Abort(explain_http(blocked[0], "Meta") + " Nothing stored.")
+    busy = [f for f in failures if f.status >= 500 or f.status == 429 or f.code in (4, 17, 32, 613)]
+    if busy:
+        raise Abort("Meta could not check this token right now: " + explain_http(busy[0], "Meta") + " Nothing stored.")
+    if all(f.code == 190 or f.status == 401 for f in failures):
+        raise Abort("Meta did not accept this token on any Instagram API (invalid, expired or revoked: code 190). "
+                    "Nothing stored.")
+    raise Abort("Meta accepted the token on none of the Instagram APIs: " +
+                explain_http(failures[-1], "Meta") + " Nothing stored.")
+
+
+def graph_list(token, path, fields, pick, pages=4):
+    """Instagram accounts from a paged graph.facebook.com list, following `after` cursors up to `pages` pages."""
+    accounts, params = [], {"fields": fields, "limit": 100}
+    for _ in range(pages):
+        got = ig_get(FB_HOST, token, path, params)
+        for row in got.get("data") or [] if isinstance(got, dict) else []:
+            item = pick(row) if isinstance(row, dict) else None
+            if isinstance(item, dict):
+                accounts.append(item)
+        after = ((got.get("paging") or {}).get("cursors") or {}).get("after") if isinstance(got, dict) else None
+        if not isinstance(after, str) or not (got.get("paging") or {}).get("next") or not re.fullmatch(r"[A-Za-z0-9_=-]{1,200}", after):
+            break
+        params = {"fields": fields, "limit": 100, "after": after}
+    return accounts
+
+
+def meta_token_info(token, app_secret):
+    """Meta's debug_token answer for this token, or None when Meta will not show it.
+
+    debug_token needs an app token (app id|app secret) or an app developer's user token."""
+    access = META_APP_ID + "|" + app_secret if app_secret else token
+    REDACT.add(access)
+    try:
+        got = http_json(FB_HOST + IG_VERSION + "/debug_token?" + urlencode({"input_token": token}), bearer(access))
+    except HttpFailure as exc:
+        if app_secret:
+            say("Meta did not accept the app secret for token details: " + explain_http(exc, "Meta") +
+                " Check App settings > Basic > App secret for app " + META_APP_ID + ".")
+        return None
+    data = got.get("data") if isinstance(got, dict) else None
+    return data if isinstance(data, dict) else None
+
+
+def _epoch(value):
+    return datetime.fromtimestamp(value, timezone.utc) if type(value) is int and value > 0 else None
+
+
+def token_expiry_from_debug(info):
+    """(expires_at datetime or None, never_expires bool, data_access_expires_at or None)."""
+    expires = info.get("expires_at")
+    return _epoch(expires), expires == 0, _epoch(info.get("data_access_expires_at"))
+
+
+def scope_findings(scopes, granular=None):
+    """(missing required permissions, unnecessary extra permissions with reasons)."""
+    have = set(scopes)
+    missing = [s for s in IG_REQUIRED if s not in have]
+    extra = sorted(s for s in have if s not in IG_REQUIRED)
+    if granular:
+        for item in granular:
+            if (isinstance(item, dict) and item.get("scope") in IG_REQUIRED and isinstance(item.get("target_ids"), list)
+                    and IG_ACTOR not in [str(t) for t in item["target_ids"]] and item["scope"] not in missing):
+                missing.append(item["scope"] + " (not granted for @" + IG_USERNAME + ")")
+    return missing, [(s, IG_TOLERATED.get(s, "not used by LaunchLayer; remove it from the configuration")) for s in extra]
+
+
+def ig_graph_probes(token, now):
+    """Read-only permission tests on graph.facebook.com. {permission: True|False|None(untested)}."""
+    found = {}
+
+    def get(path, params):
+        return ig_get(FB_HOST, token, path, params)
+
+    def test(name, call):
+        try:
+            call()
+            found[name] = True
+        except SkipProbe:
+            found[name] = None
+        except HttpFailure as exc:
+            if exc.blocked:
+                found[name] = None
+            elif exc.status == 401 or exc.code == 190:
+                raise
+            elif exc.status == 403 or exc.code in (10, 200, 3):
+                found[name] = False
+            else:
+                found[name] = None
+    since, until = int((now - timedelta(days=7)).timestamp()), int(now.timestamp())
+    test("instagram_basic", lambda: get(IG_ACTOR, {"fields": "id,username"}))
+    test("instagram_manage_insights", lambda: get(IG_ACTOR + "/insights", {"metric": "reach", "period": "day",
+                                                                          "metric_type": "total_value", "since": since, "until": until}))
+
+    def comments():
+        media = get(IG_ACTOR + "/media", {"fields": "id", "limit": 1}).get("data") or []
+        if not media or not re.fullmatch(r"[0-9]{1,30}", str(media[0].get("id", ""))):
+            raise SkipProbe()
+        get(str(media[0]["id"]) + "/comments", {"fields": "id", "limit": 1})
+    test("instagram_manage_comments", comments)
+    test("instagram_content_publish", lambda: get(IG_ACTOR + "/content_publishing_limit", {"fields": "quota_usage"}))
+    return found
+
+
+def ask_configured_expiry(io, now):
+    """Expiry as the owner reads it from the configuration preview. (expires_at or None, never, source)."""
+    say("Meta did not show this token's expiry to the helper. In the Meta dashboard open Use cases > Manage messaging")
+    say("& content on Instagram > API setup with Unified login > Configure your app, open configuration " + META_CONFIG_ID)
+    say("and read 'Token expiration' in its preview.")
+    answer = io.ask("Token expiration from the preview: type never, a number of days, or press Enter if unsure: ").strip().lower()
+    if answer == "never":
+        return None, True, "owner_configuration"
+    if re.fullmatch(r"[0-9]{1,3}", answer) and 0 < int(answer) <= 365:
+        return now + timedelta(days=int(answer)), False, "owner_configuration"
+    return None, False, "unknown"
+
+
+def connect_graph_instagram(args, aws, io, now, token, found):
+    """Unified Login (system-user token) or Page-based Facebook Login: store a JSON credential."""
+    login = found["login"]
+    accounts = found.get("accounts") or []
+    mine = [a for a in accounts if str(a.get("id")) == IG_ACTOR]
+    if not mine:
+        raise Abort("This token can reach %d Instagram account(s), but not @%s (%s). In the Meta login, select the "
+                    "LaunchLayer business portfolio and @%s. Nothing stored." % (len(accounts), IG_USERNAME, IG_ACTOR, IG_USERNAME))
+    try:
+        ident = ig_get(FB_HOST, token, IG_ACTOR, {"fields": "id,username"})
+    except HttpFailure as exc:
+        raise Abort("Meta listed @%s but refused to read it: %s Nothing stored." % (IG_USERNAME, explain_http(exc, "Meta"))) from None
+    if str(ident.get("id")) != IG_ACTOR or str(ident.get("username", "")).casefold() != IG_USERNAME:
+        raise Abort("The Instagram account id %s is not @%s. Nothing stored." % (IG_ACTOR, IG_USERNAME))
+    say("Token type: " + IG_LOGIN_LABELS[login] + ".")
+    say("Account: @%s (id %s)." % (IG_USERNAME, IG_ACTOR))
+    business = None
+    if login == "unified":
+        try:
+            got = str(ig_get(FB_HOST, token, "me", {"fields": "client_business_id"}).get("client_business_id", ""))
+            business = got if re.fullmatch(r"[0-9]{1,30}", got) else None
+        except HttpFailure:
+            business = None
+    say("Meta app secret (optional; lets Meta report this token's exact expiry and permissions).")
+    say("Find it at Meta for Developers > LaunchLayer FRIDAY > App settings > Basic > App secret > Show.")
+    app_secret = io.secret("Meta app secret (hidden; press Enter to skip): ")
+    info = meta_token_info(token, app_secret)
+    if info is not None:
+        if info.get("is_valid") is not True:
+            raise Abort("Meta reports this token as not valid. Generate a new one. Nothing stored.")
+        if str(info.get("app_id")) != META_APP_ID:
+            raise Abort("This token was issued to a different Meta app, not LaunchLayer FRIDAY (%s). Nothing stored." % META_APP_ID)
+        expires, never, data_access = token_expiry_from_debug(info)
+        source = "debug_token"
+        token_type = str(info.get("type", ""))[:40] or None
+        scopes = [s for s in info.get("scopes") or [] if isinstance(s, str) and re.fullmatch(r"[a-z_]{1,60}", s)]
+        missing, extra = scope_findings(scopes, info.get("granular_scopes"))
+        say("Meta token details: type %s; %s." % (token_type or "unknown", "never expires" if never else
+                                                   ("expires " + expires.date().isoformat() if expires else "expiry not reported")))
+    else:
+        say("Meta did not share token details" + ("" if app_secret else " (that needs the app secret)") +
+            ". Testing permissions with read-only requests instead.")
+        expires, never, data_access, token_type, scopes = None, False, None, None, None
+        try:
+            probes = ig_graph_probes(token, now)
+        except HttpFailure as exc:
+            raise Abort("Meta stopped accepting this token while testing permissions: " +
+                        explain_http(exc, "Meta") + " Nothing stored.") from None
+        missing = [k for k in IG_REQUIRED if probes.get(k) is False]
+        extra = []
+        untested = [k for k in IG_REQUIRED if probes.get(k) is None]
+        if untested:
+            say("Could not test: " + ", ".join(untested) + " (no posts yet, or Meta was busy).")
+        expires, never, source = ask_configured_expiry(io, now)
+    if missing:
+        say("Missing permissions LaunchLayer needs: " + ", ".join(missing) + ".")
+        say(("Add them in configuration " + META_CONFIG_ID + " (Edit permissions), then generate a new token."
+             if login == "unified" else "Grant them in the Facebook Login dialog, then generate a new token."))
+        if not io.confirm("Store this token anyway? Features that need the missing permissions stay unavailable."):
+            raise Abort("Nothing stored.")
+    for scope, why in extra:
+        say("Least privilege note: %s is granted but %s." % (scope, why))
+    if expires and expires <= now:
+        raise Abort("Meta reports this token already expired. Generate a new one. Nothing stored.")
+    cred = {"schema": 2, "login": login, "api_host": "graph.facebook.com", "api_version": IG_VERSION,
+            "access_token": token, "ig_user_id": IG_ACTOR, "username": IG_USERNAME, "app_id": META_APP_ID,
+            "config_id": META_CONFIG_ID if login == "unified" else None, "client_business_id": business,
+            "stored_at": now.isoformat(timespec="seconds")}
+    meta = {"schema": 2, "login": login, "token_type": token_type or ("business_integration_system_user" if login == "unified" else "facebook_user"),
+            "api_host": "graph.facebook.com", "api_version": IG_VERSION, "username": IG_USERNAME, "user_id": IG_ACTOR,
+            "app_id": META_APP_ID, "config_id": cred["config_id"], "client_business_id": business,
+            "stored_at": cred["stored_at"], "never_expires": bool(never),
+            "expires_at": expires.isoformat(timespec="seconds") if expires else None,
+            "renew_by": (expires - timedelta(days=IG_WARN_DAYS)).isoformat(timespec="seconds") if expires else None,
+            "data_access_expires_at": data_access.isoformat(timespec="seconds") if data_access else None,
+            "expiry_source": source, "scopes": sorted(scopes) if scopes is not None else None}
+    say("Expiry: " + instagram_expiry_status(meta, now)[1])
+    return finish_instagram(args, aws, io, json.dumps(cred), meta,
+                            "LaunchLayer Instagram credential (%s, graph.facebook.com)" % login)
+
+
+def finish_instagram(args, aws, io, value, meta, description):
+    if store(aws, io, INSTAGRAM_PARAM, value, "SecureString", description, args.dry_run):
+        try:
+            aws.put(INSTAGRAM_META_PARAM, json.dumps(meta), "String",
+                    bool(aws.describe([INSTAGRAM_META_PARAM]).get(INSTAGRAM_META_PARAM)),
+                    "Non-secret expiry metadata for /launchlayer/instagram/access-token")
+        except AwsFailure as exc:
+            say("The token is stored, but its expiry note could not be saved: " + explain_aws(str(exc)))
+            if meta.get("renew_by"):
+                say("Renew the token before " + meta["renew_by"][:10] + ".")
+            return 1
+        say("Recorded token details at " + INSTAGRAM_META_PARAM + "." +
+            (" Renew before " + meta["renew_by"][:10] + "." if meta.get("renew_by") else ""))
+    elif args.dry_run:
+        say("Would also write " + INSTAGRAM_META_PARAM + " (String): " + json.dumps(meta))
+    return 0
 
 
 def instagram_long_lived(token, app_secret, io):
@@ -702,23 +1036,25 @@ def instagram_long_lived(token, app_secret, io):
     except HttpFailure:
         pass
     say("Instagram could not confirm this token's expiry (a refresh only works once a token is 24 hours old).")
-    if not io.confirm("Did this token come from 'Generate token' in the Meta App Dashboard (valid for 60 days)?"):
+    if not io.confirm("Did this token come from 'Generate token' on the Instagram business login page (valid for 60 days)?"):
         raise Abort("Provide the Instagram app secret so the token can be exchanged for a 60-day token. Nothing stored.")
     return token, None, "estimated"
 
 
 def cmd_instagram(args, aws, io, now):
-    say("Instagram: paste the token from Meta for Developers > your app > Instagram > API setup with")
-    say("Instagram business login > Generate token. Typing is hidden; press Enter after pasting.")
+    say("Instagram: paste the access token from the Meta App Dashboard (Generate token). Unified Login,")
+    say("Instagram Login and Facebook Login tokens are all accepted; Meta itself tells the helper which one it is.")
+    say("Typing is hidden; press Enter after pasting.")
     token = io.secret("Instagram access token (hidden): ")
     if not token_ok(token):
         raise Abort("That does not look like an access token (empty, too short, or contains spaces). Nothing stored.")
-    if token.startswith("EAA"):
-        raise Abort("This is a Facebook Login token. LaunchLayer uses 'Instagram API with Instagram Login' tokens "
-                    "(graph.instagram.com). Generate the token on the Instagram business login page. Nothing stored.")
-    me = instagram_me(token)
+    found = discover_instagram(token)
+    if found["login"] != "instagram":
+        return connect_graph_instagram(args, aws, io, now, token, found)
+    me = found["me"]
     if str(me.get("user_id")) != IG_ACTOR or str(me.get("username", "")).casefold() != IG_USERNAME:
         raise Abort("This token belongs to a different Instagram account, not @" + IG_USERNAME + ". Nothing stored.")
+    say("Token type: " + IG_LOGIN_LABELS["instagram"] + ".")
     say("Instagram app secret (Meta dashboard > Instagram > API setup with Instagram business login >")
     app_secret = io.secret("Business login settings > Instagram app secret). Hidden; press Enter to skip: ")
     long_token, expires_in, source = instagram_long_lived(token, app_secret, io)
@@ -736,20 +1072,25 @@ def cmd_instagram(args, aws, io, now):
             "user_id": IG_ACTOR, "account_type": str(me.get("account_type", ""))[:20],
             "stored_at": now.isoformat(timespec="seconds"), "expires_at": expires.isoformat(timespec="seconds"),
             "renew_by": (expires - timedelta(days=IG_WARN_DAYS)).isoformat(timespec="seconds"), "expiry_source": source}
-    if store(aws, io, INSTAGRAM_PARAM, long_token, "SecureString",
-             "LaunchLayer Instagram Login long-lived user token (graph.instagram.com)", args.dry_run):
-        try:
-            aws.put(INSTAGRAM_META_PARAM, json.dumps(meta), "String",
-                    bool(aws.describe([INSTAGRAM_META_PARAM]).get(INSTAGRAM_META_PARAM)),
-                    "Non-secret expiry metadata for /launchlayer/instagram/access-token")
-        except AwsFailure as exc:
-            say("The token is stored, but its expiry note could not be saved: " + explain_aws(str(exc)))
-            say("Renew the token before " + meta["renew_by"][:10] + ".")
-            return 1
-        say("Recorded expiry metadata at " + INSTAGRAM_META_PARAM + ". Renew before " + meta["renew_by"][:10] + ".")
-    elif args.dry_run:
-        say("Would also write " + INSTAGRAM_META_PARAM + " (String): " + json.dumps(meta))
-    return 0
+    return finish_instagram(args, aws, io, long_token, meta, "LaunchLayer Instagram Login long-lived user token (graph.instagram.com)")
+
+
+def parse_instagram_secret(value):
+    """Stored Instagram value -> {"login", "token", "host"} or None. Raw string = Instagram Login (legacy);
+    JSON schema 2 = Unified/Facebook Login on graph.facebook.com for account IG_ACTOR."""
+    value = str(value or "").strip()
+    if not value.startswith("{"):
+        return {"login": "instagram", "token": value, "host": IG_HOST} if token_ok(value) else None
+    try:
+        cfg = json.loads(value)
+    except ValueError:
+        return None
+    if (not isinstance(cfg, dict) or cfg.get("schema") != 2 or cfg.get("login") not in ("unified", "facebook")
+            or cfg.get("api_host") != "graph.facebook.com" or str(cfg.get("ig_user_id")) != IG_ACTOR
+            or not token_ok(str(cfg.get("access_token", "")))):
+        return None
+    REDACT.add(cfg["access_token"])
+    return {"login": cfg["login"], "token": cfg["access_token"], "host": FB_HOST, "cfg": cfg}
 
 
 # ---------------------------------------------------------------- Calendly
@@ -763,7 +1104,7 @@ def cmd_calendly(args, aws, io, now):
     try:
         user = http_json(CALENDLY_ME, bearer(token)).get("resource") or {}
     except HttpFailure as exc:
-        raise Abort("Calendly rejected this token (HTTP %d). Create a new personal access token. Nothing stored." % exc.status) from None
+        raise Abort(explain_http(exc, "Calendly") + " Nothing stored.") from None
     email = str(user.get("email", ""))
     name = re.sub(r"[\x00-\x1f]", "", str(user.get("name", "")))[:60]
     say("Calendly account: %s (email at %s)" % (name, email.rsplit("@", 1)[-1] if "@" in email else "unknown domain"))
@@ -925,46 +1266,119 @@ def health_instagram(aws, now, rep):
     if item is None:
         rep.add("FAIL", INSTAGRAM_PARAM + " is not stored. Run the instagram step.")
         return
-    token = str(item.get("Value", "")).strip()
-    if item.get("Type") != "SecureString" or not token_ok(token) or token.startswith("{"):
-        rep.add("FAIL", "stored value is not a raw token SecureString (readers expect the plain token string).")
+    cred = parse_instagram_secret(item.get("Value")) if item.get("Type") == "SecureString" else None
+    if cred is None:
+        rep.add("FAIL", "stored value is neither a raw Instagram Login token nor a schema-2 Unified/Facebook Login JSON "
+                        "credential for @%s. Rerun the instagram step." % IG_USERNAME)
         return
-    rep.add("PASS", "stored as SecureString raw token, version %s, changed %s" % (item.get("Version"), item.get("LastModifiedDate")))
+    rep.add("PASS", "stored as SecureString (%s), version %s, changed %s" % (
+        "raw token" if cred["login"] == "instagram" else "JSON credential", item.get("Version"), item.get("LastModifiedDate")))
+    rep.add("INFO", "token type: " + IG_LOGIN_LABELS[cred["login"]])
+    token, host = cred["token"], cred["host"]
 
     def get(path, params):
-        return http_json(IG_HOST + IG_VERSION + "/" + path + "?" + urlencode(params), bearer(token))
+        return ig_get(host, token, path, params)
+    unified = cred["login"] != "instagram"
     try:
-        me = get("me", {"fields": "user_id,username,account_type"})
+        if unified:
+            me = get(IG_ACTOR, {"fields": "id,username"})
+            me["user_id"] = me.get("id")
+        else:
+            me = get("me", {"fields": "user_id,username,account_type"})
     except HttpFailure as exc:
-        rep.add("FAIL", "Instagram rejected the token (HTTP %d%s). It is expired or revoked: generate a new token and rerun the instagram step."
-                % (exc.status, ", code %d" % exc.code if exc.code else ""))
+        rep.add("FAIL", explain_http(exc, "Instagram") + (" Generate a new token and rerun the instagram step."
+                                                         if exc.status == 401 or exc.code == 190 else ""))
         return
     if isinstance(me.get("data"), list) and len(me["data"]) == 1 and isinstance(me["data"][0], dict):
         me = me["data"][0]
     if str(me.get("user_id")) != IG_ACTOR or str(me.get("username", "")).casefold() != IG_USERNAME:
         rep.add("FAIL", "this token belongs to a different Instagram account than @" + IG_USERNAME)
         return
-    rep.add("PASS", "token is valid (graph.instagram.com %s); account @%s, %s, id %s" % (IG_VERSION, IG_USERNAME, str(me.get("account_type", "unknown"))[:20], IG_ACTOR))
-    rep.add("PASS", "instagram_business_basic: granted (the account lookup succeeded)")
+    rep.add("PASS", "token is valid (%s %s); account @%s, id %s%s" % (
+        urlsplit(host).netloc, IG_VERSION, IG_USERNAME, IG_ACTOR,
+        ", " + str(me.get("account_type"))[:20] if me.get("account_type") else ""))
+    if cred["login"] == "unified":
+        try:
+            assigned = [str(x.get("id")) for x in graph_list(token, "me/assigned_instagram_accounts", "id", lambda x: x)]
+            rep.add("PASS" if IG_ACTOR in assigned else "FAIL", "@%s is %sassigned to this system-user token" % (
+                IG_USERNAME, "" if IG_ACTOR in assigned else "NOT "))
+        except HttpFailure as exc:
+            rep.add("WARN", "could not list assigned Instagram accounts: " + explain_http(exc, "Meta"))
+
+    meta = None
     try:
         meta = json.loads(aws.get_plain(INSTAGRAM_META_PARAM) or "null")
-        status, text = instagram_expiry_status(meta, now)
-        rep.add(status, "expiry: " + text)
-    except (AwsFailure, ValueError, TypeError, KeyError):
-        rep.add("WARN", "expiry unknown: %s is missing. Meta offers no read-only way to ask a token's expiry. Generate a new "
-                        "token and rerun the instagram step (it asks before replacing) to record it." % INSTAGRAM_META_PARAM)
+    except (AwsFailure, ValueError):
+        meta = None
+    info = meta_token_info(token, None) if unified else None
+    if info is not None and info.get("is_valid") is not True:
+        rep.add("FAIL", "Meta's token details report this token as not valid. Generate a new one and rerun the instagram step.")
+        return
+    if info is not None and str(info.get("app_id")) != META_APP_ID:
+        rep.add("FAIL", "Meta's token details show this token belongs to a different Meta app, not LaunchLayer FRIDAY (%s). "
+                        "Rerun the instagram step with a token from that app." % META_APP_ID)
+        return
+    if info is not None:
+        expires, never, data_access = token_expiry_from_debug(info)
+        live = {"never_expires": never, "expires_at": expires.isoformat() if expires else None,
+                "data_access_expires_at": data_access.isoformat() if data_access else None, "expiry_source": "debug_token"}
+        status, text = instagram_expiry_status(live, now)
+        rep.add(status, "expiry (from Meta): " + text)
+    elif isinstance(meta, dict):
+        try:
+            status, text = instagram_expiry_status(meta, now)
+            rep.add(status, "expiry: " + text)
+        except (ValueError, TypeError, KeyError):
+            rep.add("WARN", "expiry unknown: %s is unreadable. Rerun the instagram step." % INSTAGRAM_META_PARAM)
+    else:
+        rep.add("WARN", "expiry unknown: %s is missing. %s" % (INSTAGRAM_META_PARAM,
+                "Meta only reports expiry to an app token; rerun the instagram step and give the Meta app secret to record it."
+                if unified else "Instagram has no read-only way to ask a token's expiry; rerun the instagram step to record it."))
 
+    if not unified:
+        health_instagram_login_permissions(get, now, rep)
+        return
+    scopes = info.get("scopes") if isinstance(info, dict) else (meta.get("scopes") if isinstance(meta, dict) else None)
+    if isinstance(scopes, list):
+        missing, extra = scope_findings([s for s in scopes if isinstance(s, str)], (info or {}).get("granular_scopes"))
+        for perm in IG_REQUIRED:
+            rep.add("PASS" if perm not in missing else "FAIL", "%s: %s (%s)" % (
+                perm, "granted" if perm not in missing else "NOT granted", "Meta token details" if info else "recorded when stored"))
+        for scope, why in extra:
+            rep.add("INFO" if scope in IG_TOLERATED else "WARN", "least privilege: %s is granted but %s" % (scope, why))
+    try:
+        probes = ig_graph_probes(token, now)
+    except HttpFailure as exc:
+        rep.add("FAIL", "token was rejected during the permission tests: " + explain_http(exc, "Meta"))
+        return
+    fix = ("Add it to configuration %s and reconnect." % META_CONFIG_ID if cred["login"] == "unified"
+           else "Grant it in the Facebook Login dialog and reconnect.")
+    labels = {"instagram_basic": "an account read", "instagram_manage_insights": "an insights read",
+              "instagram_manage_comments": "a comments read", "instagram_content_publish": "the publishing-quota read (nothing was published)"}
+    for perm in IG_REQUIRED:
+        state = probes.get(perm)
+        if state is True:
+            rep.add("PASS", "%s works (%s)" % (perm, labels[perm]))
+        elif state is False:
+            rep.add("FAIL", "%s: Meta refused %s. %s" % (perm, labels[perm], fix))
+        else:
+            rep.add("SKIP", "%s: could not be tested now" % perm)
+    rep.add("INFO", "DM replies stay OFF regardless of instagram_manage_messages.")
+
+
+def health_instagram_login_permissions(get, now, rep):
     def probe(permission, call, missing_status, what):
         try:
             call()
             rep.add("PASS", "%s: granted (%s worked)" % (permission, what))
         except HttpFailure as exc:
-            if exc.code == 190 or exc.status == 401:
+            if exc.blocked or exc.status >= 500 or exc.status == 429:
+                rep.add("WARN", "%s: could not be tested: %s" % (permission, explain_http(exc, "Instagram")))
+            elif exc.code == 190 or exc.status == 401:
                 rep.add("FAIL", "%s: token was rejected during the test" % permission)
-            elif exc.status in (400, 403):
-                rep.add(missing_status, "%s: NOT granted or not available (HTTP %d%s)" % (permission, exc.status, ", code %d" % exc.code if exc.code else ""))
             else:
-                rep.add("WARN", "%s: could not be tested (HTTP %d)" % (permission, exc.status))
+                rep.add(missing_status, "%s: NOT granted or not available (HTTP %d%s)" % (permission, exc.status, ", code %d" % exc.code if exc.code else ""))
+    rep.add("PASS", "instagram_business_basic: granted (the account lookup succeeded)")
     since, until = int((now - timedelta(days=7)).timestamp()), int(now.timestamp())
     probe("instagram_business_manage_insights", lambda: get(IG_ACTOR + "/insights", {"metric": "reach", "period": "day", "metric_type": "total_value",
                                                                                       "since": since, "until": until}), "WARN", "an insights read")
@@ -1013,7 +1427,11 @@ def health_calendly(aws, now, rep):
     try:
         user = http_json(CALENDLY_ME, bearer(token)).get("resource") or {}
     except HttpFailure as exc:
-        rep.add("FAIL", "Calendly rejected the token (HTTP %d). It was revoked (also happens when the account's login email, password or login method changes). Create a new token and rerun the calendly step." % exc.status)
+        text = explain_http(exc, "Calendly")
+        if exc.status == 401:
+            text += (" Tokens are revoked manually or when the account's login email, password or login method changes."
+                     " Create a new token and rerun the calendly step.")
+        rep.add("FAIL", text)
         return
     email = str(user.get("email", ""))
     name = re.sub(r"[\x00-\x1f]", "", str(user.get("name", "")))[:60]
@@ -1027,7 +1445,8 @@ def health_calendly(aws, now, rep):
             http_json("https://api.calendly.com/scheduled_events?" + urlencode({"user": uri, "count": 1, "status": "active"}), bearer(token))
             rep.add("PASS", "scheduled_events:read: granted (a bookings read worked)")
         except HttpFailure as exc:
-            rep.add("WARN", "scheduled_events:read: could not read bookings (HTTP %d). Create a token with that scope." % exc.status)
+            rep.add("WARN", "scheduled_events:read: " + explain_http(exc, "Calendly") +
+                    (" Create a token with that scope." if exc.status == 403 and not exc.blocked else ""))
     rep.add("INFO", "expiry: Calendly personal access tokens do not expire; they are revoked by you or when the account's login email, password or login method changes.")
 
 
@@ -1056,7 +1475,7 @@ def cmd_health(args, aws, io, now):
         try:
             HEALTH[name](aws, now, rep)
         except HttpFailure as exc:
-            rep.add("FAIL", "%s check stopped: an online service returned HTTP %d." % (name, exc.status))
+            rep.add("FAIL", "%s check stopped: %s" % (name, explain_http(exc, "The service")))
         except Abort as exc:
             rep.add("FAIL", "%s check stopped: %s" % (name, exc))
         except AwsFailure as exc:

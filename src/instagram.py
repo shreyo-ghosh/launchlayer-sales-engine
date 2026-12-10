@@ -6,10 +6,26 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 HANDLE = "launchlayer.tech"
+ACCOUNT_ID = "17841476097716229"
 
 
-def api(token, path, fields=None, payload=None):
-    url = "https://graph.instagram.com/v25.0/" + path
+def credential(value):
+    """(token, base, account id or None). A raw string is an Instagram Login token (graph.instagram.com);
+    JSON schema 2 is a Unified or Facebook Login credential used on graph.facebook.com."""
+    value = str(value).strip()
+    if not value.startswith("{"):
+        return value, "https://graph.instagram.com/v25.0/", None
+    cfg = json.loads(value)
+    if (not isinstance(cfg, dict) or cfg.get("schema") != 2 or cfg.get("login") not in ("unified", "facebook")
+            or cfg.get("api_host") != "graph.facebook.com" or str(cfg.get("ig_user_id", "")) != ACCOUNT_ID
+            or not isinstance(cfg.get("access_token"), str) or not cfg["access_token"].strip()):
+        raise ValueError("Instagram credential shape")
+    return cfg["access_token"].strip(), "https://graph.facebook.com/v25.0/", str(cfg["ig_user_id"])
+
+
+def api(value, path, fields=None, payload=None):
+    token, base, _ = credential(value)
+    url = base + path
     if fields:
         url += "?" + urlencode(fields)
     req = Request(url, urlencode(payload).encode() if payload else None,
@@ -18,8 +34,13 @@ def api(token, path, fields=None, payload=None):
         return json.load(response)
 
 
-def verify(token):
-    actor = api(token, "me", {"fields":"user_id,username"})
+def verify(value):
+    account = credential(value)[2]
+    if account:
+        actor = api(value, account, {"fields":"id,username"})
+        actor["user_id"] = actor.get("id")
+    else:
+        actor = api(value, "me", {"fields":"user_id,username"})
     if actor["username"].lower() != HANDLE or not str(actor["user_id"]).isdigit():
         raise ValueError("Wrong Instagram account")
     return str(actor["user_id"])

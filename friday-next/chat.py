@@ -1911,11 +1911,14 @@ ANALYTICS_PARAMS={"youtube":("/launchlayer/youtube/oauth","/launchlayer/youtube/
     "instagram":("/launchlayer/instagram/access-token",),"linkedin":("/launchlayer/linkedin/analytics-token",),
     "publora":("/launchlayer/publora/secure-key",),"calendly":("/launchlayer/calendly/read-token",)}
 ANALYTICS_URLS=("https://oauth2.googleapis.com/token","https://www.googleapis.com/youtube/v3/","https://youtubeanalytics.googleapis.com/v2/reports?",
-    "https://graph.instagram.com/v25.0/","https://api.linkedin.com/rest/","https://api.publora.com/api/v1/list-posts?","https://api.calendly.com/")
+    "https://graph.instagram.com/v25.0/","https://graph.facebook.com/v25.0/","https://api.linkedin.com/rest/","https://api.publora.com/api/v1/list-posts?","https://api.calendly.com/")
 YT_API="https://www.googleapis.com/youtube/v3/"
 YT_REPORTS="https://youtubeanalytics.googleapis.com/v2/reports?"
 YT_CHANNEL="UCOafZATka7QRig0GFKX9n6w"
 IG_API="https://graph.instagram.com/v25.0/"
+IG_FB_API="https://graph.facebook.com/v25.0/"
+# Cloudflare in front of api.calendly.com answers urllib's default agent with 403 (error 1010).
+ANALYTICS_USER_AGENT="LaunchLayer-FRIDAY/1.0 (+https://shreyo-ghosh.github.io/launchlayer-sales-engine/)"
 IG_ACTOR="17841476097716229"
 IG_USERNAME="launchlayer.tech"
 LI_API="https://api.linkedin.com/rest/"
@@ -1928,7 +1931,7 @@ ANALYTICS_LABELS={"youtube":"YouTube","instagram":"Instagram","linkedin":"Linked
     "pipeline":"Native CRM pipeline","cash":"Verified cash receipts","email":"Email outreach ledger","vision":"Vision attribution report","website":"Website offer clicks"}
 ANALYTICS_HINTS={
     "youtube":"Connect YouTube: run scripts/connect_credentials.py youtube and approve all four YouTube permissions (runbook, Connect your accounts).",
-    "instagram":"Connect Instagram: run scripts/connect_credentials.py instagram with a token that has insights permission (runbook, Connect your accounts).",
+    "instagram":"Connect Instagram: run scripts/connect_credentials.py instagram with the Meta dashboard token (Unified Login or Instagram Login) that has insights permission (runbook, Connect your accounts).",
     "linkedin":"Connect LinkedIn: page analytics need LinkedIn Community Management API approval. Until then, enter a manual LinkedIn snapshot.",
     "publora":"Connect publishing counts: allow FRIDAY to read the existing Publora key (activation runbook, Publora).",
     "calendly":"Connect Calendly: allow FRIDAY to read the existing Calendly token (activation runbook, Calendly).",
@@ -1947,7 +1950,7 @@ def analytics_http(url,headers=None,form=None,timeout=5.0):
     """Bounded GET (or OAuth token POST) to an allowlisted official API. No retries."""
     if not isinstance(url,str) or not url.startswith(ANALYTICS_URLS) or any(c.isspace() for c in url):raise ValueError("unapproved analytics URL")
     if (form is not None)!=(url=="https://oauth2.googleapis.com/token"):raise ValueError("read-only analytics request")
-    head={"Accept":"application/json",**(headers or {})}
+    head={"Accept":"application/json","User-Agent":ANALYTICS_USER_AGENT,**(headers or {})}
     data=None
     if form is not None:
         head["Content-Type"]="application/x-www-form-urlencoded";data=urlencode(form).encode()
@@ -2098,10 +2101,25 @@ def analytics_ig_value(entry):
     if isinstance(values,list) and len(values)==1 and isinstance(values[0],dict):return analytics_int(values[0].get("value"))
     return None
 
+def analytics_ig_credential(raw):
+    """(token, base, graph). A raw string is an Instagram Login token (graph.instagram.com); JSON schema 2 is a
+    Unified or Facebook Login credential used on graph.facebook.com with the account id in the path."""
+    if not raw.startswith("{"):return raw,IG_API,False
+    try:c=json.loads(raw)
+    except ValueError:raise AnalyticsNotConnected("credential_shape")
+    if (not isinstance(c,dict) or c.get("schema")!=2 or c.get("login") not in ("unified","facebook") or c.get("api_host")!="graph.facebook.com"
+            or str(c.get("ig_user_id"))!=IG_ACTOR or not isinstance(c.get("access_token"),str) or not c["access_token"].strip()):
+        raise AnalyticsNotConnected("credential_shape")
+    return c["access_token"].strip(),IG_FB_API,True
+
 def analytics_instagram(secret,read,now):
-    auth={"Authorization":"Bearer "+secret(ANALYTICS_PARAMS["instagram"])}
-    def get(path,params):return read(IG_API+path+"?"+urlencode(params),auth)
-    me=get("me",{"fields":"user_id,username,followers_count,media_count"})
+    token,base,graph=analytics_ig_credential(secret(ANALYTICS_PARAMS["instagram"]))
+    auth={"Authorization":"Bearer "+token}
+    def get(path,params):return read(base+path+"?"+urlencode(params),auth)
+    if graph:
+        me=get(IG_ACTOR,{"fields":"id,username,followers_count,media_count"});me["user_id"]=me.get("id")
+    else:
+        me=get("me",{"fields":"user_id,username,followers_count,media_count"})
     if str(me.get("user_id"))!=IG_ACTOR or str(me.get("username","")).casefold()!=IG_USERNAME:raise ValueError("unexpected Instagram account")
     since,until=int((now-timedelta(days=28)).timestamp()),int(now.timestamp())
     def account(metric):

@@ -367,6 +367,20 @@ class AutonomySocialCommentsTests(unittest.TestCase):
             ]}, poster=post_fn, config=base_config())
             self.assertEqual(r_retry["replies_sent"], 0)
 
+    def test_unified_login_credential_turns_dm_keyword_into_public_link_reply(self):
+        table, ssm = Table(), Mock()
+        unified = json.dumps({"schema": 2, "login": "unified", "api_host": "graph.facebook.com",
+                              "access_token": "EAAG-unified", "ig_user_id": ca.IG_ACTOR})
+        ssm.get_parameter.side_effect = lambda Name, WithDecryption=True: {"Parameter": {"Type": "SecureString", "Value": unified}}
+        posted = []
+        with patch.dict(os.environ, {"AUTONOMY_ENABLED": "true", "AUTO_COMMENT_ENABLED": "true", "AUTO_COMMENT_DM_ENABLED": "true"}), \
+                patch.object(ca, "_official_post", Mock(side_effect=AssertionError("no DM may be sent"))):
+            res = ca.auto_respond(table, ssm, DAY, NOW, collectors={"Instagram": lambda: [
+                {"channel": "Instagram", "post_id": "p1", "comment_id": "201", "text": "FINOPS", "posted": NOW.isoformat()}]},
+                poster=lambda ch, cid, txt: posted.append((ch, cid, txt)), config=base_config())
+        self.assertEqual((res["dms_sent"], res["replies_sent"], res["uncertain"]), (0, 1, 0))
+        self.assertTrue(posted[0][2].startswith("Here is the official"))
+
     def test_90pct_budget_hard_stop_blocks_bedrock_in_agents(self):
         # 1. Doctor Strange blocks before Bedrock call when >= 90% projected
         t_ds, _ = setup_ds()
