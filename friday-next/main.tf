@@ -30,6 +30,15 @@ variable "domain_prefix" {
   type = string
 }
 
+variable "analytics_owner" {
+  type    = string
+  default = ""
+  validation {
+    condition     = var.analytics_owner == "" || can(regex("^user#[A-Za-z0-9_-]{1,128}$", var.analytics_owner))
+    error_message = "analytics_owner must be empty or user#<subject>."
+  }
+}
+
 variable "bedrock_destinations" {
   type = set(string)
   validation {
@@ -188,6 +197,9 @@ resource "aws_lambda_function" "chat" {
       CLIENT_ID        = aws_cognito_user_pool_client.friday.id
       ISSUER           = local.issuer
       OPERATIONS_TABLE = "launchlayer-sales-dev-ledger"
+      # Live analytics is on only when the owner is supplied at apply time; no schedule here.
+      ANALYTICS_LIVE_ENABLED = var.analytics_owner != "" ? "true" : "false"
+      ANALYTICS_OWNER        = var.analytics_owner
     }
   }
   depends_on = [aws_iam_role_policy.chat]
