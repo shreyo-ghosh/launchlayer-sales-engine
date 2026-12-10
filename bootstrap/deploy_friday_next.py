@@ -7,6 +7,7 @@ import argparse
 from contextlib import contextmanager
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -151,7 +152,11 @@ def main():
     env.update(AWS_REGION=REGION, AWS_DEFAULT_REGION=REGION, TF_IN_AUTOMATION="1",
         TF_VAR_account_id=ACCOUNT, TF_VAR_domain_prefix=DOMAIN,
         TF_VAR_google_client_id=secret["client_id"], TF_VAR_google_client_secret=secret["client_secret"],
-        TF_VAR_bedrock_destinations=json.dumps(destinations))
+        TF_VAR_bedrock_destinations=json.dumps(destinations),
+        TF_VAR_analytics_owner=os.environ.get("ANALYTICS_OWNER", ""))
+    # The owner is the only value that turns live analytics on; it is never committed to git.
+    if env["TF_VAR_analytics_owner"] and not re.fullmatch(r"user#[A-Za-z0-9_-]{1,128}", env["TF_VAR_analytics_owner"]):
+        raise SystemExit("STOP: ANALYTICS_OWNER must look like user#<subject>")
     # Honor the existing explicit free-tier confirmation; never activate billing.
     worker = session.client("lambda").get_function_configuration(FunctionName="launchlayer-sales-dev-worker")
     confirmed = worker.get("Environment", {}).get("Variables", {}).get("GEMINI_FREE_TIER_CONFIRMED") == "true"
