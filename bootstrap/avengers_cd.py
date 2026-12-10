@@ -73,7 +73,7 @@ def known_package(name,live):
         except subprocess.CalledProcessError:continue
     return False
 # Owner-confirmed Phase 2 Terraform deployment baseline. Bump only after reviewed infrastructure apply.
-INFRA_BASELINE="0e371434493412f5d407c0268acf31307d71cb1f"
+INFRA_BASELINE="cc376787e6b01e014fe060f572d3f8bdc2fe98a5"
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 def b64(raw):return base64.b64encode(hashlib.sha256(raw).digest()).decode()
 def git(*args):return subprocess.check_output(["git","-C",str(ROOT),*args])
