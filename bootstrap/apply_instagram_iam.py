@@ -29,17 +29,26 @@ def _listed(value):
     return sorted([value] if isinstance(value, str) else value)
 
 
-def _shape(policy, grants):
-    # Canonical policy with the expected grants removed, so any other difference stops the apply.
+def _statements(policy):
     doc = json.loads(policy) if isinstance(policy, str) else dict(policy)
     statements = doc.get("Statement", [])
+    return doc, [dict(s) for s in ([statements] if isinstance(statements, dict) else statements)]
+
+
+def _plain_read(statement):
+    return (statement.get("Effect") == "Allow" and set(statement) <= {"Effect", "Action", "Resource"}
+            and _listed(statement.get("Action", [])) == ["ssm:GetParameter"])
+
+
+def _shape(policy, grants):
+    # Canonical policy with the expected grants removed, so any other difference stops the apply.
+    doc, statements = _statements(policy)
     kept = []
-    for statement in [statements] if isinstance(statements, dict) else statements:
-        statement = dict(statement)
+    for statement in statements:
         for key in ("Action", "Resource"):
             if key in statement:
                 statement[key] = _listed(statement[key])
-        if statement.get("Action") == ["ssm:GetParameter"] and "Resource" in statement:
+        if _plain_read(statement) and "Resource" in statement:
             statement["Resource"] = [r for r in statement["Resource"] if r not in grants]
             if not statement["Resource"]:
                 continue
@@ -49,11 +58,14 @@ def _shape(policy, grants):
 
 
 def _granted(policy):
-    doc = json.loads(policy) if isinstance(policy, str) else policy
-    statements = doc.get("Statement", [])
+    # Grants only count from unconditional Allow statements, and any Deny touching SSM voids them.
+    _, statements = _statements(policy)
+    if any(s.get("Effect") != "Allow" and any(a == "*" or a.startswith("ssm:") for a in _listed(s.get("Action", s.get("NotAction", []))))
+           for s in statements):
+        return set()
     found = set()
-    for statement in [statements] if isinstance(statements, dict) else statements:
-        if _listed(statement.get("Action", [])) == ["ssm:GetParameter"] and statement.get("Effect") == "Allow":
+    for statement in statements:
+        if _plain_read(statement):
             found.update(_listed(statement.get("Resource", [])))
     return found
 
@@ -61,30 +73,34 @@ def _granted(policy):
 def check(changes, stack):
     """Return the IAM policy change to apply, None when already applied; stop on anything else."""
     spec = STACKS[stack]
-    found = None
+    targets = [item for item in changes if item.get("mode") == "managed" and item.get("address") == spec["address"]]
+    if len(targets) != 1:
+        raise SystemExit(f"STOP: {stack} plan does not contain exactly one {spec['address']}")
     for item in changes:
-        if item.get("mode") != "managed":
-            continue
         actions = item["change"]["actions"]
-        if actions == ["no-op"]:
+        if item.get("mode") != "managed" or actions == ["no-op"]:
             continue
         if item["address"] != spec["address"] or actions != ["update"]:
             raise SystemExit(f"STOP: {stack} plan has an unexpected change: {item['address']} {','.join(actions)}")
-        before, after = item["change"].get("before") or {}, item["change"].get("after") or {}
-        if not isinstance(after.get("policy"), str) or not isinstance(before.get("policy"), str):
-            raise SystemExit(f"STOP: {stack} policy is not fully known in the plan")
-        if any(before.get(k) != after.get(k) for k in set(before) | set(after) if k != "policy"):
-            raise SystemExit(f"STOP: {stack} plan changes more than the policy document")
-        if _shape(before["policy"], spec["grants"]) != _shape(after["policy"], spec["grants"]):
-            raise SystemExit(f"STOP: {stack} policy differs from the live policy beyond the Instagram read")
-        if not spec["grants"] <= _granted(after["policy"]):
-            raise SystemExit(f"STOP: {stack} plan does not grant the expected Instagram names")
-        found = {"role": after.get("role"), "name": after.get("name")}
-    return found
+    item = targets[0]
+    before, after = item["change"].get("before") or {}, item["change"].get("after") or {}
+    if not isinstance(after.get("policy"), str):
+        raise SystemExit(f"STOP: {stack} policy is not fully known in the plan")
+    if not spec["grants"] <= _granted(after["policy"]):
+        raise SystemExit(f"STOP: {stack} plan does not grant the expected Instagram names")
+    if item["change"]["actions"] == ["no-op"]:
+        return None
+    if not isinstance(before.get("policy"), str):
+        raise SystemExit(f"STOP: {stack} live policy is missing from the plan")
+    if any(before.get(k) != after.get(k) for k in set(before) | set(after) if k != "policy"):
+        raise SystemExit(f"STOP: {stack} plan changes more than the policy document")
+    if _shape(before["policy"], spec["grants"]) != _shape(after["policy"], spec["grants"]):
+        raise SystemExit(f"STOP: {stack} policy differs from the live policy beyond the Instagram read")
+    return {"role": after.get("role"), "name": after.get("name")}
 
 
 def _terraform(binary, module, env, *cmd):
-    p = subprocess.run([binary, *cmd], cwd=module, env=env, capture_output=True, text=True)
+    p = subprocess.run([binary, *cmd], cwd=module, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if p.returncode:
         # Plan and state output can hold secrets from other resources; show only error titles.
         titles = [line.strip() for line in (p.stderr + p.stdout).splitlines() if line.strip().startswith("Error:")]
@@ -99,9 +115,12 @@ def main():
     binary = shutil.which("terraform")
     if not binary:
         raise SystemExit("STOP: install Terraform 1.13.x")
-    version = json.loads(subprocess.run([binary, "version", "-json"], capture_output=True, text=True).stdout or "{}").get("terraform_version", "")
+    version = json.loads(subprocess.run([binary, "version", "-json"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout or "{}").get("terraform_version", "")
     if not version.startswith("1.13."):
         raise SystemExit("STOP: Terraform 1.13.x required; found " + (version or "unknown"))
+    overrides = [str(f.relative_to(ROOT)) for stack in STACKS for f in (ROOT / stack).glob("*override.tf*")]
+    if overrides:
+        raise SystemExit("STOP: remove leftover override files first: " + ", ".join(overrides))
     import boto3
     session = boto3.Session(region_name=REGION)
     identity = session.client("sts").get_caller_identity()
@@ -115,7 +134,7 @@ def main():
     destinations = [x["modelArn"] for x in profile.get("models", [])]
     if profile.get("status") != "ACTIVE" or not destinations or not all(x.endswith("::foundation-model/amazon.nova-micro-v1:0") for x in destinations):
         raise SystemExit("STOP: Nova Micro inference profile unavailable")
-    base = {k: v for k, v in os.environ.items() if not k.startswith(("TF_VAR_", "TF_CLI_ARGS", "TF_LOG"))}
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("TF_VAR_", "TF_CLI_ARGS", "TF_LOG", "TF_WORKSPACE", "TF_DATA_DIR"))}
     base.update(AWS_REGION=REGION, AWS_DEFAULT_REGION=REGION, TF_IN_AUTOMATION="1", TF_VAR_account_id=ACCOUNT)
     inputs = {
         "nick-fury": dict(TF_VAR_api_id="p42hd7ku10", TF_VAR_client_id="6bdf9208s7ck2oefk0uben2qoc", TF_VAR_authorizer_id=UNUSED,
@@ -130,7 +149,8 @@ def main():
             module, env = ROOT / stack, {**base, **inputs[stack]}
             backend = Path(tmp) / f"{stack}.s3.tfbackend"
             backend.write_text("\n".join((f"bucket = {json.dumps(BUCKET)}", f"key = \"terraform/{stack}/terraform.tfstate\"",
-                                          f"region = {json.dumps(REGION)}", "encrypt = true", "use_lockfile = true")) + "\n")
+                                          f"region = {json.dumps(REGION)}", "encrypt = true", "use_lockfile = true")) + "\n"
+                               + (f"allowed_account_ids = [{json.dumps(ACCOUNT)}]\n" if stack == "friday-next" else ""))
             plan = str(Path(tmp) / f"{stack}.tfplan")
             _terraform(binary, module, env, "init", "-input=false", "-reconfigure", "-no-color", "-backend-config=" + str(backend))
             _terraform(binary, module, env, "plan", "-input=false", "-no-color", "-target=" + spec["address"], "-out=" + plan)

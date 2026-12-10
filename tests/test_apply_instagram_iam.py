@@ -65,6 +65,20 @@ class ApplyInstagramIam(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "more than the policy"):
             iam.check([change("aws_iam_role_policy.chat", policy(LOGS), policy(LOGS, CHAT), role="other")], "friday-next")
 
+    def test_deny_or_condition_on_the_read_stops(self):
+        deny = {"Effect": "Deny", "Action": "ssm:GetParameter", "Resource": SSM + "instagram/access-token"}
+        with self.assertRaisesRegex(SystemExit, "expected Instagram names"):
+            iam.check([change("aws_iam_role_policy.chat", policy(LOGS), policy(LOGS, CHAT, deny))], "friday-next")
+        conditional = dict(CHAT, Condition={"Bool": {"aws:SecureTransport": "true"}})
+        with self.assertRaisesRegex(SystemExit, "expected Instagram names"):
+            iam.check([change("aws_iam_role_policy.chat", policy(LOGS), policy(LOGS, conditional))], "friday-next")
+
+    def test_empty_plan_or_ungranted_no_op_stops(self):
+        with self.assertRaisesRegex(SystemExit, "exactly one"):
+            iam.check([], "friday-next")
+        with self.assertRaisesRegex(SystemExit, "expected Instagram names"):
+            iam.check([change("aws_iam_role_policy.chat", policy(LOGS), policy(LOGS), actions=("no-op",))], "friday-next")
+
     def test_grants_match_terraform(self):
         for stack, spec in iam.STACKS.items():
             name = spec["address"].split(".")[1]
