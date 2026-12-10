@@ -170,8 +170,9 @@ Checked by `friday-next/test_connect_health.py` (`LegacyNames`) on every CI run.
 
 All other names the Lambdas read (`youtube/oauth`, `instagram/access-token`, `calendly/read-token`,
 `gmail/send-oauth`, `hubspot/*`, `publora/secure-key`, `gemini/api-key`, `linkedin/analytics-token`) are
-current. The `friday-next` role currently has no SSM grant, so analytics shows `runtime_permission_missing`
-until the separately reviewed IAM change is applied (see the last section).
+current. The `friday-next` role has the two Instagram grants. YouTube, Publora and Calendly grants are
+in Terraform and show `runtime_permission_missing` until the reviewed IAM change is applied (see the last
+section).
 
 ## Renewals
 
@@ -319,41 +320,34 @@ These statements are present, in Terraform awaiting `terraform apply`, or propos
   in Terraform; it stays live until that stack is applied.
 - Sales worker (role outside this repository): `instagram/access-token` allowed (checked with
   `aws iam simulate-principal-policy`, 10 Dec 2026).
-- Hawkeye (`nick-fury/hawkeye.tf`): `instagram/access-token` in Terraform, awaiting apply.
+- Hawkeye (`nick-fury/hawkeye.tf`): `instagram/access-token`. Present (applied; baseline c52697e).
   `youtube/oauth` is still only proposed in `ACTIVATION_RUNBOOK.md` section 3C.
 - FRIDAY chat role (`friday-next/main.tf`, `launchlayer-friday-next`): `instagram/access-token` and
-  `instagram/token-meta` in Terraform, awaiting apply.
+  `instagram/token-meta` present. `youtube/oauth`, `publora/secure-key` and `calendly/read-token` are in
+  Terraform, awaiting apply. `linkedin/analytics-token` is added when LinkedIn approves the request.
 - Daredevil worker: `gmail/send-oauth`, `calendly/read-token`. Proposed in `ACTIVATION_RUNBOOK.md`
   section 3B.
+
+Capability note: the chat Lambda can now read credentials that could publish (the YouTube token carries
+upload scopes, the Publora key can create posts, and the Instagram token publishes). Only the analytics
+code stops it from doing so, and that code is read-only and runs only with `ANALYTICS_LIVE_ENABLED=true`.
 
 Reading a credential does not act on it: Hawkeye publishes only when autonomy and its channel flags are
 on, and FRIDAY collects analytics only with `ANALYTICS_LIVE_ENABLED=true`. Both stay off.
 
-Apply only these two policies with `python bootstrap/apply_instagram_iam.py` (plan only), then the
-same command with `--apply`. It plans each stack targeted at its one IAM policy and stops unless the
-only change is the Instagram read, so Lambda code and other resources are never touched.
+Apply only these policies with `python bootstrap/apply_instagram_iam.py` (plan only), then the same
+command with `--apply`. It plans each stack targeted at its one IAM policy and stops unless the only
+change is the listed read grants, so Lambda code and other resources are never touched.
 
 After that apply, bump `INFRA_BASELINE` in
 `bootstrap/avengers_cd.py` in a follow-up PR; until then Avengers code releases stop with
 `infrastructure differs from approved deployed baseline`.
 
-The rest of the analytics collector's names are still missing from the FRIDAY chat role. Add them to
-`aws_iam_role_policy.chat` in `friday-next/main.tf` when live analytics is approved:
+The analytics collector's other names (`youtube/analytics-oauth`, `linkedin/analytics-token`) are not
+granted: the first is a legacy fallback and the second does not exist until LinkedIn approves. Without
+a grant, the cards show `not_connected · runtime_permission_missing`. Both cases are safe.
 
-```hcl
-{ Effect = "Allow", Action = "ssm:GetParameter", Resource = [
-  "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/youtube/oauth",
-  "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/youtube/analytics-oauth",
-  "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/instagram/access-token",
-  "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/instagram/token-meta",
-  "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/linkedin/analytics-token",
-  "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/publora/secure-key",
-  "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/calendly/read-token"
-] }
-```
-
-Without it, the cards show `not_connected · runtime_permission_missing`, and the expiry warning is
-skipped. Both outcomes are safe. The person running the helper needs `sts:GetCallerIdentity`,
+The person running `scripts/connect_credentials.py` needs `sts:GetCallerIdentity`,
 `ssm:DescribeParameters`, `ssm:GetParameter` (only on the String `token-meta`) and `ssm:PutParameter`
 on the five names. They also need `kms:Encrypt` on the AWS-managed `aws/ssm` key, which an
 administrator login already has.
