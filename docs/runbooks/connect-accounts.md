@@ -329,7 +329,11 @@ These statements are present, in Terraform awaiting `terraform apply`, or propos
 Reading a credential does not act on it: Hawkeye publishes only when autonomy and its channel flags are
 on, and FRIDAY collects analytics only with `ANALYTICS_LIVE_ENABLED=true`. Both stay off.
 
-After the reviewed `terraform apply` of `nick-fury/` and `friday-next/`, bump `INFRA_BASELINE` in
+Apply only these two policies with `python bootstrap/apply_instagram_iam.py` (plan only), then the
+same command with `--apply`. It plans each stack targeted at its one IAM policy and stops unless the
+only change is the Instagram read, so Lambda code and other resources are never touched.
+
+After that apply, bump `INFRA_BASELINE` in
 `bootstrap/avengers_cd.py` in a follow-up PR; until then Avengers code releases stop with
 `infrastructure differs from approved deployed baseline`.
 
