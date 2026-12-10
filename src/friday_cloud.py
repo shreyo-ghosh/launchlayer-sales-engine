@@ -728,6 +728,7 @@ def handler(event, context):
             ig = (instagram, token, actor)
             data["instagram_status"] = instagram.observe(token, actor, data["posts"], now, reserve, youtube.answer)
         except PermissionError:
+            ig = None
             data["instagram_status"] = "Instagram is handled by the Avengers. Legacy Instagram replies and Reels are off."
         except Exception:
             data["instagram_status"] = "Instagram native review unavailable. Check Meta access."

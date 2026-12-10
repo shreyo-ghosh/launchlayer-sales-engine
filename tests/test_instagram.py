@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import sys
@@ -43,6 +44,20 @@ class LegacyInstagramOff(unittest.TestCase):
                 ig.api(UNIFIED, "17/replies", payload={"message": "hi"})
             with self.assertRaises(PermissionError):
                 ig.api(UNIFIED, ig.ACCOUNT_ID + "/media_publish", payload={"creation_id": "1"})
+        seen = []
+
+        def urlopen(req, timeout=None):
+            seen.append((req.full_url, req.get_method()))
+            return io.BytesIO(b'{"id": "17841476097716229", "username": "launchlayer.tech"}')
+        with patch.object(ig, "urlopen", urlopen):
+            self.assertEqual(ig.verify(UNIFIED), ig.ACCOUNT_ID)
+        self.assertEqual(seen, [("https://graph.facebook.com/v25.0/17841476097716229?fields=id%2Cusername", "GET")])
+
+    def test_rule_is_disabled_and_token_grant_removed_in_terraform(self):
+        tf = (Path(__file__).resolve().parents[1] / "infra" / "friday.tf").read_text()
+        rule = tf[tf.index('resource "aws_cloudwatch_event_rule" "review"'):]
+        self.assertIn('state = "DISABLED"', rule[:rule.index("\n}")])
+        self.assertNotIn("instagram/access-token", tf)
 
 
 class Instagram(unittest.TestCase):

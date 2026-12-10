@@ -275,8 +275,11 @@ Avengers CD workflow. Its scheduled review replies to comments and can publish R
 autonomy flag, so its Instagram step is off unless `LEGACY_INSTAGRAM_ENABLED=true` (not set anywhere),
 `src/instagram.py` refuses writes with a `graph.facebook.com` credential, `infra/friday.tf` no longer
 grants it the Instagram token, and its review schedule is `DISABLED`. These take effect in AWS only when
-that Terraform stack is applied. The copy live today predates schema 2: given a JSON value its
-Instagram step fails closed and posts nothing.
+that Terraform stack is applied; until then the live rule `launchlayer-friday` stays `ENABLED`
+(`cron(0 3,8,14 * * ? *)`, checked 10 Dec 2026). Disabling it stops every legacy `review` run, not only
+Instagram: legacy YouTube replies, Publora replenishment, Calendly and HubSpot sync, the budget summary
+and the `friday#manager` snapshot refresh. The copy live today predates schema 2: given a JSON value
+its Instagram step fails closed and posts nothing.
 
 The sales worker `launchlayer-sales-dev-worker` (source not in this repository) includes
 `instagram_review.py`, a read-only report that sends the stored value as a raw `Bearer` token to
