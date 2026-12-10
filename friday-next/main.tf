@@ -314,3 +314,33 @@ resource "aws_lambda_permission" "signup" {
   source_arn     = aws_cognito_user_pool.friday.arn
   source_account = var.account_id
 }
+
+# Daily unattended check: GitHub Actions (main branch only) may invoke only the chat collector.
+data "aws_iam_openid_connect_provider" "github" {
+  url = "https://token.actions.githubusercontent.com"
+}
+
+resource "aws_iam_role" "analytics_verify" {
+  name = "launchlayer-friday-analytics-verify"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Federated = data.aws_iam_openid_connect_provider.github.arn }
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Condition = { StringEquals = {
+        "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+        "token.actions.githubusercontent.com:sub" = "repo:shreyo-ghosh@90380532/launchlayer-sales-engine@1486013292:ref:refs/heads/main"
+      } }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "analytics_verify" {
+  name = "invoke-analytics-collector"
+  role = aws_iam_role.analytics_verify.id
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.chat.arn }]
+  })
+}
