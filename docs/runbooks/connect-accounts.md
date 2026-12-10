@@ -309,9 +309,9 @@ report fails (nothing is posted). It also cannot work with an Instagram Login to
 - Private replies (`POST /<IG_ID>/messages`, `recipient.comment_id`):
   <https://developers.facebook.com/docs/instagram-platform/private-replies>
 
-## IAM the Lambdas need for these names (review only, not applied)
+## IAM the Lambdas need for these names
 
-No Terraform was changed. These statements are already present or already proposed:
+These statements are present, in Terraform awaiting `terraform apply`, or proposed:
 
 - Captain America (`nick-fury/captain_america.tf`): `youtube/oauth`, `instagram/access-token`. Present.
 - Vision (`nick-fury/vision.tf`) and legacy manager (`infra/friday.tf`): `calendly/read-token` (and
@@ -319,12 +319,22 @@ No Terraform was changed. These statements are already present or already propos
   in Terraform; it stays live until that stack is applied.
 - Sales worker (role outside this repository): `instagram/access-token` allowed (checked with
   `aws iam simulate-principal-policy`, 10 Dec 2026).
-- Hawkeye: `youtube/oauth`, `instagram/access-token`. Proposed in `ACTIVATION_RUNBOOK.md` section 3C.
+- Hawkeye (`nick-fury/hawkeye.tf`): `instagram/access-token` in Terraform, awaiting apply.
+  `youtube/oauth` is still only proposed in `ACTIVATION_RUNBOOK.md` section 3C.
+- FRIDAY chat role (`friday-next/main.tf`, `launchlayer-friday-next`): `instagram/access-token` and
+  `instagram/token-meta` in Terraform, awaiting apply.
 - Daredevil worker: `gmail/send-oauth`, `calendly/read-token`. Proposed in `ACTIVATION_RUNBOOK.md`
   section 3B.
 
-Still missing: the FRIDAY chat role (`launchlayer-friday-next`, used by the analytics collector). Add
-this to `aws_iam_role_policy.chat` in `friday-next/main.tf` when live analytics is approved:
+Reading a credential does not act on it: Hawkeye publishes only when autonomy and its channel flags are
+on, and FRIDAY collects analytics only with `ANALYTICS_LIVE_ENABLED=true`. Both stay off.
+
+After the reviewed `terraform apply` of `nick-fury/` and `friday-next/`, bump `INFRA_BASELINE` in
+`bootstrap/avengers_cd.py` in a follow-up PR; until then Avengers code releases stop with
+`infrastructure differs from approved deployed baseline`.
+
+The rest of the analytics collector's names are still missing from the FRIDAY chat role. Add them to
+`aws_iam_role_policy.chat` in `friday-next/main.tf` when live analytics is approved:
 
 ```hcl
 { Effect = "Allow", Action = "ssm:GetParameter", Resource = [
