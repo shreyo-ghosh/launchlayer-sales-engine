@@ -121,9 +121,24 @@ def followups(crm,mailbox,now):
             subject=row["subject"]
             if not subject.lower().startswith("re:"):subject="Re: "+subject
             body=sig.append("Hi, following up on our previous discussion about LaunchLayer's Cloud and DevOps services. If the requirement is still active, would a short scope discussion be useful? If this is not relevant, please let me know and I won't follow up.")
-            drafts.append({"recipient":email,"subject":subject,"body":body,"thread_id":item["thread_id"],"prior_message_id":item["provider_id"],"state":"REVIEW_REQUIRED_NOT_SENDABLE"})
+            drafts.append({"contact_id":item["contact_id"],"recipient":email,"subject":subject,"body":body,"thread_id":item["thread_id"],"prior_message_id":item["provider_id"],"state":"REVIEW_REQUIRED_NOT_SENDABLE"})
         except Exception:held+=1
     return {"state":"REVIEW_ONLY","drafts":drafts,"held":held}
+
+def inbound_replies(crm,now,limit=10):
+    """Contacts whose latest recorded activity is an inbound reply from the last 7 days; review only."""
+    try:data,rev=crm.read()
+    except Exception:return []
+    if not rev:return []
+    latest={}
+    for a in data["activities"].values():
+        try:
+            at=datetime.fromisoformat(a["at"]);cid=a["contact_id"]
+            if at.utcoffset() is None:continue
+        except (KeyError,TypeError,ValueError):continue
+        if cid not in latest or at>latest[cid][0]:latest[cid]=(at,a.get("direction"))
+    due=sorted(((at,cid) for cid,(at,direction) in latest.items() if direction=="INBOUND" and timedelta(0)<=now-at<=timedelta(days=7)),reverse=True)
+    return [{"priority":0,"kind":"INBOUND_REPLY","source":"native_crm","next_action":"REVIEW_INBOUND_REPLY","ref":cid,"send_authorized":False} for _,cid in due[:limit]]
 
 def bounded_request(seconds=180,clock=time.monotonic,request=o.request_json):
     deadline=clock()+seconds
@@ -182,7 +197,7 @@ def tick(table,ledger,ssm,owner,*,confirm_sync=False,execute_approved=False,cloc
                         autonomy["enrichment"]=crm.enrich_companies(cands,confirm=True)
         except Exception:
             autonomy["error"]="HELD"
-    queue=[]
+    queue=inbound_replies(crm,now)
     for item in follow.get("drafts",[]):
         queue.append({"priority":1,"kind":"DUE_FOLLOWUP","source":"native_crm","next_action":"REVIEW_FOLLOWUP_DRAFT","ref":item.get("contact_id") or item.get("thread_id"),"send_authorized":False})
     for item in proposals.get("items",[]):
