@@ -148,8 +148,10 @@ as `not_connected · runtime_permission_missing`. Both cases are safe.
 
 ```hcl
 # aws_lambda_function.chat → environment.variables
-ANALYTICS_LIVE_ENABLED = "true"          # anything else = off (code default)
-ANALYTICS_OWNER        = "user#<sub>"    # same value as NATIVE_CRM_OWNER on launchlayer-daredevil
+# Set by deploy_friday_next.py from the ANALYTICS_OWNER shell variable (never committed):
+# ANALYTICS_LIVE_ENABLED = "true" only when an owner is supplied; otherwise "false" and empty.
+# ANALYTICS_OWNER must equal NATIVE_CRM_OWNER on launchlayer-daredevil.
+# Redeploying with analytics on and no owner stops; pass --analytics-off to switch it off on purpose.
 
 resource "aws_cloudwatch_event_rule" "analytics" {
   name                = "launchlayer-friday-analytics"

@@ -129,6 +129,7 @@ def assert_environment(before,after,unknown,owner):
             mismatch=bool(owner) or key in old  # missing is fine only when off and never set
         if mismatch:
             raise SystemExit("STOP: analytics environment does not match the owner supplied at apply time")
+    return dict(new)
 
 
 def verify_owner(owner,daredevil_config):
@@ -140,16 +141,16 @@ def verify_owner(owner,daredevil_config):
         raise SystemExit("STOP: ANALYTICS_OWNER does not match the live Daredevil owner")
 
 
-def expected_settings(before,owner):
-    # Pre-apply settings, with only the two analytics variables set from the supplied owner.
+def expected_after_apply(before,planned_env):
+    # Pre-apply settings with the environment replaced by exactly the variables the plan allowed.
     out=json.loads(json.dumps(function_settings(before)))
-    env=dict(out.get("Environment") or {})
-    env["Variables"]={**(env.get("Variables") or {}),**expected_analytics_env(owner)}
-    out["Environment"]=env
+    out["Environment"]={"Variables":dict(planned_env)}
     return out
 
 
 def assert_code_only(change,owner=""):
+    """Return the planned environment variables (what the chat Lambda will have after apply)."""
+    planned_env=None
     before=change["before"];after=change["after"];unknown=change.get("after_unknown") or {}
     package_fields={"filename","source_code_hash"}
     computed={"last_modified","code_sha256","source_code_size","version","qualified_arn","qualified_invoke_arn","signing_job_arn","signing_profile_version_arn","architectures","ephemeral_storage","logging_config","tracing_config"}
@@ -161,7 +162,7 @@ def assert_code_only(change,owner=""):
             continue
         u=unknown.get(k,False)
         if k=="environment":
-            assert_environment(before.get(k),after.get(k),u,owner)
+            planned_env=assert_environment(before.get(k),after.get(k),u,owner)
             continue
         if known_difference(before.get(k),after.get(k),u):
             raise SystemExit("STOP: unexpected FRIDAY configuration field "+k)
@@ -169,6 +170,9 @@ def assert_code_only(change,owner=""):
             # An empty nested unknown map/list is not an unknown value.
             if has_unknown(u):
                 raise SystemExit("STOP: unresolved FRIDAY configuration field "+k)
+    if planned_env is None:
+        raise SystemExit("STOP: FRIDAY environment was not checked")
+    return planned_env
 
 
 def main():
@@ -176,6 +180,7 @@ def main():
     parser.add_argument("--apply", action="store_true",
                         help="Apply the validated isolated plan without interactive confirmation")
     parser.add_argument("--executive", action="store_true", help="Update existing FRIDAY chat package and policy; never deploy standalone Spider-Man")
+    parser.add_argument("--analytics-off", action="store_true", help="Explicitly switch live analytics off (required when it is on and no ANALYTICS_OWNER is given)")
     args = parser.parse_args()
     if not args.executive:
         raise SystemExit("STOP: use --executive for this revision; standalone content deployment is superseded")
@@ -249,6 +254,10 @@ def main():
     owner=env["TF_VAR_analytics_owner"]
     if owner:
         verify_owner(owner,fn.get_function_configuration(FunctionName="launchlayer-daredevil"))
+    live_on=((chat_before.get("Environment") or {}).get("Variables") or {}).get("ANALYTICS_LIVE_ENABLED")=="true"
+    if live_on and not owner and not args.analytics_off:
+        # Redeploying without the owner would silently switch live analytics off; make that an explicit choice.
+        raise SystemExit("STOP: live analytics is on; supply ANALYTICS_OWNER, or pass --analytics-off to switch it off")
     with tempfile.TemporaryDirectory(prefix="friday-private-") as directory, preserve_identity():
         plan = str(Path(directory) / "preview.tfplan")
         backend=Path(directory)/"friday.s3.tfbackend"
@@ -281,9 +290,10 @@ def main():
         if unexpected:
             print("SAFE PLAN BLOCKERS:",json.dumps([{"resource":a,"actions":v} for a,v in unexpected]),flush=True)
             raise SystemExit("STOP: unexpected plan changes; share only PLAN CHANGE and SAFE PLAN BLOCKERS lines")
+        planned_env=None
         for item in doc.get("resource_changes",[]):
             if item.get("address")=="aws_lambda_function.chat" and item["change"]["actions"]==["update"]:
-                assert_code_only(item["change"],owner)
+                planned_env=assert_code_only(item["change"],owner)
         print("PASS: plan limited to FRIDAY chat code and chat policy; Cognito and signup unchanged",flush=True)
         if not args.apply:
             print("PLAN ONLY. No resources changed.")
@@ -294,7 +304,9 @@ def main():
         # Only explicitly approved public client configuration fields.
         print("PUBLIC_BROWSER_CONFIG="+json.dumps({k:config[k] for k in ("domain","client_id","endpoint","redirect")}))
         current=fn.get_function_configuration(FunctionName="launchlayer-friday-next")
-        if function_settings(current)!=expected_settings(chat_before,owner):
+        # Without a chat update the runtime settings must be exactly the pre-apply ones.
+        expected=function_settings(chat_before) if planned_env is None else expected_after_apply(chat_before,planned_env)
+        if function_settings(current)!=expected:
             raise SystemExit("STOP: FRIDAY runtime settings differ after apply; inspect privately")
         signup_after=fn.get_function_configuration(FunctionName="launchlayer-friday-next-signup")
         if function_settings(signup_after)!=function_settings(signup_before) or signup_after.get("CodeSha256")!=signup_before.get("CodeSha256"):

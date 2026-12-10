@@ -159,15 +159,27 @@ class AnalyticsEnvironmentGuardTests(unittest.TestCase):
             with self.subTest(config=config),self.assertRaises(SystemExit) as caught:
                 self.release.verify_owner(self.OWNER,config)
             self.assertNotIn(self.OWNER,str(caught.exception))
-    def test_post_apply_settings_allow_only_the_analytics_switch(self):
+    def test_post_apply_settings_allow_only_the_planned_environment(self):
         before={"FunctionName":"f","Handler":"chat.handler","Timeout":25,"MemorySize":128,"Environment":{"Variables":dict(self.BASE)},"CodeSha256":"x"}
-        expected=self.release.expected_settings(before,self.OWNER)
-        applied={**before,"Environment":{"Variables":self.on()},"CodeSha256":"y"}
+        planned=self.on()
+        expected=self.release.expected_after_apply(before,planned)
+        applied={**before,"Environment":{"Variables":dict(planned)},"CodeSha256":"y"}
         self.assertEqual(self.release.function_settings(applied),expected)
-        drift={**applied,"Environment":{"Variables":self.on(CLIENT_ID="changed")}}
-        self.assertNotEqual(self.release.function_settings(drift),expected)
+        # Pre-apply Environment Error must not leak into the expected settings.
+        errored={**before,"Environment":{"Variables":dict(self.BASE),"Error":{"ErrorCode":"X"}}}
+        self.assertEqual(self.release.function_settings({**applied}),self.release.expected_after_apply(errored,planned))
+        self.assertNotEqual(self.release.function_settings({**applied,"Environment":{"Variables":self.on(CLIENT_ID="changed")}}),expected)
         self.assertNotEqual(self.release.function_settings({**applied,"Timeout":30}),expected)
-        self.assertEqual(self.release.function_settings(before)["Environment"]["Variables"],self.BASE)
+        self.assertNotIn("Error",expected["Environment"])
+    def test_no_owner_post_apply_matches_when_absent(self):
+        before={"FunctionName":"f","Handler":"chat.handler","Environment":{"Variables":dict(self.BASE)}}
+        planned=self.release.assert_code_only(self.change(dict(self.BASE)),"")
+        applied={**before,"Environment":{"Variables":dict(self.BASE)}}
+        self.assertEqual(self.release.function_settings(applied),self.release.expected_after_apply(before,planned))
+    def test_assert_code_only_returns_the_planned_variables(self):
+        planned=self.release.assert_code_only(self.change(self.on()),self.OWNER)
+        self.assertEqual(planned["ANALYTICS_OWNER"],self.OWNER);self.assertEqual(planned["ANALYTICS_LIVE_ENABLED"],"true")
+
     def test_terraform_does_not_commit_an_owner(self):
         source=(Path(__file__).resolve().parent/"main.tf").read_text()
         self.assertRegex(source,r'variable "analytics_owner" \{\s+type\s+= string\s+default = ""')
