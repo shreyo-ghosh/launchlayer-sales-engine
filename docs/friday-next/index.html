@@ -162,8 +162,8 @@
    <div class="grid2">
     <div class="field"><label for="packTopic">Topic</label><input id="packTopic" maxlength="100" autocomplete="off" placeholder="e.g. NAT gateway bill shock"><p class="err" id="packTopic-err"></p></div>
     <div class="field"><label for="packOffer">What are you offering?</label><select id="packOffer"><option value="r5-cost-assessment">Cloud cost assessment</option><option value="r5-partner-pilot">Agency partner pilot</option></select></div>
-    <div class="field"><label for="packSymptom">The problem people notice</label><textarea id="packSymptom" rows="2" maxlength="240" placeholder="e.g. AWS bill jumped 40% with no new traffic"></textarea><p class="err" id="packSymptom-err"></p></div>
-    <div class="field"><label for="packProof">Proof from your lab</label><textarea id="packProof" rows="2" maxlength="320" placeholder="e.g. Sandbox test: moving S3 traffic to a gateway endpoint cut NAT charges 92%"></textarea><p class="err" id="packProof-err"></p></div>
+    <div class="field"><label for="packSymptom">The problem people notice</label><textarea id="packSymptom" rows="2" maxlength="240" placeholder="e.g. AWS bill doubled with no new traffic"></textarea><p class="err" id="packSymptom-err"></p></div>
+    <div class="field"><label for="packProof">Proof from your lab</label><textarea id="packProof" rows="2" maxlength="320" placeholder="e.g. Sandbox test: moving S3 traffic to a gateway endpoint removed most NAT charges"></textarea><p class="err" id="packProof-err"></p></div>
     <div class="field"><label for="packKeyword">Instagram DM keyword</label><input id="packKeyword" maxlength="24" autocomplete="off" placeholder="NAT" aria-describedby="packKeyword-hint"><p class="hint" id="packKeyword-hint">People comment this word to get your checklist. 2–24 letters, numbers, - or _.</p><p class="err" id="packKeyword-err"></p></div>
    </div>
    <div class="gate" id="packGate" role="status"></div>
@@ -253,7 +253,7 @@
   <div class="card-head"><h2 id="nickFuryTitle">Mission control · today's AI team plan</h2><button type="button" class="small" id="nickFuryRefresh">Refresh</button></div>
   <p id="nickFuryState" class="muted small" role="status">Waiting for sign-in.</p>
   <div id="nickFuryTasks"></div>
-  <p class="help">Nick Fury assigns the work (nick_fury_status). An assignment is not proof it was done — completion needs accepted evidence.</p>
+  <p class="help">Nick Fury assigns the work each morning. An assignment is not proof it was done — completion needs accepted evidence.</p>
  </section>
  <section class="card" id="thorPanel" aria-labelledby="thorTitle">
   <h2 id="thorTitle">Business health check (Thor)</h2>
@@ -268,7 +268,7 @@
  <section class="card" id="probePanel" aria-labelledby="probeTitle">
   <h2 id="probeTitle">Connection checks</h2>
   <p class="help">Read-only checks that the deployed keys still work. They don't create content or send anything.</p>
-  <div class="row"><button type="button" id="commercialProbe">Check HubSpot &amp; Calendly</button><button type="button" id="contentProbe">Check Gemini</button></div>
+  <div class="row"><button type="button" id="commercialProbe">Check booking connections</button><button type="button" id="contentProbe">Check Gemini</button></div>
   <p id="providerCheckState" class="muted small" role="status">Not checked yet.</p>
   <div id="providerCheckResults"></div>
  </section>
@@ -397,7 +397,7 @@ function friendly(status,msg){
  return 'FRIDAY is temporarily unavailable. Nothing was changed — try again in a minute.';
 }
 async function request(action,data={},token=access){
- if(!['status','history','ask','clear','spiderman_status','executive_status','native_crm_status','native_crm_runtime_status','native_crm_list','native_crm_import_preview','native_crm_import_commit','native_crm_deal_create','native_crm_deal_stage','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive','sales_authorize_send','r5_business_view','r5_leads_preview','r5_leads_commit','r5_proposal_preview','r5_thor_view','r5_refresh_preview','r5_refresh_commit','r5_lead_promote_preview','r5_lead_promote_commit','r5_receipt_preview','r5_receipt_commit','r5_growth_view','r5_growth_snapshot_preview','r5_growth_snapshot_commit','r5_content_pack_create','r5_asset_approve_commit','r5_analytics_view','r5_analytics_refresh','nick_fury_status','nick_fury_provider_probe','nick_fury_recover_content','nick_fury_approve_channel','nick_fury_publish_channel','nick_fury_editorial_revision'].includes(action))throw new ApiError('This action is not available from the dashboard.',0);
+ if(!['status','history','ask','clear','spiderman_status','executive_status','native_crm_status','native_crm_runtime_status','native_crm_list','native_crm_import_preview','native_crm_import_commit','native_crm_deal_create','native_crm_deal_stage','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive','sales_authorize_send','r5_business_view','r5_leads_preview','r5_leads_commit','r5_proposal_preview','r5_thor_view','r5_refresh_preview','r5_refresh_commit','r5_lead_promote_preview','r5_lead_promote_commit','r5_receipt_preview','r5_receipt_commit','r5_growth_view','r5_growth_snapshot_preview','r5_growth_snapshot_commit','r5_content_pack_create','r5_asset_approve_commit','r5_analytics_view','r5_analytics_refresh','nick_fury_status','nick_fury_provider_probe','nick_fury_recover_content','nick_fury_approve_channel','nick_fury_publish_channel','nick_fury_editorial_revision','nick_fury_sync_approved_assets','nick_fury_record_budget_check','nick_fury_reserve_asset'].includes(action))throw new ApiError('This action is not available from the dashboard.',0);
  const fury=action.startsWith('nick_fury_');
  if(!token||Date.now()>=ssoExpiry)throw new ApiError('Your session expired. Please sign in again.',401);
  const body=BARE_ACTIONS.includes(action)?{action}:action==='ask'?{action,message:String(data.message||''),revision:chatRevision}:action==='clear'?{action,confirm:true}:{...data,action};
@@ -418,10 +418,10 @@ async function request(action,data={},token=access){
 
 // ---------- Data store ----------
 const LOADERS={status:'status',executive:'executive_status',fury:'nick_fury_status',spider:'spiderman_status',sales:'sales_read',business:'r5_business_view',crm:'native_crm_list',crmStatus:'native_crm_status',growth:'r5_growth_view',thor:'r5_thor_view',runtime:'native_crm_runtime_status',analytics:'r5_analytics_view'};
-let data={},loadErr={},lastSync=0,renderQueued=false,syncing=false;
+let data={},loadErr={},loadCode={},lastSync=0,renderQueued=false,syncing=false;
 async function load(key,token=access){
- try{const r=await request(LOADERS[key],{},token);if(access!==token)return;data[key]=r;delete loadErr[key]}
- catch(e){if(access!==token)return;loadErr[key]=e.message}
+ try{const r=await request(LOADERS[key],{},token);if(access!==token)return;data[key]=r;delete loadErr[key];delete loadCode[key]}
+ catch(e){if(access!==token)return;loadErr[key]=e.message;loadCode[key]=e.status}
  finally{if(access===token)scheduleRender()}
 }
 async function loadAll(){
@@ -436,6 +436,7 @@ function scheduleRender(){if(renderQueued)return;renderQueued=true;setTimeout(()
 function setStatus(text,kind){const s=el('status');s.textContent=text;s.className='pill '+kind}
 function gate(container,key,loadingMsg){
  if(data[key]!==undefined)return true;
+ if(key==='status'&&loadCode.status>=500){container.replaceChildren(stateBox('empty','FRIDAY has no publishing log for this account yet. New accounts see this until the first scheduled run. If you have used FRIDAY before, try again in a minute.',()=>reload(key)));return false}
  container.replaceChildren(loadErr[key]?stateBox('error',loadErr[key],()=>reload(key)):loadingBox(loadingMsg));
  return false;
 }
@@ -579,21 +580,23 @@ function promoteLead(l){
 function renderDeals(){
  const box=el('dealsList');if(!gate(box,'crm','Loading deals…'))return;
  const c=data.crm;el('newDeal').disabled=c.state!=='OBSERVED'||!c.companies.length;
- if(c.state!=='OBSERVED'){box.replaceChildren(emptyBox('Your CRM records have not been imported yet. Import them under CRM records below to start tracking deals.'));return}
+ if(c.state!=='OBSERVED'){box.replaceChildren(emptyBox('No CRM yet. Start an empty one to add deals by hand, or import your reviewed records under CRM records below.'),h('div',{class:'actions'},button('Start an empty CRM',startCrm,'primary small')));return}
  if(!c.deals.length){box.replaceChildren(emptyBox('No deals yet. Turn a lead into a deal above, or use “Add a deal”.'));return}
  const order={PROPOSAL:0,DISCOVERY:1,QUALIFIED:2,WON:3,LOST:4};
  box.replaceChildren(...[...c.deals].sort((a,b)=>(order[a.stage]??9)-(order[b.stage]??9)).map(d=>{
   const canQuote=['QUALIFIED','DISCOVERY','PROPOSAL'].includes(d.stage)&&CURRENCIES.includes(d.currency);
   return h('article',{class:'item',id:'deal-'+d.id},h('div',{class:'item-head'},h('strong',{text:d.name}),chip(DEAL_STAGE[d.stage]||d.stage,d.stage==='WON'?'ok':d.stage==='LOST'?'':'info')),
    h('p',{class:'meta',text:companyName(d.company_id)+' · '+(d.amount==null?'Value not set':fmtMoney(d.currency,d.amount))+(d.closed_at?' · closed '+fmtWhen(d.closed_at):'')}),
-   h('div',{class:'actions'},DEAL_NEXT[d.stage]?button('Move forward',()=>moveDeal(d),'primary'):null,canQuote?button('Preview a proposal',()=>quoteDeal(d)):null,button('Record a payment',()=>startPayment(d.id))))}));
+   h('div',{class:'actions'},DEAL_NEXT[d.stage]?button('Move forward',()=>moveDeal(d),'primary'):null,canQuote?button('Preview a proposal',()=>quoteDeal(d)):null,button('Record a payment',()=>startPayment(d.id))),
+   !canQuote&&['QUALIFIED','DISCOVERY','PROPOSAL'].includes(d.stage)?h('p',{class:'muted small',text:'Proposals need a deal currency. This deal has none, so add it as a new deal with a currency to price a proposal.'}):null)}));
 }
 function moveDeal(d){
- const next=DEAL_NEXT[d.stage],stage=select(next.map(s=>[s,DEAL_STAGE[s]]),next[0]),note=h('textarea',{rows:3,maxLength:500});
- openSheet('Update “'+d.name+'”',[h('p',{class:'help',text:'Now: '+DEAL_STAGE[d.stage]+'. Record what actually happened so you can trust this later.'}),field('f-stage','New stage',stage),field('f-note','What happened?',note,'At least 12 characters, e.g. “Call on 9 Dec — they want a proposal by Friday”.')],
+ const next=DEAL_NEXT[d.stage],stage=select(next.map(s=>[s,DEAL_STAGE[s]]),next[0]),note=h('textarea',{rows:3,maxLength:500}),setAmount=d.amount==null&&CURRENCIES.includes(d.currency),amount=setAmount?h('input',{inputMode:'decimal',autocomplete:'off',placeholder:'e.g. 150000'}):null;
+ openSheet('Update “'+d.name+'”',[h('p',{class:'help',text:'Now: '+DEAL_STAGE[d.stage]+'. Record what actually happened so you can trust this later.'}),field('f-stage','New stage',stage),field('f-note','What happened?',note,'At least 12 characters, e.g. “Call on 9 Dec — they want a proposal by Friday”.'),setAmount?field('f-amount','Deal value ('+d.currency+'), optional',amount,'This deal has no value yet. Leave blank to keep it unset.'):null,d.amount==null&&!setAmount?h('p',{class:'notice info',text:'This deal has no currency, so its value cannot be set here yet.'}):null],
   [{label:'Save',kind:'primary',busy:'Saving…',run:async()=>{
-   validate([[note,note.value.trim().length>=12,'Describe what happened (at least 12 characters).']]);
-   const token=access;try{await request('native_crm_deal_stage',{revision:data.crm.revision,confirm:true,id:d.id,stage:stage.value,note:note.value.trim()},token)}catch(e){if(e.status===409)await reload('crm');throw e}
+   const amt=amount?cleanMoney(amount.value):'';
+   validate([[note,note.value.trim().length>=12,'Describe what happened (at least 12 characters, now '+note.value.trim().length+').'],...(amount?[[amount,!amt||moneyOk(amt)&&Number(amt)>0,'Enter the deal value as a number above 0, e.g. 150000 (no currency symbol).']]:[])]);
+   const token=access;try{await request('native_crm_deal_stage',{revision:data.crm.revision,confirm:true,id:d.id,stage:stage.value,note:note.value.trim(),...(amt?{amount:amt}:{})},token)}catch(e){if(e.status===409)await reload('crm');throw e}
    if(access!==token)return;sheetBusy=false;closeSheet();toast(d.name+' moved to '+DEAL_STAGE[stage.value]+'.');await reload('crm','business','crmStatus','thor');
   }}]);
 }
@@ -700,7 +703,7 @@ function followSale(it){
 }
 function linkSale(it){
  const contact=h('input',{inputMode:'numeric',autocomplete:'off'}),deal=h('input',{inputMode:'numeric',autocomplete:'off'}),[note,noteBox]=noteField('f-note','Note');
- openSheet('Link to CRM record',[h('p',{class:'help',text:'Optional bookkeeping: note the matching HubSpot record IDs. Nothing is synced.'}),h('div',{class:'grid2'},field('f-contact','Contact ID',contact,'Numbers only.'),field('f-dealid','Deal ID',deal,'Numbers only.')),noteBox],
+ openSheet('Link to CRM record',[h('p',{class:'help',text:'Optional bookkeeping: note the matching record IDs from your old CRM export. Nothing is synced.'}),h('div',{class:'grid2'},field('f-contact','Contact ID',contact,'Numbers only.'),field('f-dealid','Deal ID',deal,'Numbers only.')),noteBox],
   [{label:'Save link',kind:'primary',busy:'Saving…',run:async()=>{const c=contact.value.trim(),d=deal.value.trim(),re=/^([1-9][0-9]{0,18})?$/;validate([[contact,re.test(c)&&(c||d),'Enter at least one ID (numbers only).'],[deal,re.test(d),'Numbers only.'],[note,note.value.trim().length>=12,'Add a note (at least 12 characters).']]);await salesWrite('sales_crm_link',{id:it.id,note:note.value.trim(),confirm:true,contact_id:c,deal_id:d},'CRM link saved.')}}]);
 }
 function stopSale(it){
@@ -746,7 +749,7 @@ el('newDeal').onclick=()=>{
 };
 function renderCrm(){
  const box=el('crmSummary');if(!gate(box,'crmStatus','Loading CRM…'))return;const r=data.crmStatus;
- if(r.state!=='OBSERVED'){box.replaceChildren(emptyBox('Not imported yet. Import your reviewed CRM file below to start tracking deals.'));el('crmImport').open=true;return}
+ if(r.state!=='OBSERVED'){box.replaceChildren(emptyBox('No CRM yet. Start an empty one now, or import your reviewed CRM file below.'),h('div',{class:'actions'},button('Start an empty CRM',startCrm,'primary small')));el('crmImport').open=true;return}
  box.replaceChildren(h('div',{class:'metric-grid'},...[['Companies',r.counts.companies],['Contacts',r.counts.contacts],['Deals',r.counts.deals],['Emails logged',r.counts.activities],['Sent',r.outbound],['Received',r.inbound]].map(([k,v])=>h('div',{},h('span',{text:k}),h('strong',{text:fmtNum(v)})))));
 }
 async function readJsonFile(input,limit){const file=input.files?.[0];validate([[input,!!file&&file.size<=limit,'Choose a JSON file under '+Math.round(limit/1000)+' KB.']]);try{return JSON.parse(await file.text())}catch{setErr(input,'This file is not valid JSON.');throw new FormError('This file is not valid JSON.')}}
@@ -765,6 +768,14 @@ el('crmPreview').onclick=async()=>{
   rows:p=>Object.keys(p.counts).map(k=>[k[0].toUpperCase()+k.slice(1),p.counts[k]+' after import ('+(p.added[k]>=0?'+':'')+p.added[k]+')']),note:'Imported contacts are not permission to send email.',
   done:async()=>{el('crmFile').value='';toast('CRM records imported.');await reload('crm','crmStatus','business','thor')}}));
 };
+
+const EMPTY_CRM={source:'OWNER_REVIEWED',companies:[],contacts:[],deals:[],activities:[]};
+function startCrm(){
+ if(!access)return;
+ return startFlow('Start an empty CRM?',()=>previewCommit({title:'Start an empty CRM?',preview:'native_crm_import_preview',commit:'native_crm_import_commit',payload:{manifest:EMPTY_CRM},label:'Start CRM',
+  rows:p=>Object.keys(p.counts).map(k=>[k[0].toUpperCase()+k.slice(1),String(p.counts[k])]),note:'Creates an empty private CRM so you can turn leads into deals. You can still import reviewed records later.',
+  done:async()=>{toast('CRM started.');await reload('crm','crmStatus','business','thor')}}));
+}
 
 // ---------- Content & Growth ----------
 const SNAP_FIELDS={YouTube:[['subscribers_or_followers','Subscribers','int'],['uploads_90d','Videos published (last 90 days)','int'],['watch_hours_365d','Watch hours (last 365 days)','int'],['shorts_views_90d','Shorts views (last 90 days)','int'],['stayed_to_watch_pct','Shorts: % who stayed to watch','pct'],['avg_viewed_pct','Average % of each video watched','pct'],['qualified_inquiries','Serious enquiries from this channel','int']],
@@ -790,6 +801,19 @@ el('snapForm').onsubmit=async e=>{
   extra:p=>[h('h3',{text:'Your progress after saving'}),platformCard(payload.channel,p.monetization?.[payload.channel]||{},true)],
   done:async()=>{toast(payload.channel+' numbers saved.');await reload('growth','analytics');buildSnapFields()}}));
 };
+const SOURCE_NAME={manual:'numbers you entered',youtube_data_api:'YouTube (live)',instagram_graph_api:'Instagram (live)',linkedin_community_management_api:'LinkedIn (live)',publora_api:'publishing tool (live)'};
+const METRIC_NAME={subscribers_or_followers:'followers',uploads_90d:'uploads',watch_hours_365d:'watch hours',shorts_views_90d:'Shorts views',stayed_to_watch_pct:'stayed to watch',avg_viewed_pct:'average viewed',saves:'saves',shares:'shares',reach:'reach',qualified_inquiries:'enquiries',monetized_streams:'earning streams'};
+function sourceLine(m){
+ if(!m.source)return null;
+ const manual=(m.fields_from_manual||[]).map(k=>METRIC_NAME[k]||k);
+ return h('p',{class:'muted small',text:'Source: '+(SOURCE_NAME[m.source]||m.source)+(manual.length&&m.source!=='manual'?' · entered by you: '+manual.join(', '):'')});
+}
+function youtubeRoute(m){
+ if(m.watch_hours_365d==null&&m.shorts_views_90d==null)return 'Fastest route: not enough numbers yet. Add your watch hours and Shorts views to see which is closer.';
+ if(m.recommended_path==='SHORTS_VIEWS')return 'Fastest route for you: Shorts views.';
+ if(m.recommended_path==='LONG_FORM_WATCH_HOURS')return 'Fastest route for you: longer videos (watch hours).';
+ return 'Fastest route: not enough numbers yet.';
+}
 function platformCard(ch,m,compact){
  const card=h('div',{class:'platform'});
  if(ch==='YouTube'){
@@ -798,17 +822,18 @@ function platformCard(ch,m,compact){
    h('p',{class:'meta',text:m.observed_at?'Numbers from '+fmtWhen(m.observed_at):'No numbers yet'}),
    h('h4',{text:'Step 1 · Fan funding (memberships, Super Thanks)'}),progress('Subscribers',m.subscribers,500,{pct:t1.subs_pct}),progress('Videos in last 90 days',m.uploads_90d,3,{pct:t1.uploads_pct}),progress('Watch hours (12 months)',m.watch_hours_365d,3000,{pct:t1.watch_hours_pct}),h('p',{class:'or',text:'OR'}),progress('Shorts views (90 days)',m.shorts_views_90d,3000000,{pct:t1.shorts_views_pct}),
    h('h4',{text:'Step 2 · Ad revenue (AdSense)'}),progress('Subscribers',m.subscribers,1000,{pct:t2.subs_pct}),progress('Watch hours (12 months)',m.watch_hours_365d,4000,{pct:t2.watch_hours_pct}),h('p',{class:'or',text:'OR'}),progress('Shorts views (90 days)',m.shorts_views_90d,10000000,{pct:t2.shorts_views_pct}));
-  if(!compact){card.append(h('p',{class:'notice info',text:'Fastest route for you: '+(m.recommended_path==='SHORTS_VIEWS'?'Shorts views.':'longer videos (watch hours).')}));const g=m.r10_target_gap||{};
+  if(!compact){card.append(h('p',{class:'notice info',text:youtubeRoute(m)}));const g=m.r10_target_gap||{};
    if(m.stayed_to_watch_pct!=null)card.append(progress('Shorts: stayed to watch (goal 50%)',m.stayed_to_watch_pct,50,{fmt:v=>v+'%'}));if(m.avg_viewed_pct!=null)card.append(progress('Average viewed (goal 85%)',m.avg_viewed_pct,85,{fmt:v=>v+'%'}));
    if(g.stayed_to_watch_initial_50>0||g.avg_viewed_85>0)card.append(h('p',{class:'muted small',text:'Retention gap: '+[g.stayed_to_watch_initial_50>0?g.stayed_to_watch_initial_50+' pts on stayed-to-watch':null,g.avg_viewed_85>0?g.avg_viewed_85+' pts on average viewed':null].filter(Boolean).join(', ')+'. Stronger opening hooks help most.'}))}
  }else if(ch==='Instagram'){
   card.append(h('h3',{},'Instagram',m.viral_benchmark_3pct_met?chip('Shareable content','ok'):chip('Building','info')),h('p',{class:'meta',text:m.observed_at?'Numbers from '+fmtWhen(m.observed_at):'No numbers yet'}),
-   progress('Followers toward 10K (creator tools)',m.followers,10000,{pct:m.creator_10k_pct}),progress('Saves + shares rate (goal 3%)',m.save_share_rate_pct,3,{fmt:v=>v+'%'}),kv([['Reach',fmtNum(m.reach)],['Serious enquiries',fmtNum(m.qualified_inquiries)]]));
+   progress('Followers toward 10K (creator tools)',m.followers,10000,{pct:m.creator_10k_pct}),progress('Saves + shares rate (goal 3%)',m.save_share_rate_pct,3,{fmt:v=>v+'%'}),kv([['Reach',fmtNum(m.reach)],['Saves',fmtNum(m.saves)],['Shares',fmtNum(m.shares)],['Serious enquiries',fmtNum(m.qualified_inquiries)]]));
  }else{
-  card.append(h('h3',{},'LinkedIn',chip('Can earn from day 1','ok')),h('p',{class:'meta',text:m.observed_at?'Numbers from '+fmtWhen(m.observed_at):'No numbers yet'}),
-   h('p',{class:'muted small',text:'LinkedIn earns through your services, so enquiries and cash matter more than follower count.'}),kv([['Followers',fmtNum(m.followers)],['Reach',fmtNum(m.reach)],['Serious enquiries',fmtNum(m.qualified_inquiries)],compact?null:['Cash received (all channels)',cashText(m.verified_cash)]].filter(Boolean)));
+  card.append(h('h3',{},'LinkedIn',m.day1_monetization_ready===false?chip('Not ready yet','info'):chip('Can earn from day 1','ok')),h('p',{class:'meta',text:m.observed_at?'Numbers from '+fmtWhen(m.observed_at):'No numbers yet'}),
+   h('p',{class:'muted small',text:'LinkedIn earns through your services, so enquiries and cash matter more than follower count.'}),kv([['Followers',fmtNum(m.followers)],['Reach',fmtNum(m.reach)],compact?null:['Saves',fmtNum(m.saves)],compact?null:['Shares',fmtNum(m.shares)],['Serious enquiries',fmtNum(m.qualified_inquiries)],compact?null:['Cash received (all channels)',cashText(m.verified_cash)]].filter(Boolean)));
  }
  const live=(m.active_streams||[]).map(s=>STREAMS.find(x=>x[0]===s)?.[1]||s);if(live.length&&!compact)card.append(h('p',{class:'small',text:'Earning now: '+live.join(', ')}));
+ if(!compact){const src=sourceLine(m);if(src)card.append(src)}
  return card;
 }
 function renderGrowth(){
@@ -884,7 +909,7 @@ function packView(p,open){
 }
 const HOOKS=5;
 function buildHooks(){
- el('packHooks').replaceChildren(...Array.from({length:HOOKS},(_,i)=>h('div',{class:'hook',id:'hook-'+i},field('hook-'+i+'-text','Hook '+(i+1),h('textarea',{rows:2,maxLength:220,placeholder:i?'Another way to open…':'e.g. Your NAT gateway is quietly billing you ₹40k a month'})),
+ el('packHooks').replaceChildren(...Array.from({length:HOOKS},(_,i)=>h('div',{class:'hook',id:'hook-'+i},field('hook-'+i+'-text','Hook '+(i+1),h('textarea',{rows:2,maxLength:220,placeholder:i?'Another way to open…':'e.g. Your NAT gateway is quietly doubling your AWS bill'})),
   h('div',{class:'scores'},...RUBRIC.flatMap(([k,l])=>[h('label',{htmlFor:'hook-'+i+'-'+k,text:l}),h('select',{id:'hook-'+i+'-'+k,'aria-label':'Hook '+(i+1)+' '+l},...[0,1,2,3,4].map(n=>h('option',{value:String(n),text:n+' / 4'})))])),
   h('div',{class:'total'},h('span',{id:'hook-'+i+'-total',text:'0 / 20'}),h('span',{id:'hook-'+i+'-pass'})))));
  for(let i=0;i<HOOKS;i++){el('hook-'+i+'-text').oninput=updateGate;for(const [k] of RUBRIC)el('hook-'+i+'-'+k).onchange=updateGate}
@@ -899,11 +924,14 @@ function updateGate(){
  el('packSubmit').disabled=best<18;
 }
 el('packKeyword').oninput=()=>{const v=el('packKeyword').value.toUpperCase().replace(/[^A-Z0-9_-]/g,'');if(v!==el('packKeyword').value)el('packKeyword').value=v};
+const UNSAFE_DRAFT=[[/https?:\/\/|www\./i,'the link'],[/@/,'the @'],[/[<>#]/,'the < > or #'],[/\bguarantee(?:d|s)?\b/i,'“guarantee”'],[/\d+\s*%/,'the percentage'],[/(?:₹|\$|€|£)\s*\d/,'the money amount'],[/\bclient\s+(?:saved|result|revenue)\b/i,'the client result']];
+const unsafeDraft=v=>UNSAFE_DRAFT.find(([re])=>re.test(v))?.[1]||'';
 el('packForm').onsubmit=async e=>{
  e.preventDefault();const token=access;if(!token)return;
  const topic=el('packTopic').value.trim(),symptom=el('packSymptom').value.trim(),proof=el('packProof').value.trim(),kw=el('packKeyword').value.trim().toUpperCase();
  const rules=[[el('packTopic'),topic.length>0,'Enter a topic.'],[el('packSymptom'),symptom.length>0,'Describe the problem people notice.'],[el('packProof'),proof.length>0,'Add your lab proof.'],[el('packKeyword'),/^[A-Z0-9_-]{2,24}$/.test(kw),'2–24 letters, numbers, - or _.']];
  for(let i=0;i<HOOKS;i++)rules.push([el('hook-'+i+'-text'),el('hook-'+i+'-text').value.trim().length>0,'Write hook '+(i+1)+'.']);
+ for(const [n,v] of [[el('packTopic'),topic],[el('packSymptom'),symptom],[el('packProof'),proof],...Array.from({length:HOOKS},(_,i)=>[el('hook-'+i+'-text'),el('hook-'+i+'-text').value.trim()])])if(v)rules.push([n,!unsafeDraft(v),'Remove '+unsafeDraft(v)+'. Drafts cannot include links, @ or #, < >, percentages, money amounts, “guarantee” or client results.']);
  try{validate(rules)}catch(err){el('packStatus').textContent=err.message;return}
  const hooks=Array.from({length:HOOKS},(_,i)=>({text:el('hook-'+i+'-text').value.trim(),scores:Object.fromEntries(RUBRIC.map(([k])=>[k,Number(el('hook-'+i+'-'+k).value)]))}));
  el('packSubmit').disabled=true;el('packStatus').textContent='Building your pack…';
@@ -932,7 +960,7 @@ el('assetForm').onsubmit=e=>{
  const body={fingerprint:fp,channel:ch,kind,rights_clear:true,technical_review:fp,owner_approval:fp};
  if(video)Object.assign(body,{thor_final_review:fp,thor_score:Number(score),thor_opening_scores:Object.fromEntries(RUBRIC.map(([k])=>[k,Number(el('asset-open-'+k).value)]))});
  confirmStep('Add to your reserve?',[['Channel',ch],['Type',video?'Video':'Text post'],['Fingerprint',fp.slice(0,16)+'…'],video?['Thor score',score+' · opening '+openingTotal()+'/20']:null].filter(Boolean),{note:'This records your approval of this exact version. It does not publish anything.',label:'Approve',run:async()=>{
-  const token=access,r=await request('r5_asset_approve_commit',body,token);if(access!==token)return;sheetBusy=false;closeSheet();el('assetForm').reset();syncAsset();assetTotal();toast('Approved. '+r.channel+' now has '+r.reserve_count+' ready.');await reload('growth');
+  const token=access,r=await request('r5_asset_approve_commit',body,token);if(access!==token)return;sheetBusy=false;closeSheet();el('assetForm').reset();syncAsset();assetTotal();toast('Approved. '+r.channel+' now has '+r.reserve_count+' ready.');const synced=await syncPepper(r.pepper_sync,token);if(access!==token)return;if(synced)toast('Pepper now sees '+synced.count+' approved asset'+(synced.count===1?'':'s')+'.');await reload('growth','fury');
  }});
 };
 function renderDraftsToday(){
@@ -1045,6 +1073,57 @@ function renderExecutive(){
  box.replaceChildren(...out);
 }
 function details(title,...kids){return h('details',{},h('summary',{text:title}),...kids)}
+const PEPPER_CHANNELS=['LinkedIn','Instagram','YouTube'];
+const PEPPER_ACTION={PROPOSE_RESERVATION:['Ready to reserve','ok'],BUFFERED:['Next slot covered','ok'],BUILD_BUFFER:['Needs an approved asset','warn'],PREPARE_ONLY:['Prepare only','warn'],HOLD_CHANNEL:['On hold','warn'],RECONCILE:['Needs checking','warn']};
+const PEPPER_WORK={RESTORE_CONNECTION:'Reconnect this channel in the publishing tool.',VERIFY_CONNECTION:'Check that this channel is still connected.',VERIFY_CAPACITY:'Check how many posts are left this month.',PREPARE_ONLY_NO_CAPACITY:'No posts left this month. Prepare content only.',RECONCILE_QUEUE_AND_LEDGER:'Compare the publishing queue with FRIDAY’s records.',RECONCILE_UNCERTAIN_DELIVERY:'A post may or may not have gone out. Check before posting again.',REFILL_EMPTY_PROVIDER_QUEUE:'Nothing is scheduled for the next 7 days.',RECONCILE_APPROVED_ASSET_LEDGER:'Pepper’s copy of your approved assets needs syncing.',REVISE_TECHNICAL_CONTENT:'Iron Man asked for changes before this can be approved.',PREPARE_REVIEWED_SCRIPT:'Needs a fact-checked script.',BUILD_AND_REVIEW_FINAL_MEDIA:'Needs final media reviewed by Thor.',REQUEST_EXACT_OWNER_APPROVAL:'Needs your approval of the exact post.',RECONCILE_BEFORE_RESERVATION:'Check the queue before reserving.',PROPOSE_RESERVATION:'An approved asset is ready to hold the next slot.',BUFFERED:'The next slot is already covered.'};
+const DELIVERY={RESERVED:['Held for sending','warn'],SUBMITTED:['Sent to the publishing tool, waiting for confirmation','warn'],PUBLISHED:['Published','ok'],UNCERTAIN:['Not sure it went out. Check before resending','bad'],NOT_SUBMITTED:['Nothing sent today','']};
+let pepperSync=null;
+async function syncPepper(payload,token=access){
+ if(!payload||payload.endpoint!=='nick-fury'||payload.action!=='nick_fury_sync_approved_assets'||!Array.isArray(payload.assets))return null;
+ pepperSync=payload;
+ try{const r=await request('nick_fury_sync_approved_assets',{assets:payload.assets,confirm:true},token);if(access!==token)return null;pepperSync=null;return r}
+ catch(e){if(access===token)toast('Approved, but Pepper has not picked it up yet: '+e.message+' Use “Sync approved assets” under Mission.','bad');return null}
+}
+async function retryPepperSync(){const token=access,r=await syncPepper(pepperSync,token);if(access!==token||!r)return;toast('Pepper now sees '+r.count+' approved asset'+(r.count===1?'':'s')+'.');await reload('fury')}
+function budgetCheck(){
+ const ok=select([['yes','Yes, spend is within budget'],['no','No, over budget or not sure']],'yes'),src=h('input',{maxLength:120,value:'AWS Billing console',autocomplete:'off'}),note=h('input',{maxLength:240,autocomplete:'off',placeholder:'e.g. ₹310 of ₹500 used this month'}),when=h('input',{type:'datetime-local',value:localInput()});
+ openSheet('Record today’s budget check',[h('p',{class:'help',text:'Pepper only proposes posts after you confirm spend is within budget in the last 24 hours. Check your AWS and tool bills, then record what you saw.'}),field('f-bok','Is spend within budget?',ok),field('f-bsrc','Where you checked',src,'2–120 characters.'),field('f-bnote','What you saw',note,'2–240 characters.'),field('f-bwhen','When you checked',when,'Within the last 24 hours.')],
+  [{label:'Record',kind:'primary',busy:'Recording…',run:async()=>{
+   const at=withOffset(when.value),age=at?Date.now()-Date.parse(at):NaN;
+   validate([[src,src.value.trim().length>=2,'Say where you checked (at least 2 characters).'],[note,note.value.trim().length>=2,'Note what you saw (at least 2 characters).'],[when,age>=0&&age<=86400000,'Enter a time within the last 24 hours, not in the future.']]);
+   const token=access;await request('nick_fury_record_budget_check',{budget_ok:ok.value==='yes',source:src.value.trim(),spend_note:note.value.trim(),observed_at:at,confirm:true},token);
+   if(access!==token)return;sheetBusy=false;closeSheet();toast('Budget check recorded.');await reload('fury');
+  }}]);
+}
+function reserveAsset(day,channel,fingerprint){
+ confirmStep('Hold the next '+channel+' slot?',[['Channel',channel],['Approved asset',fingerprint.slice(0,12)+'…'],['Day',fmtDay(day)]],{note:'This holds the next slot for this exact approved asset. It does not publish anything.',label:'Hold slot',run:async()=>{
+  const token=access;await request('nick_fury_reserve_asset',{day,channel,fingerprint,confirm:true},token);if(access!==token)return;sheetBusy=false;closeSheet();toast(channel+' slot held.');await reload('fury');
+ }});
+}
+function pepperView(plan){
+ const p=plan.pepper_marketing,sec=h('section',{class:'pepper',id:'pepperReserve'},h('h3',{text:'Pepper Potts · content reserve'}));
+ if(!p||p.state==='UNAVAILABLE'||!p.channels){sec.append(emptyBox('Pepper’s reserve check is not available right now. Refresh to try again.'));return sec}
+ if(p.next_dependency)sec.append(h('p',{class:'help',text:'Next: '+p.next_dependency}));
+ sec.append(kv([['Budget checked (last 24 h)',p.budget_verified?'Yes, within budget':'No current budget check'],['Approved assets',p.approved_asset_ledger_verified?'In sync · '+fmtNum(p.approved_asset_count)+' approved':'Not synced yet'],['Used posts record',p.used_ledger_verified?'Checked':'Not checked'],['Publishing queue',p.provider_queue_observed?'Checked':'Not checked'],['Last checked',p.observed_at?fmtWhen(p.observed_at):null]]));
+ const acts=h('div',{class:'actions'},button('Record today’s budget check',budgetCheck,'small'));
+ if(pepperSync)acts.append(button('Sync approved assets',retryPepperSync,'small primary'));
+ sec.append(acts,h('div',{class:'platforms'},...PEPPER_CHANNELS.map(ch=>{
+  const c=p.channels[ch]||{},pol=c.policy||{},[label,kind]=PEPPER_ACTION[pol.action]||[pol.action||'Unknown',''];
+  const card=h('div',{class:'platform',id:'pepper-'+ch},h('h3',{},ch+' ',chip(label,kind)),pol.reason?h('p',{class:'meta',text:'Why: '+pol.reason}):null,
+   kv([['Approved posts ready',c.approved_buffer_days==null?'Unknown':fmtNum(c.approved_buffer_days)],['Scheduled (next 7 days)',c.scheduled_7d==null?'Unknown':fmtNum(c.scheduled_7d)],['Next scheduled',c.next_scheduled?fmtWhen(c.next_scheduled):null],['Posts left this month',c.remaining_monthly==null?'Unknown':fmtNum(c.remaining_monthly)]]),
+   (c.work_requests||[]).length?h('ul',{class:'small'},...c.work_requests.map(w=>h('li',{text:PEPPER_WORK[w]||w}))):null);
+  if(pol.action==='PROPOSE_RESERVATION'&&/^[0-9a-f]{64}$/.test(pol.fingerprint||''))card.append(h('div',{class:'actions'},button('Hold next slot',()=>reserveAsset(plan.day,ch,pol.fingerprint),'primary small')));
+  return card})),h('p',{class:'muted small',text:'Holding a slot never publishes. Publishing still needs your explicit approval.'}));
+ return sec;
+}
+function hawkeyeQueue(plan){
+ const sec=h('section',{class:'pepper',id:'hawkeyeQueue'},h('h3',{text:'Hawkeye · publishing queue'})),li=plan.hawkeye?.linkedin,[label,kind]=DELIVERY[li?.status]||[li?.status||'Not checked yet',''];
+ sec.append(h('p',{},'LinkedIn today: ',chip(label,kind)));
+ if(li&&li.status!=='NOT_SUBMITTED')sec.append(kv([['Day',li.day?fmtDay(li.day):null],['Publishing tool reference',li.group||li.provider_post_id||null],['Held at',li.approved_at?fmtWhen(li.approved_at):null],['Seen published',li.published_observed_at?fmtWhen(li.published_observed_at):null],['Note',li.reason||null]]));
+ const ch=plan.pepper_marketing?.channels||{};
+ sec.append(h('table',{class:'queue'},h('thead',{},h('tr',{},...['Channel','Scheduled','Drafts','Failed','Uncertain','Queue'].map(t=>h('th',{text:t})))),h('tbody',{},...PEPPER_CHANNELS.map(c=>{const x=ch[c]||{},n=v=>v==null?'—':fmtNum(v);return h('tr',{},h('td',{text:c}),h('td',{text:n(x.scheduled_7d)}),h('td',{text:n(x.drafts)}),h('td',{text:n(x.failed)}),h('td',{text:n(x.uncertain)}),h('td',{text:x.provider_queue_state==='OBSERVED'?'Checked':'Not checked'}))}))));
+ return sec;
+}
 function renderMission(){
  const box=el('nickFuryTasks');if(!gate(box,'fury','Loading mission…')){el('nickFuryState').textContent='';return}
  const d=data.fury;if(d.status!=='MANAGED'||!d.plan){el('nickFuryState').textContent='The AI team has not run today yet.';box.replaceChildren(emptyBox('No plan for today yet. Nick Fury runs on a schedule each morning.'));return}
@@ -1080,9 +1159,10 @@ function renderMission(){
  const vis=tasks.attribution?.result?.report||tasks.attribution?.attribution_report;
  if(vis){const cal=vis.coverage?.Calendly||{},crm=vis.coverage?.NativeCRM||vis.coverage?.HubSpot||{};out.push(details('Vision · what led to sales',kv([['Calendly',(cal.state||'UNKNOWN')+' · active events '+(cal.active_events??'unknown')+' · matched bookings '+(cal.matched_bookings??'unknown')],['CRM wins (30 days)',(crm.closed_won_deals??'unknown')+' · matched '+(crm.matched_wins??'unknown')],['Traced value',crm.attributed_deal_value&&Object.keys(crm.attributed_deal_value).length?Object.entries(crm.attributed_deal_value).map(([c,v])=>fmtMoney(c,v)).join(' · ')+' (not cash)':'none'],['Campaigns',String((vis.campaigns||[]).length)]]),...(vis.metrics||[]).map(m=>h('p',{class:'small',text:m.channel+' · '+m.reference+' · '+m.window_hours+'h · bookings '+(m.bookings??'unknown')+' · wins '+(m.wins??'unknown')})),...(vis.limitations||[]).map(l=>h('p',{class:'muted small',text:l}))))}
  if(plan.hawkeye){const st=plan.hawkeye.status,sec=details('Hawkeye · publishing readiness');if(st){sec.append(h('p',{class:'meta',text:st.status+' · '+fmtWhen(st.observed_at)}));for(const [c,x] of Object.entries(st.channels||{}))sec.append(h('p',{class:'small',text:c+' · '+x.connection_status+' · token '+x.token_status+' · '+(x.remaining_monthly??'unknown')+' left ('+x.quota_scope+') · '+x.media_status}));sec.append(h('p',{class:'muted small',text:st.legacy_publisher_disabled?'Old publisher switched off.':'Public posting held: old publisher not confirmed off.'}))}
-  if(plan.hawkeye.linkedin)sec.append(h('p',{class:'meta',text:'LinkedIn delivery: '+plan.hawkeye.linkedin.status+(plan.hawkeye.linkedin.provider_post_id?' · '+plan.hawkeye.linkedin.provider_post_id:'')}));out.push(sec)}
+  out.push(sec)}
+ out.push(hawkeyeQueue(plan));
  if(plan.channel_readiness)out.push(details('Channel readiness',h('p',{class:'muted small',text:plan.channel_readiness.scope}),...Object.entries(plan.channel_readiness.channels||{}).map(([c,x])=>h('p',{class:'small',text:c+' · fact check '+x.technical_review+' · approval '+x.approval+' · publishing '+x.publication}))));
- if(plan.pepper_marketing)out.push(h('p',{class:'muted small',text:(plan.pepper_marketing.owner||'Pepper Potts')+' (marketing) · '+plan.pepper_marketing.state}));
+ out.push(pepperView(plan));
  box.replaceChildren(...out);
 }
 function renderThor(){
@@ -1200,7 +1280,7 @@ function resetForms(){
 function lock(message){
  if(sheetOpen()){sheetBusy=false;closeSheet()}
  stopAudio();clearTimeout(expiryTimer);
- access='';ssoExpiry=0;chatRevision=0;data={};loadErr={};lastSync=0;chatMessages=[];showAllTodos=false;
+ access='';ssoExpiry=0;chatRevision=0;data={};loadErr={};loadCode={};pepperSync=null;lastSync=0;chatMessages=[];showAllTodos=false;
  el('dialogue').replaceChildren();el('analyticsState').textContent='';el('analyticsMore').open=false;el('message').value='';feedback('');resetForms();
  for(const id of ['kpis','todoList','tipsList','cashKpis','pipeline','leadsList','dealsList','salesSummary','salesList','crmSummary','monetization','analyticsKpis',...ANALYTICS_PARTS,'reserve','packsList','draftsTodayActions','draftsTodayList','postReport','executiveSummary','nickFuryTasks','thorReport','runtimeReport','opsReport','providerCheckResults'])el(id).replaceChildren();
  el('providerCheckState').textContent='Not checked yet.';el('badge-today').textContent='';

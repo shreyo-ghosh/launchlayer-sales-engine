@@ -77,6 +77,8 @@ dl.kv{display:grid;grid-template-columns:minmax(120px,max-content) minmax(0,1fr)
 
 .progress{margin:10px 0}.progress .bar-label{display:flex;justify-content:space-between;gap:8px;font-size:.88rem}.progress .bar-label span:last-child{color:var(--muted);white-space:nowrap}
 .track{height:10px;border-radius:999px;background:var(--soft);overflow:hidden;margin-top:4px}.fill{height:100%;border-radius:999px;background:var(--brand);transition:width .4s}.fill.ok{background:var(--ok)}.fill.warn{background:var(--warn)}
+.pepper{border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
+.queue{width:100%;border-collapse:collapse;font-size:.92rem;margin-top:8px}.queue th,.queue td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}.queue th{color:var(--muted);font-weight:600}
 .platforms{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .sources{list-style:none;padding:0;margin:8px 0}.sources li{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}.sources li:first-child{border-top:0}.sources .chip{margin-right:6px}
 .platform{border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0}.platform h3{margin:0 0 4px;display:flex;justify-content:space-between;gap:8px;align-items:center}

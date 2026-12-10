@@ -4,7 +4,7 @@
  'use strict';
  const q=new URLSearchParams(location.search);
  if(q.get('code')==='mockcode')sessionStorage.setItem('friday.next.pkce',JSON.stringify({verifier:'mockverifier',state:'mockstate',nonce:'mocknonce',at:Date.now()}));
- const mock=window.FridayMock.createMock({redirect:location.origin+location.pathname,empty:q.get('mock')==='empty',delay:Number(q.get('delay')||0)});
+ const mock=window.FridayMock.createMock({redirect:location.origin+location.pathname,empty:q.get('mock')==='empty',fresh:q.get('mock')==='fresh',pepperBudget:q.get('pepper')==='ready',pepperSynced:q.get('pepper')==='ready',delay:Number(q.get('delay')||0)});
  for(const a of (q.get('fail')||'').split(',').filter(Boolean))mock.state.fail.add(a);
  window.__fridayMock=mock;
  const real=window.fetch.bind(window);

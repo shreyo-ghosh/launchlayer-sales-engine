@@ -276,7 +276,7 @@ test('signed in: history first, then every loader once with bare bodies; OAuth c
 test('today: KPIs and ranked tasks, every task button lands in the right place', async () => {
   const P = await boot();
   assert.match(P.txt('kpis'), /Cash received ₹45,000/);
-  assert.match(P.txt('kpis'), /Open deals 2/);
+  assert.match(P.txt('kpis'), /Open deals 3 .*\+ 1 unpriced/);
   assert.match(P.txt('kpis'), /Leads to review 3/);
   const items = () => P.$('todoList').children;
   assert.equal(items().length, 8);
@@ -589,7 +589,7 @@ test('imports: CRM file and lead files (add and refresh) through preview and com
   await P.click('crmPreview');
   assert.match(P.txt('crmFile-err'), /not valid JSON/);
   assert.deepEqual(P.since(m), []);
-  const manifest = {companies: [{name: 'Initech', domain: 'initech.com'}], contacts: [], deals: []};
+  const manifest = {source: 'OWNER_REVIEWED', companies: [{source_id: '101', domain: 'initech.com', name: 'Initech'}], contacts: [], deals: [], activities: []};
   await P.attach('crmFile', new FakeFile('crm.json', JSON.stringify(manifest)));
   await P.click('crmPreview');
   assert.deepEqual(P.only('native_crm_import_preview', m), {action: 'native_crm_import_preview', manifest});
@@ -709,8 +709,18 @@ test('growth: 10X content pack form with live 18/20 gate and exact payload', asy
   texts[4] = 'One checkbox cut our bill by 30%';
   await P.fill('hook-4-text', texts[4]);
   await P.click('packSubmit');
+  assert.match(P.txt('packProof-err'), /Remove the money amount\. Drafts cannot include links/);
+  assert.match(P.txt('hook-0-text-err'), /Remove the money amount/);
+  assert.match(P.txt('hook-4-text-err'), /Remove the percentage/);
+  assert.deepEqual(P.since(m), [], 'text FRIDAY would refuse is caught before sending');
+  texts[0] = 'Your NAT gateway is quietly doubling your AWS bill';
+  texts[4] = 'One checkbox cut our bill in half';
+  await P.fill('packProof', 'Lab: 2 TB through NAT was billed; the gateway endpoint was free');
+  await P.fill('hook-0-text', texts[0]);
+  await P.fill('hook-4-text', texts[4]);
+  await P.click('packSubmit');
   const zero = {specificity: 0, curiosity: 0, visible_proof: 0, truthfulness: 0, audience_fit: 0};
-  assert.deepEqual(P.only('r5_content_pack_create', m), {action: 'r5_content_pack_create', topic: 'NAT gateway bill shock', symptom: 'Your AWS bill jumped with no new traffic', lab_proof: 'Lab: 2 TB through NAT cost $90; gateway endpoint cost $0', offer_tag: 'r5-partner-pilot', dm_keyword: 'NATGW', hooks: texts.map((text, i) => ({text, scores: i ? zero : scores}))});
+  assert.deepEqual(P.only('r5_content_pack_create', m), {action: 'r5_content_pack_create', topic: 'NAT gateway bill shock', symptom: 'Your AWS bill jumped with no new traffic', lab_proof: 'Lab: 2 TB through NAT was billed; the gateway endpoint was free', offer_tag: 'r5-partner-pilot', dm_keyword: 'NATGW', hooks: texts.map((text, i) => ({text, scores: i ? zero : scores}))});
   assert.match(P.txt('packResult'), /Pack built: 8 pieces from one idea/);
   assert.match(P.txt('packsList'), /NAT gateway bill shock · hook 18\/20 · 8 pieces/);
 });
@@ -878,6 +888,162 @@ test('assistant: send, quick prompt, Enter key, 409 reload, clear with confirmat
 });
 
 // ---------------------------------------------------------------- states, errors, session
+test('pepper: an approval reaches Pepper, the budget check and slot hold send exact nick-fury bodies', async () => {
+  const P = await boot({hash: '#growth'});
+  const fp = sha256('pepper linkedin text');
+  await P.fill('assetHash', fp);
+  for (const id of ['assetRights', 'assetTech', 'assetOwner']) await P.click(id);
+  let m = P.mark();
+  await P.click('assetSubmit');
+  await P.sheetClick('Approve');
+  const writes = P.since(m).filter(c => !['r5_growth_view', 'nick_fury_status'].includes(c.action));
+  assert.deepEqual(writes.map(c => c.endpoint + ':' + c.action), ['chat:r5_asset_approve_commit', 'nick-fury:nick_fury_sync_approved_assets']);
+  const sync = writes[1].body;
+  assert.deepEqual(Object.keys(sync).sort(), ['action', 'assets', 'confirm']);
+  assert.equal(sync.confirm, true);
+  assert.equal(sync.assets.length, 4, 'the whole ledger chat.py returned, not just the new asset');
+  const mine = sync.assets.find(a => a.fingerprint === fp);
+  assert.deepEqual(mine, {fingerprint: fp, channel: 'LinkedIn', kind: 'text', rights_clear: true, technical_review: fp, owner_approval: fp, approved_at: mine.approved_at});
+  const video = sync.assets.find(a => a.kind === 'video');
+  assert.deepEqual(Object.keys(video.thor_opening_review).sort(), ['critical_defects', 'fingerprint', 'reviewer', 'scores', 'stage']);
+  assert.match(P.txt('toasts'), /Pepper now sees 4 approved assets/);
+
+  await P.click('tab-health');
+  assert.match(P.txt('pepperReserve'), /Approved assets In sync · 4 approved/);
+  assert.match(P.txt('pepper-LinkedIn'), /On hold.*Why: budget unverified/);
+  assert.match(P.txt('pepper-Instagram'), /On hold.*connection unavailable.*Reconnect this channel/);
+  assert.match(P.txt('pepper-YouTube'), /Needs checking.*inventory unknown/);
+  assert.throws(() => P.btn('Hold next slot', 'pepperReserve'), /No visible button/);
+
+  await P.click('Record today’s budget check', 'pepperReserve');
+  await P.fill('f-bnote', '');
+  await P.fill('f-bwhen', P.peek('localInput(Date.now()+7200000)'));
+  m = P.mark();
+  await P.sheetClick('Record');
+  assert.match(P.txt('f-bnote-err'), /Note what you saw/);
+  assert.match(P.txt('f-bwhen-err'), /within the last 24 hours, not in the future/);
+  assert.deepEqual(P.since(m), []);
+  await P.fill('f-bnote', '₹212 of ₹300 used this month');
+  await P.fill('f-bwhen', P.peek('localInput(Date.now()-3600000)'));
+  await P.sheetClick('Record');
+  const budget = P.only('nick_fury_record_budget_check', m);
+  assert.deepEqual({...budget, observed_at: 'x'}, {action: 'nick_fury_record_budget_check', budget_ok: true, source: 'AWS Billing console', spend_note: '₹212 of ₹300 used this month', observed_at: 'x', confirm: true});
+  assert.match(budget.observed_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:00[+-]\d\d:\d\d$/);
+  assert.match(P.txt('toasts'), /Budget check recorded/);
+  assert.match(P.txt('pepperReserve'), /Budget checked \(last 24 h\) Yes, within budget/);
+
+  assert.match(P.txt('pepper-LinkedIn'), /Ready to reserve/);
+  const pick = P.peek("data.fury.plan.pepper_marketing.channels.LinkedIn.policy.fingerprint");
+  m = P.mark();
+  await P.click('Hold next slot', 'pepper-LinkedIn');
+  assert.match(P.sheet().body, /does not publish anything/);
+  await P.sheetClick('Hold slot');
+  assert.deepEqual(P.only('nick_fury_reserve_asset', m), {action: 'nick_fury_reserve_asset', day: P.mock.today, channel: 'LinkedIn', fingerprint: pick, confirm: true});
+  assert.match(P.txt('toasts'), /LinkedIn slot held/);
+  assert.match(P.txt('pepper-LinkedIn'), /Next slot covered/);
+  assert.ok(!P.actionsSince(0).some(a => /publish/.test(a)), 'holding a slot never publishes');
+});
+
+test('pepper: a failed hand-off keeps the approval and offers a retry that sends the same ledger', async () => {
+  const P = await boot({hash: '#growth', fail: ['nick_fury_sync_approved_assets']});
+  const fp = sha256('retry text');
+  await P.fill('assetHash', fp);
+  for (const id of ['assetRights', 'assetTech', 'assetOwner']) await P.click(id);
+  await P.click('assetSubmit');
+  await P.sheetClick('Approve');
+  assert.match(P.txt('toasts'), /Approved, but Pepper has not picked it up yet/);
+  const first = P.bodies('nick_fury_sync_approved_assets')[0];
+  P.mock.state.fail.delete('nick_fury_sync_approved_assets');
+  await P.click('tab-health');
+  assert.match(P.txt('pepperReserve'), /Not synced yet/);
+  const m = P.mark();
+  await P.click('Sync approved assets', 'pepperReserve');
+  assert.deepEqual(P.only('nick_fury_sync_approved_assets', m), first);
+  assert.match(P.txt('toasts'), /Pepper now sees 4 approved assets/);
+  assert.throws(() => P.btn('Sync approved assets', 'pepperReserve'), /No visible button/);
+});
+
+test('hawkeye: the delivery record and per-channel publishing queue are shown', async () => {
+  const P = await boot({hash: '#health', mock: {delivery: {status: 'SUBMITTED', day: '2026-12-09', channel: 'LinkedIn', group: 'grp_8f2a', approved_at: new Date(Date.now() - 3600000).toISOString()}}});
+  const q = P.txt('hawkeyeQueue');
+  assert.match(q, /LinkedIn today: Sent to the publishing tool, waiting for confirmation/);
+  assert.match(q, /Publishing tool reference grp_8f2a/);
+  assert.match(q, /LinkedIn 1 0 0 0 Checked/);
+  assert.match(q, /Instagram 0 1 1 0 Checked/);
+  assert.match(q, /YouTube — — — — Not checked/);
+  const P2 = await boot({hash: '#health'});
+  assert.match(P2.txt('hawkeyeQueue'), /LinkedIn today: Nothing sent today/);
+});
+
+test('brand-new account: no scary errors, CRM can be started empty, money still shown', async () => {
+  const P = await boot({mock: {fresh: true}});
+  const bad = /Check your (internet )?connection|temporarily unavailable/;
+  const scary = P.doc.body._all(n => n.nodeType === 1 && /^state /.test(n.className || '') && bad.test(P.txt(n))).map(n => (n.parentNode && n.parentNode.id) || '?');
+  assert.deepEqual(scary, [], 'panels showing a connection/outage error on a brand-new account');
+  assert.doesNotMatch(P.txt('toasts'), bad);
+  assert.match(P.txt('kpis'), /Cash received/);
+  await P.click('tab-health');
+  assert.match(P.txt('opsReport'), /no publishing log for this account yet/);
+  assert.match(P.txt('nickFuryState'), /has not run today yet/);
+  await P.click('tab-growth');
+  assert.match(P.txt('postReport'), /no publishing log for this account yet/);
+  await P.click('tab-clients');
+  assert.match(P.txt('dealsList'), /No CRM yet/);
+  const m = P.mark();
+  await P.click('Start an empty CRM', 'dealsList');
+  const manifest = {source: 'OWNER_REVIEWED', companies: [], contacts: [], deals: [], activities: []};
+  assert.deepEqual(P.only('native_crm_import_preview', m), {action: 'native_crm_import_preview', manifest});
+  await P.sheetClick('Start CRM');
+  const c = P.only('native_crm_import_commit', m);
+  assert.deepEqual({...c, digest: 'x'}, {action: 'native_crm_import_commit', manifest, revision: 0, digest: 'x', confirm: true});
+  assert.match(P.txt('toasts'), /CRM started/);
+  assert.match(P.txt('dealsList'), /No deals yet/);
+  assert.match(P.txt('crmSummary'), /Companies 0/);
+});
+
+test('deals: a deal with no value can get one when it moves; currency-less deals explain why', async () => {
+  const P = await boot({hash: '#clients', mock: {extraDeals: {['f'.repeat(64)]: {company_id: 'c', name: 'Legacy import · audit', stage: 'QUALIFIED', currency: '', amount: null, closed_at: null, campaign: ''}}}});
+  const {d4} = P.ids;
+  await P.click('Move forward', 'deal-' + d4);
+  assert.match(P.sheet().body, /Deal value \(INR\), optional/);
+  await P.fill('f-note', 'Scoping call done; they agreed the budget');
+  await P.fill('f-amount', '₹1.2L');
+  let m = P.mark();
+  await P.sheetClick('Save');
+  assert.match(P.txt('f-amount-err'), /number above 0, e\.g\. 150000 \(no currency symbol\)/);
+  assert.deepEqual(P.since(m), []);
+  await P.fill('f-amount', '1,20,000');
+  await P.sheetClick('Save');
+  assert.deepEqual(P.only('native_crm_deal_stage', m), {action: 'native_crm_deal_stage', revision: 7, confirm: true, id: d4, stage: 'PROPOSAL', note: 'Scoping call done; they agreed the budget', amount: '120000'});
+  assert.match(P.txt('deal-' + d4), /₹1,20,000/);
+  await P.click('Move forward', 'deal-' + 'f'.repeat(64));
+  assert.match(P.sheet().body, /no currency, so its value cannot be set here yet/);
+  assert.throws(() => P.$('f-amount'));
+  await P.sheetClick('Cancel');
+  assert.match(P.txt('deal-' + 'f'.repeat(64)), /Proposals need a deal currency/);
+  await P.click('Move forward', 'deal-' + d4);
+  await P.fill('f-note', 'short');
+  await P.sheetClick('Save');
+  assert.match(P.txt('f-note-err'), /at least 12 characters, now 5/);
+});
+
+test('growth: YouTube route says when there are not enough numbers; data source is labelled', async () => {
+  const P = await boot({hash: '#growth', mock: {empty: true}});
+  assert.match(P.txt('monetization'), /Fastest route: not enough numbers yet/);
+  assert.doesNotMatch(P.txt('monetization'), /Fastest route for you/);
+  const P2 = await boot({hash: '#growth'});
+  assert.match(P2.txt('monetization'), /Fastest route for you: longer videos/);
+  assert.match(P2.txt('monetization'), /Instagram.*Saves 410.*Shares 380/);
+  assert.match(P2.txt('monetization'), /Source: numbers you entered/);
+});
+
+test('copy: dead controls and HubSpot wording are gone; no prompt() chains', () => {
+  for (const id of ['salesR56', 'thorState', 'geminiWeek', 'orders']) assert.ok(!HTML.includes('id="' + id + '"'), '#' + id + ' still present');
+  assert.doesNotMatch(HTML, /Video studio|focus cloud cost|Read-only operational preview/i);
+  assert.doesNotMatch(HTML.replace(/vis\.coverage\?\.HubSpot/g, ''), /HubSpot/);
+  assert.doesNotMatch(SCRIPTS[0], /\bprompt\(|\bconfirm\(|\balert\(/);
+});
+
 test('empty account: every section shows a helpful empty state', async () => {
   const P = await boot({mock: {empty: true}});
   await P.click('tab-clients');

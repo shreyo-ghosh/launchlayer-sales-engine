@@ -2,7 +2,8 @@
 
 Usage: python3 tests/friday_serve.py [port] [docs_dir]
 Open http://127.0.0.1:<port>/friday-next/?code=mockcode&state=mockstate#today
-Options: &mock=empty (no records), &fail=action1,action2 (HTTP 502), &delay=ms.
+Options: &mock=empty (no records), &mock=fresh (brand-new account), &pepper=ready (budget checked,
+assets synced), &fail=action1,action2 (HTTP 502), &delay=ms.
 Test-only: injects tests/friday_mock.js and tests/friday_browser_boot.js
 into the served index.html. Nothing here is published.
 """
