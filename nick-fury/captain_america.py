@@ -16,13 +16,14 @@ IG_ACTOR="17841476097716229"
 BOOK="https://calendly.com/launchlayer-techh/30min"
 YT_BASE="https://www.googleapis.com/youtube/v3/"
 IG_BASE="https://graph.instagram.com/v25.0/"
+IG_FB_BASE="https://graph.facebook.com/v25.0/"
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
         return None
 
 def request(url,token=None,form=None):
-    if not (url.startswith(YT_BASE) or url.startswith(IG_BASE) or url=="https://oauth2.googleapis.com/token"):
+    if not (url.startswith(YT_BASE) or url.startswith(IG_BASE) or url.startswith(IG_FB_BASE) or url=="https://oauth2.googleapis.com/token"):
         raise ValueError("unapproved URL")
     if form is not None and url!="https://oauth2.googleapis.com/token":
         raise ValueError("read-only engagement")
@@ -43,6 +44,26 @@ def secure(ssm,name):
     if p["Type"]!="SecureString" or not p["Value"].strip():
         raise ValueError("credential unavailable")
     return p["Value"].strip()
+
+def ig_secure(ssm):
+    """(token, base, graph). A raw string is an Instagram Login token (graph.instagram.com); JSON schema 2 is a
+    Unified or Facebook Login credential used on graph.facebook.com with the account id in the path."""
+    raw=secure(ssm,"/launchlayer/instagram/access-token")
+    if not raw.startswith("{"):return raw,IG_BASE,False
+    c=json.loads(raw)
+    if (not isinstance(c,dict) or c.get("schema")!=2 or c.get("login") not in ("unified","facebook") or c.get("api_host")!="graph.facebook.com"
+            or str(c.get("ig_user_id"))!=IG_ACTOR or not isinstance(c.get("access_token"),str) or not c["access_token"].strip()):
+        raise ValueError("instagram credential shape")
+    return c["access_token"].strip(),IG_FB_BASE,True
+
+def ig_actor(read,base,token,graph,fields):
+    if graph:
+        actor=read(base+IG_ACTOR+"?"+urlencode({"fields":"id,"+fields}),token);actor["user_id"]=actor.get("id")
+    else:
+        actor=read(base+"me?"+urlencode({"fields":"user_id,"+fields}),token)
+    if str(actor.get("user_id"))!=IG_ACTOR or str(actor.get("username","")).casefold()!="launchlayer.tech":
+        raise ValueError("wrong Instagram account")
+    return actor
 
 def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
@@ -105,12 +126,10 @@ def youtube(ssm,now,read=request):
     return {"state":"PARTIAL" if page.get("nextPageToken") else "OBSERVED","scanned":len(items),"truncated":bool(page.get("nextPageToken")),"candidates":out}
 
 def instagram(ssm,now,read=request):
-    token=secure(ssm,"/launchlayer/instagram/access-token")
+    token,base,graph=ig_secure(ssm)
     def get(path,params):
-        return read(IG_BASE+path+"?"+urlencode(params),token)
-    actor=get("me",{"fields":"user_id,username"})
-    if str(actor["user_id"])!=IG_ACTOR or actor["username"].casefold()!="launchlayer.tech":
-        raise ValueError("wrong Instagram account")
+        return read(base+path+"?"+urlencode(params),token)
+    ig_actor(read,base,token,graph,"username")
     media=get(IG_ACTOR+"/media",{"fields":"id,username,timestamp,comments_count","limit":5})
     out=[];scanned=0;partial=bool(media.get("paging",{}).get("next"))
     rows=[x for x in media["data"] if x.get("username","").casefold()=="launchlayer.tech" and recent(x.get("timestamp"),now) and re.fullmatch(r"[0-9]+",str(x.get("id","")))]
@@ -238,10 +257,9 @@ def metrics_youtube(ssm,now,read=request):
             "scope":"Channel cumulative counters; latest ten upload entries, public processed videos only; no retention or watch time."}
 
 def metrics_instagram(ssm,now,read=request):
-    token=secure(ssm,"/launchlayer/instagram/access-token")
-    def get(path,params):return read(IG_BASE+path+"?"+urlencode(params),token)
-    actor=get("me",{"fields":"user_id,username,followers_count,media_count"})
-    if str(actor["user_id"])!=IG_ACTOR or actor["username"].casefold()!="launchlayer.tech":raise ValueError("wrong Instagram account")
+    token,base,graph=ig_secure(ssm)
+    def get(path,params):return read(base+path+"?"+urlencode(params),token)
+    actor=ig_actor(read,base,token,graph,"username,followers_count,media_count")
     page=get(IG_ACTOR+"/media",{"fields":"id,username,timestamp,media_type,media_product_type,caption,like_count,comments_count","limit":5})
     partial=bool(page.get("paging",{}).get("next"))
     def one(item):
@@ -451,7 +469,7 @@ def _enqueue_escalation(table,now,item):
     return False
 
 def _official_post(url,token,body_dict):
-    if not (url.startswith(YT_BASE) or url.startswith(IG_BASE)):
+    if not (url.startswith(YT_BASE) or url.startswith(IG_BASE) or url.startswith(IG_FB_BASE)):
         raise ValueError("unapproved API URL")
     req=urllib.request.Request(
         url,
@@ -471,13 +489,13 @@ def _post_comment_reply_official(ssm,channel,comment_id,text,now,post_fn=_offici
             "refresh_token":cfg["refresh_token"],"grant_type":"refresh_token"})["access_token"]
         return post_fn(YT_BASE+"comments?part=snippet",tok,{"snippet":{"parentId":comment_id,"textOriginal":text[:500]}})
     if channel=="Instagram":
-        tok=secure(ssm,"/launchlayer/instagram/access-token")
-        return post_fn(IG_BASE+f"{comment_id}/replies",tok,{"message":text[:500]})
+        tok,base,_=ig_secure(ssm)
+        return post_fn(base+f"{comment_id}/replies",tok,{"message":text[:500]})
     raise ValueError("unsupported comment channel")
 
 def _send_instagram_private_reply(ssm,comment_id,text,post_fn=_official_post):
-    tok=secure(ssm,"/launchlayer/instagram/access-token")
-    return post_fn(IG_BASE+f"{IG_ACTOR}/messages",tok,{"recipient":{"comment_id":comment_id},"message":{"text":text[:500]}})
+    tok,base,_=ig_secure(ssm)
+    return post_fn(base+f"{IG_ACTOR}/messages",tok,{"recipient":{"comment_id":comment_id},"message":{"text":text[:500]}})
 
 def _collect_raw_youtube(ssm,now,read=request):
     config=json.loads(secure(ssm,"/launchlayer/youtube/oauth"))
@@ -499,14 +517,13 @@ def _collect_raw_youtube(ssm,now,read=request):
     return out
 
 def _collect_raw_instagram(ssm,now,read=request):
-    token=secure(ssm,"/launchlayer/instagram/access-token")
-    actor=read(IG_BASE+"me?"+urlencode({"fields":"user_id,username"}),token)
-    if str(actor["user_id"])!=IG_ACTOR or actor["username"].casefold()!="launchlayer.tech":raise ValueError("wrong Instagram account")
-    media=read(IG_BASE+f"{IG_ACTOR}/media?"+urlencode({"fields":"id,username,timestamp","limit":5}),token)
+    token,base,graph=ig_secure(ssm)
+    ig_actor(read,base,token,graph,"username")
+    media=read(base+f"{IG_ACTOR}/media?"+urlencode({"fields":"id,username,timestamp","limit":5}),token)
     out=[]
     for m in media.get("data",[])[:3]:
         if not recent(m.get("timestamp"),now):continue
-        page=read(IG_BASE+f"{m['id']}/comments?"+urlencode({"fields":"id,from,text,timestamp,hidden,parent_id,replies{id}","limit":25}),token)
+        page=read(base+f"{m['id']}/comments?"+urlencode({"fields":"id,from,text,timestamp,hidden,parent_id,replies{id}","limit":25}),token)
         for c in page.get("data",[]):
             author=c.get("from") or {}
             if not author.get("id") or str(author["id"])==IG_ACTOR or c.get("hidden") or c.get("parent_id") or (c.get("replies") or {}).get("data"):continue

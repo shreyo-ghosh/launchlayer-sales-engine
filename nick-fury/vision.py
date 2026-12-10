@@ -17,6 +17,8 @@ WINDOWS=(24,72,168)
 CRM_ID_HASH="fd2dfa0313a6823926322bf3da8ec00bfbaad7972ca47e14de9235b7064f0bc9"
 CAL="https://calendly.com/launchlayer-techh"
 BASES={"crm":"https://api.hubapi.com/","calendar":"https://api.calendly.com/"}
+# Cloudflare in front of api.calendly.com answers urllib's default agent with 403 (error 1010).
+USER_AGENT="LaunchLayer-FRIDAY/1.0 (+https://shreyo-ghosh.github.io/launchlayer-sales-engine/)"
 
 def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
@@ -42,7 +44,7 @@ def request(service,path,token,body=None,timeout=5):
             raise ValueError("read-only calendar request required")
     else:
         raise ValueError("unknown source")
-    req=urllib.request.Request(BASES[service]+path,headers={"Authorization":"Bearer "+token,"Accept":"application/json","Content-Type":"application/json"},
+    req=urllib.request.Request(BASES[service]+path,headers={"Authorization":"Bearer "+token,"Accept":"application/json","Content-Type":"application/json","User-Agent":USER_AGENT},
                                data=json.dumps(body).encode() if body is not None else None)
     with urllib.request.build_opener(NoRedirect()).open(req,timeout=timeout) as response:
         raw=response.read(1_000_001)

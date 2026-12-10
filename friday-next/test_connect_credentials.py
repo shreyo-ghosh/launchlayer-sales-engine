@@ -330,6 +330,8 @@ class DryRun(unittest.TestCase):
 
 def instagram_http(me=None, exchange_ok=True, refresh_ok=False):
     def http(url, headers=None, form=None, timeout=15):
+        if url.startswith(cc.FB_HOST) or (headers and not headers.get("Authorization", "").startswith("Bearer IGAA")):
+            raise cc.HttpFailure(400, None, 190)
         if url.startswith(cc.IG_HOST + "v25.0/me?"):
             assert "access_token" not in url and headers["Authorization"].startswith("Bearer IGAA")
             return me or {"id": "app-scoped", "user_id": cc.IG_ACTOR, "username": "LaunchLayer.Tech", "account_type": "Business"}
@@ -388,7 +390,7 @@ class Instagram(unittest.TestCase):
         self.assertEqual((code, aws.puts), (1, []))
         code, out = run(["instagram"], aws, FakeIo(hidden=["EAAB" + "x" * 40]), http=instagram_http())
         self.assertEqual((code, aws.puts), (1, []))
-        self.assertIn("Facebook Login token", out)
+        self.assertIn("did not accept this token on any Instagram API", out)
 
     def test_me_response_wrapped_in_data_is_accepted(self):
         aws = FakeAws()

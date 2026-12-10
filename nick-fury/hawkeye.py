@@ -575,6 +575,7 @@ def handler(event,context):
 YT_UPLOAD_URL="https://www.googleapis.com/upload/youtube/v3/videos?uploadType=multipart&part=snippet,status"
 YT_VIDEO_LIST="https://www.googleapis.com/youtube/v3/videos"
 IG_GRAPH_BASE="https://graph.instagram.com/v25.0/"
+IG_FB_BASE="https://graph.facebook.com/v25.0/"
 YT_CHANNEL_ID="UCOafZATka7QRig0GFKX9n6w"
 IG_ACTOR_ID="17841476097716229"
 OPENING_DIMS=("specificity","curiosity","visible_proof","truthfulness","audience_fit")
@@ -729,47 +730,66 @@ def _publish_youtube_official(ssm,asset,now,http_fn=_official_http):
         raise ValueError("missing YouTube video id")
     return {"status":"PUBLISHED","provider_post_id":vid}
 
+def _instagram_credential(value):
+    """(token, base, graph). A raw string is an Instagram Login token (graph.instagram.com); JSON schema 2 is a
+    Unified or Facebook Login credential used on graph.facebook.com with the account id in the path."""
+    v=str(value or "").strip()
+    if not v.startswith("{"):return v,IG_GRAPH_BASE,False
+    try:c=json.loads(v)
+    except ValueError:return "",IG_GRAPH_BASE,False
+    if (not isinstance(c,dict) or c.get("schema")!=2 or c.get("login") not in ("unified","facebook") or c.get("api_host")!="graph.facebook.com"
+            or str(c.get("ig_user_id"))!=IG_ACTOR_ID or not isinstance(c.get("access_token"),str) or not c["access_token"].strip()):
+        return "",IG_GRAPH_BASE,False
+    return c["access_token"].strip(),IG_FB_BASE,True
+
 def _publish_instagram_official(ssm,asset,now,http_fn=_official_http,sleep=time.sleep):
     try:
         param=ssm.get_parameter(Name="/launchlayer/instagram/access-token",WithDecryption=True)["Parameter"]
-        if param["Type"]!="SecureString" or not param["Value"].strip():
+        if param["Type"]!="SecureString":
             return {"status":"MISSING_CREDENTIALS","reason":"instagram token missing"}
-        token=param["Value"].strip()
+        token,base,graph=_instagram_credential(param["Value"])
+        if not token:
+            return {"status":"MISSING_CREDENTIALS","reason":"instagram token missing"}
     except Exception:
         return {"status":"MISSING_CREDENTIALS","reason":"instagram token missing"}
     if not isinstance(asset.get("media_url"),str) or not asset["media_url"].startswith("https://"):
         return {"status":"MISSING_MEDIA","reason":"public HTTPS video_url required for Instagram Graph API"}
     import urllib.parse
-    actor=http_fn(f"{IG_GRAPH_BASE}me?"+urllib.parse.urlencode({"fields":"user_id,username","access_token":token}))
-    if str(actor.get("user_id"))!=IG_ACTOR_ID or str(actor.get("username","")).casefold()!="launchlayer.tech":
+    if graph:
+        actor=http_fn(f"{base}{IG_ACTOR_ID}?fields=id,username",{"Authorization":"Bearer "+token,"Accept":"application/json"})
+        actor_id=actor.get("id")
+    else:
+        actor=http_fn(f"{IG_GRAPH_BASE}me?fields=user_id,username",{"Authorization":"Bearer "+token,"Accept":"application/json"})
+        actor_id=actor.get("user_id")
+    if str(actor_id)!=IG_ACTOR_ID or str(actor.get("username","")).casefold()!="launchlayer.tech":
         raise PermissionError("wrong Instagram account")
     caption=_with_disclosure(asset.get("copy",""),asset)[:2100]
     container=http_fn(
-        f"{IG_GRAPH_BASE}{IG_ACTOR_ID}/media",
+        f"{base}{IG_ACTOR_ID}/media",
         {"Content-Type":"application/x-www-form-urlencoded","Authorization":"Bearer "+token},
         urllib.parse.urlencode({"media_type":"REELS","video_url":asset["media_url"],"caption":caption,"share_to_feed":"true"}).encode(),
     )
     cid=str(container.get("id",""))
     if not IG_CONTAINER_ID.fullmatch(cid):raise ValueError("instagram container id missing")
-    return _instagram_finish(token,cid,http_fn,sleep)
+    return _instagram_finish(token,cid,http_fn,sleep,base=base)
 
 IG_CONTAINER_ID=re.compile(r"[A-Za-z0-9_]{1,64}")
 IG_STATUS_ATTEMPTS=4
 IG_STATUS_INTERVAL=3
 IG_CONTAINER_TTL=timedelta(hours=24)
 
-def _instagram_container_status(token,cid,http_fn):
-    res=http_fn(f"{IG_GRAPH_BASE}{cid}?fields=status_code",{"Authorization":"Bearer "+token,"Accept":"application/json"})
+def _instagram_container_status(token,cid,http_fn,base=IG_GRAPH_BASE):
+    res=http_fn(f"{base}{cid}?fields=status_code",{"Authorization":"Bearer "+token,"Accept":"application/json"})
     code=res.get("status_code") if isinstance(res,dict) else None
     return code if code in ("FINISHED","IN_PROGRESS","ERROR","EXPIRED","PUBLISHED") else "UNKNOWN"
 
-def _instagram_finish(token,cid,http_fn,sleep,attempts=IG_STATUS_ATTEMPTS):
+def _instagram_finish(token,cid,http_fn,sleep,attempts=IG_STATUS_ATTEMPTS,base=IG_GRAPH_BASE):
     """Publish an existing Reel container only once Meta reports FINISHED; never re-create it."""
     import urllib.parse
     code="UNKNOWN"
     for attempt in range(attempts):
         if attempt:sleep(IG_STATUS_INTERVAL)
-        try:code=_instagram_container_status(token,cid,http_fn)
+        try:code=_instagram_container_status(token,cid,http_fn,base)
         except Exception:code="UNKNOWN"
         if code not in ("IN_PROGRESS","UNKNOWN"):break
     if code in ("ERROR","EXPIRED"):
@@ -779,7 +799,7 @@ def _instagram_finish(token,cid,http_fn,sleep,attempts=IG_STATUS_ATTEMPTS):
     if code!="FINISHED":
         return {"status":"CONTAINER_PENDING","reason":"instagram container still processing; publish deferred","container_id":cid}
     pub=http_fn(
-        f"{IG_GRAPH_BASE}{IG_ACTOR_ID}/media_publish",
+        f"{base}{IG_ACTOR_ID}/media_publish",
         {"Content-Type":"application/x-www-form-urlencoded","Authorization":"Bearer "+token},
         urllib.parse.urlencode({"creation_id":cid}).encode(),
     )
@@ -788,11 +808,12 @@ def _instagram_finish(token,cid,http_fn,sleep,attempts=IG_STATUS_ATTEMPTS):
     return {"status":"PUBLISHED","provider_post_id":pid}
 
 def _instagram_token(ssm):
+    """(token, base); token is "" when the credential is missing or malformed."""
     try:
         p=ssm.get_parameter(Name="/launchlayer/instagram/access-token",WithDecryption=True)["Parameter"]
-        return p["Value"].strip() if p.get("Type")=="SecureString" else ""
+        return _instagram_credential(p["Value"])[:2] if p.get("Type")=="SecureString" else ("",IG_GRAPH_BASE)
     except Exception:
-        return ""
+        return "",IG_GRAPH_BASE
 
 def _settle_instagram(table,day,now,fp,out,idemp_key,created_at=None):
     """Only a published Reel consumes the fingerprint; pending keeps the lock, failure releases it."""
@@ -829,11 +850,11 @@ def _resume_instagram(table,ssm,day,now,ch_state,http_fn,sleep):
         expired=True
     if expired:
         return _settle_instagram(table,day,now,fp,{"status":"CONTAINER_FAILED","reason":"instagram container EXPIRED","container_id":cid},idemp_key)
-    token=_instagram_token(ssm)
+    token,base=_instagram_token(ssm)
     if not token:
         return {"status":"MISSING_CREDENTIALS","reason":"instagram token missing","container_id":cid}
     try:
-        out=_instagram_finish(token,cid,http_fn,sleep)
+        out=_instagram_finish(token,cid,http_fn,sleep,base=base)
     except Exception as exc:
         expires=int(now.timestamp())+TTL
         try:
@@ -932,7 +953,7 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
         elif channel=="Instagram":
             try:
                 ip=ssm.get_parameter(Name="/launchlayer/instagram/access-token",WithDecryption=True)["Parameter"]
-                itok=ip["Value"].strip() if ip.get("Type")=="SecureString" else ""
+                itok=_instagram_credential(ip["Value"])[0] if ip.get("Type")=="SecureString" else ""
             except Exception:
                 itok=""
             if not itok:

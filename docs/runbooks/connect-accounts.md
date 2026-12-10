@@ -30,8 +30,12 @@ and `NATIVE_SEND_ENABLED` stays `"false"` until you approve those separately
      signing in to your own accounts, click **Advanced > Go to LaunchLayer (unsafe)** to continue.
    - Keep the downloaded Desktop-app client JSON in your private folder, for example
      `~/launchlayer-secrets/`. The helper asks for its path. You can drag the file into the terminal.
-3. **Meta app "LaunchLayer FRIDAY".** Under Instagram > *API setup with Instagram business login*,
-   keep the Instagram app secret visible on that page. You will paste it into a hidden prompt.
+3. **Meta app "LaunchLayer FRIDAY"** (app ID `1531294118923221`, Instagram API with **Unified Login**,
+   configuration `2403935217111747`). The token comes from Use cases > *Manage messaging & content on
+   Instagram* > Customize > *API setup with Unified login* > *Generate access tokens* > **Generate token**
+   (shown once). Optional but recommended: keep App settings > Basic > **App secret** visible; with it
+   Meta reports the token's exact expiry and permissions. Also note the *Token expiration* shown in the
+   configuration preview (Configure your app > configuration `2403935217111747`).
 4. **Calendly.** Create a personal access token at
    <https://calendly.com/integrations/api_webhooks> (Integrations > API and webhooks > Personal access
    tokens). If Calendly asks for scopes, choose `users:read` and `scheduled_events:read`.
@@ -46,7 +50,7 @@ step to check everything without saving. Press `Ctrl-C` at any time to stop; not
 | --- | --- | --- | --- | --- |
 | 1 | `python3 scripts/connect_credentials.py check` | nothing | Your AWS account, then a list of credential names marked present or missing. Values are never shown. | 1 min |
 | 2 | `python3 scripts/connect_credentials.py youtube` | The path to the Desktop-app client JSON. Then a browser window: sign in with the Google account that owns the LaunchLayer channel, pick the channel, and **tick all four boxes**. | `Signed in to channel: LaunchLayer (UCOafZATka7QRig0GFKX9n6w)`, the redacted shape, then `Type yes`. | 4 min |
-| 3 | `python3 scripts/connect_credentials.py instagram` | Hidden: the Instagram token from **Generate token**. Hidden: the Instagram app secret (Enter skips it). If Meta cannot confirm the expiry, it asks whether the token came from **Generate token**. | `Account: @launchlayer.tech (Business). Token valid for about 60 days.`, then `Type yes`. | 3 min |
+| 3 | `python3 scripts/connect_credentials.py instagram` | Hidden: the token from **Generate token**. Hidden: the Meta app secret (Enter skips it). Without the secret it asks for the *Token expiration* from the configuration preview (`never`, a number of days, or Enter if unsure). | `Token type: Instagram API with Unified Login ...`, `Account: @launchlayer.tech (id 17841476097716229).`, least-privilege notes, the expiry, the redacted shape, then `Type yes`. | 3 min |
 | 4 | `python3 scripts/connect_credentials.py gmail` | The same client JSON path. In the browser, choose **admin@launchlayer.in** (not your personal Gmail) and approve "send email" and "view email metadata". | `Signed in as admin@launchlayer.in.`, then `Type yes`. If you pick another account, it stops and saves nothing. | 4 min |
 | 5 | `python3 scripts/connect_credentials.py calendly` | Hidden: the Calendly personal access token. | `Calendly account: <your name> (email at <domain>)`, then `Type yes`. | 2 min |
 | 6 | `python3 scripts/connect_credentials.py check` | nothing | All five names show `[present]`, and the Instagram expiry date is listed. | 1 min |
@@ -85,6 +89,14 @@ python scripts\connect_credentials.py health
 - **Client file safety on Windows:** keep it in a folder only you can read (for example
   `%USERPROFILE%\launchlayer-secrets`). Windows has no `chmod`; to restrict it yourself run
   `icacls "$HOME\launchlayer-secrets" /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F"`.
+- **Connect the Unified Login Instagram token (replaces the current one only after you type `yes`):**
+
+  ```powershell
+  python scripts\connect_credentials.py instagram --dry-run   # rehearse: nothing is written
+  python scripts\connect_credentials.py instagram             # store after reviewing the redacted shape
+  python scripts\connect_credentials.py health --only instagram calendly
+  ```
+
 - **Temporary files.** The helper creates a private folder under `%TEMP%`, runs `icacls /inheritance:r
   /grant:r *<your SID>:F` on the folder and the file, then reads the access list back. If the access
   list is not exactly "you only" (no Everyone, Users, Authenticated Users or SYSTEM entry), it stops
@@ -96,8 +108,8 @@ python scripts\connect_credentials.py health
 | SSM name (`ap-south-1`) | Type | Value | Used by |
 | --- | --- | --- | --- |
 | `/launchlayer/youtube/oauth` | SecureString | JSON `{"client_id","client_secret","refresh_token","token_uri","scopes":[4 URLs],"channel_id","created_at","created_by"}` | Analytics collector, Captain America (comments, metrics), Hawkeye (upload), legacy manager |
-| `/launchlayer/instagram/access-token` | SecureString | Raw long-lived Instagram Login token (a plain string, no JSON) | Analytics collector, Captain America, Hawkeye, legacy manager |
-| `/launchlayer/instagram/token-meta` | String (not secret) | JSON `{"schema":1,"login":"instagram","api_host":"graph.instagram.com","api_version":"v25.0","username","user_id","account_type","stored_at","expires_at","renew_by","expiry_source"}` | `check`, analytics expiry warning |
+| `/launchlayer/instagram/access-token` | SecureString | **Unified Login / Facebook Login:** JSON `{"schema":2,"login":"unified"\|"facebook","api_host":"graph.facebook.com","api_version":"v25.0","access_token","ig_user_id":"17841476097716229","username","app_id","config_id","client_business_id","stored_at"}`. **Instagram Login (legacy):** the raw token string. Readers choose the API host from this shape, never from the token's first letters. | Analytics collector, Captain America, Hawkeye, legacy manager |
+| `/launchlayer/instagram/token-meta` | String (not secret) | JSON with `login`, `token_type`, `api_host`, `user_id`, `app_id`, `config_id`, `client_business_id`, `stored_at`, `expires_at` (or `null`), `never_expires`, `data_access_expires_at`, `renew_by`, `expiry_source` (`debug_token`, `owner_configuration`, `exchange`, `refresh`, `estimated` or `unknown`) and `scopes`. Never contains the token. | `check`, `health`, analytics expiry warning |
 | `/launchlayer/gmail/send-oauth` | SecureString | JSON `{"client_id","client_secret","refresh_token","token_uri","scopes":[gmail.send, gmail.metadata],"account":"admin@launchlayer.in",...}` | Daredevil `GmailTransport` |
 | `/launchlayer/calendly/read-token` | SecureString | Raw personal access token (a plain string) | Vision, analytics collector, Daredevil bookings, legacy manager |
 
@@ -124,7 +136,8 @@ problem, `1` wrong AWS account.
 | Credential | What it calls (all read-only) | Reports |
 | --- | --- | --- |
 | YouTube | Google token endpoint (refresh-token exchange), `channels?mine=true`, one YouTube Analytics report for views | Channel identity, granted permissions, refresh-token validity, stored scope list, age (7-day Testing-mode warning) |
-| Instagram | `graph.instagram.com/v25.0/me`, insights read, media and comments list, `content_publishing_limit` (quota read), `me/conversations` (list) | Account identity, token validity, which of the five permissions work, expiry from `token-meta` |
+| Instagram (Unified Login) | `graph.facebook.com/v25.0/17841476097716229?fields=id,username`, `me/assigned_instagram_accounts`, `debug_token` (if Meta allows), insights read, media and comments list, `content_publishing_limit` (quota read) | Account identity, assignment to the system-user token, token validity, `instagram_basic` / `instagram_content_publish` / `instagram_manage_insights` / `instagram_manage_comments`, unnecessary extra permissions, expiry (Meta's answer, else `token-meta`) |
+| Instagram (Instagram Login, legacy) | `graph.instagram.com/v25.0/me`, insights read, media and comments list, `content_publishing_limit`, `me/conversations` (list) | Account identity, token validity, which of the five `instagram_business_*` permissions work, expiry from `token-meta` |
 | Gmail send | Token refresh, `users/me/profile` | Mailbox identity, exactly `gmail.send` + `gmail.metadata`, token validity |
 | Gmail read | Token refresh, `users/me/profile` | Mailbox identity, `gmail.readonly`, token validity |
 | Calendly | `users/me`, `scheduled_events?count=1` | Account identity, token validity, bookings read permission |
@@ -136,9 +149,10 @@ but not exercised, because the only way to exercise them is to upload or post.
 
 Limits you should know:
 
-- Instagram offers no read-only way to ask a token's expiry. If `/launchlayer/instagram/token-meta` is
-  missing, the report says `expiry unknown`. Generate a new token and run step 3; it asks before replacing
-  the old one and records the expiry.
+- Instagram expiry depends on how the token was issued. For Unified Login it is set by the configuration
+  (`never` or a fixed period) and Meta reports it only to an app token (`debug_token`), so `health`
+  uses Meta's answer when it can and otherwise the value recorded in `token-meta`. Nothing assumes 60
+  days except a legacy Instagram Login token whose exchange did not return a lifetime.
 - Calendly personal access tokens do not expire, and scopes can only be seen in the Calendly page.
   A `403` on bookings means the token was created without `scheduled_events:read`.
 - A Google refresh exchange issues a fresh one-hour access token. It changes nothing stored, but it is a
@@ -161,11 +175,12 @@ until the separately reviewed IAM change is applied (see the last section).
 
 ## Renewals
 
-- **Instagram (every 60 days).** The token stops working 60 days after it is created or refreshed.
-  `check` and the FRIDAY analytics card warn when fewer than 14 days remain. To renew, click
-  **Generate token** in the Meta dashboard again, then run step 3 again. Meta also offers a refresh
-  call for long-lived tokens that are at least 24 hours old. The helper uses it to confirm the exact
-  expiry when it can.
+- **Instagram (depends on the configuration).** A Unified Login token (Business Integration System
+  User token) lasts as long as configuration `2403935217111747` says: `never`, or a fixed period. It
+  also stops if the business removes the app or moves @launchlayer.tech to another business portfolio.
+  `check`, `health` and the FRIDAY analytics card warn when fewer than 14 days remain (or when data
+  access ends). To renew, click **Generate token** again and rerun step 3. A legacy Instagram Login
+  token lasts 60 days from creation or refresh.
 - **Google (YouTube and Gmail).** Refresh tokens stay valid while the app is *In production* and in
   use. They stop working if the app is left in *Testing* (after 7 days), if you change the Google
   password on that account (Gmail scopes), if you remove access at
@@ -183,7 +198,12 @@ until the separately reviewed IAM change is applied (see the last section).
 | `Google did not return a long-term authorization` | Remove "LaunchLayer" at <https://myaccount.google.com/permissions>, then run the step again. |
 | `You signed in with an account at ..., not admin@launchlayer.in` | Run `gmail` again and choose admin@launchlayer.in. If it is not listed, click *Use another account*. |
 | `Is the Gmail API enabled` | Enable the Gmail API (link above), wait a minute, and retry. |
-| `This is a Facebook Login token` | Generate the token on the *Instagram business login* page, not the Graph API Explorer. |
+| `Meta did not accept this token on any Instagram API` | The token was copied incompletely, expired or was revoked. Click **Generate token** again (it is shown once). |
+| `This token can reach ... Instagram account(s), but not @launchlayer.tech` | In the Meta login, choose the LaunchLayer business portfolio and tick @launchlayer.tech. |
+| `This token was issued to a different Meta app` | Generate it from the LaunchLayer FRIDAY app (`1531294118923221`). |
+| `Missing permissions LaunchLayer needs: ...` | Edit configuration `2403935217111747` and add the listed permission, then generate a new token. |
+| `Calendly's network firewall (Cloudflare 1010) blocked this request` | Not a token problem. The helper and Lambdas now send a `User-Agent`; update with `git pull`. If it persists, a proxy or VPN is altering requests: retry off the VPN. |
+| `Calendly accepted the token but refused this request: a permission or scope is missing` | Create a token with `users:read` and `scheduled_events:read`. |
 | `different Instagram account` / `different Calendly account` | Sign in as @launchlayer.tech / the `launchlayer-techh` Calendly account. |
 | Admin@launchlayer.in sign-in blocked by the organisation | In Google Workspace Admin > Security > API controls, allow the `launchlayer-analytics` OAuth client. |
 
@@ -208,41 +228,62 @@ until the separately reviewed IAM change is applied (see the last section).
   Google refresh-token exchange. Tests assert that no request mentions publishing, messaging or sending.
 - Console safety: on Windows consoles with an older code page the helper replaces characters it cannot
   show instead of crashing; the AWS CLI is run by its full path with no shell, no stdin and UTF-8 output.
-- Tests: `friday-next/test_connect_credentials.py` and `friday-next/test_connect_health.py` (every network and AWS call mocked). They also feed
+- Calendly: `api.calendly.com` sits behind Cloudflare, which answers Python's default `Python-urllib/x.y`
+  agent with `403` (Cloudflare error 1010) before Calendly sees the token. PowerShell's
+  `Invoke-RestMethod` sends its own agent, which is why it worked. The helper, Vision, Daredevil and the
+  FRIDAY analytics collector now send `LaunchLayer-FRIDAY/1.0`. Errors are classified: a Cloudflare
+  block is reported as a block (not a token problem), `401` as invalid or revoked, `403` from Calendly
+  as a missing scope. If Python uses an HTTPS proxy (environment or Windows settings), its host is named.
+- Tests: `friday-next/test_connect_credentials.py`, `friday-next/test_connect_health.py` and `friday-next/test_instagram_unified.py` (every network and AWS call mocked). They also feed
   the stored shapes into the real readers in `chat.py`, `hawkeye.py`, `captain_america.py`,
   `gmail_outbound.py`, `daredevil.py` and `vision.py`.
 
-## Instagram: what the code uses, and what is still open
+## Instagram: what the code uses
 
-All LaunchLayer Instagram code uses **Instagram API with Instagram Login** on
-`https://graph.instagram.com/v25.0/` with a Bearer Instagram User token. That matches the owner's
-token. No Facebook Login (`graph.facebook.com`) path exists or is needed. Meta's current pages show
-`v27.0` in their examples. `v25.0` is still a supported version; move up in a separate change.
+Every Instagram reader accepts both stored shapes and picks the API host from the stored shape:
 
-| Feature | Code | Endpoint | Permission (Instagram Login) | Owner's token has it? |
-| --- | --- | --- | --- | --- |
-| Identity check | all readers | `GET /me?fields=user_id,username` | `instagram_business_basic` | Yes |
-| Insights (analytics) | `friday-next/chat.py` `analytics_instagram` | `GET /<IG_ID>/insights`, `GET /<MEDIA_ID>/insights` | `instagram_business_manage_insights` | Yes |
-| Comment read and replies | `nick-fury/captain_america.py` | `GET /<MEDIA_ID>/comments`, `POST /<COMMENT_ID>/replies` | `instagram_business_manage_comments` | Yes |
-| Reel publishing | `nick-fury/hawkeye.py` `_publish_instagram_official` | `POST /<IG_ID>/media` then `POST /<IG_ID>/media_publish` | `instagram_business_content_publish` | Yes |
-| Private reply (DM to a commenter) | `nick-fury/captain_america.py` `_send_instagram_private_reply` | `POST /<IG_ID>/messages` with `recipient.comment_id` | See note | **Treat as no** |
+| Stored value | API host | Identity check | Permission family |
+| --- | --- | --- | --- |
+| JSON `schema 2`, `login: "unified"` (owner's current Meta setup) | `https://graph.facebook.com/v25.0/` | `GET /17841476097716229?fields=id,username` (with Unified Login, `/me` is the system user, not the account) | `instagram_*` |
+| JSON `schema 2`, `login: "facebook"` (Page-based) | `https://graph.facebook.com/v25.0/` | same | `instagram_*` + Page permissions |
+| Raw string (legacy) | `https://graph.instagram.com/v25.0/` | `GET /me?fields=user_id,username` | `instagram_business_*` |
 
-**Private replies stay OFF** (`AUTO_COMMENT_DM_ENABLED` unset and `comments.dm_enabled` false). Meta's
-private-replies page lists only `instagram_business_basic` and `instagram_business_manage_comments` for
-Instagram Login. However, the `/messages` endpoint belongs to the Instagram Messaging API, which
-documents `instagram_business_manage_messages`. That permission is not on the owner's token. Before
-turning DMs on, add `instagram_business_manage_messages` to the Meta app, click **Generate token**
-again, rerun step 3, and test one private reply by hand.
+The token always travels in the `Authorization: Bearer` header, never in a URL (Meta's `debug_token`
+needs the inspected token as `input_token`; the helper sends that only to `graph.facebook.com` over TLS
+and never prints it).
 
-**Open issue for a separate backend PR (not fixed here):** `nick-fury/hawkeye.py`
-`_publish_instagram_official` (lines 728-757) calls `POST /<IG_ID>/media_publish` (line 751) right after
-creating the Reel container. It never checks `GET /<CONTAINER_ID>?fields=status_code` for `FINISHED`.
-Meta's content-publishing guide says video containers process asynchronously and recommends polling
-the status once per minute for up to 5 minutes. As written, a Reel publish will usually fail and be
-marked `UNCERTAIN`. Instagram auto-publish is OFF, so this has no effect today. Hawkeye's identity check
-(line 739) also puts the token in the URL query; switch it to the Bearer header in the same fix.
+| Feature | Code | Endpoint (both hosts) | Unified Login permission |
+| --- | --- | --- | --- |
+| Identity | Hawkeye, Captain America, FRIDAY analytics, legacy manager (`src/instagram.py`) | see above | `instagram_basic` |
+| Insights (analytics) | `friday-next/chat.py` `analytics_instagram` | `GET /<IG_ID>/insights`, `GET /<MEDIA_ID>/insights` | `instagram_manage_insights` |
+| Comment read and replies | `nick-fury/captain_america.py` | `GET /<MEDIA_ID>/comments`, `POST /<COMMENT_ID>/replies` | `instagram_manage_comments` |
+| Reel publishing | `nick-fury/hawkeye.py` `_publish_instagram_official` | `POST /<IG_ID>/media`, poll `GET /<CONTAINER_ID>?fields=status_code` until `FINISHED`, then `POST /<IG_ID>/media_publish` | `instagram_content_publish` |
+| Private reply (DM) | `nick-fury/captain_america.py` `_send_instagram_private_reply` | `POST /<IG_ID>/messages` | `instagram_manage_messages` (stays OFF) |
+
+Least privilege: LaunchLayer needs exactly `instagram_basic`, `instagram_content_publish`,
+`instagram_manage_insights` and `instagram_manage_comments`. Meta's default Unified Login configuration
+also adds `instagram_manage_messages` (required by Meta for that configuration; DMs stay OFF in
+LaunchLayer), `ads_management` and `ads_read`. The helper and `health` list any extras so they can be
+removed from the configuration. `business_management` is only needed to refresh tokens with Meta's
+token management API.
+
+Pepper Potts does not hold or read the Instagram token. It schedules through Publora using the target
+`instagram-17841476097716229`, so it needs no change.
+
+The legacy manager (`src/friday_cloud.py` + `src/instagram.py`) is deployed by Terraform, not by the
+Avengers CD workflow. Its source now accepts both shapes, but it changes in AWS only when that
+Terraform stack is applied, which this fix does not do.
 
 ### Meta documentation relied on (fetched 2026-12-10)
+
+- Unified Login get started (configuration, Generate token, `/me?fields=client_business_id`, `/me/assigned_instagram_accounts`):
+  <https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/get-started>
+- Unified Login tokens (Business Integration System User token, expiry set by the configuration, `graph.facebook.com` with the account ID in the path):
+  <https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/authentication>
+- Unified Login permissions and the `instagram_business_*` to `instagram_*` mapping:
+  <https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/permissions>
+- `debug_token` (needs an app token or an app developer's token; `expires_at` 0 means no expiry):
+  <https://developers.facebook.com/docs/graph-api/reference/debug_token/>
 
 - Long-lived token exchange (`GET https://graph.instagram.com/access_token?grant_type=ig_exchange_token&client_secret=…&access_token=…`, 60 days):
   <https://developers.facebook.com/docs/instagram-platform/reference/access_token>

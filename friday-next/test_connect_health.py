@@ -354,7 +354,7 @@ class Health(unittest.TestCase):
         self.assertEqual(code, 0, out)
         for expected in ("channel identity: LaunchLayer (%s)" % cc.YOUTUBE_CHANNEL, "mailbox identity: admin@launchlayer.in",
                          "granted permissions: gmail.send, gmail.metadata", "granted permissions: gmail.readonly",
-                         "account @launchlayer.tech, Business", "expires %s (40 days left)" % (NOW + timedelta(days=40)).date(),
+                         "account @launchlayer.tech, id %s, Business" % cc.IG_ACTOR, "expires %s (40 days left)" % (NOW + timedelta(days=40)).date(),
                          "personal access tokens do not expire", "email at gmail.com", "YouTube Analytics API answered",
                          "instagram_business_content_publish: granted", "instagram_business_manage_comments: granted"):
             self.assertIn(expected, out)
@@ -414,14 +414,14 @@ class Health(unittest.TestCase):
     def test_instagram_rejected_token_fails(self):
         code, out = health(HealthAws(good_secrets(), meta=good_meta()), FakeNet(ig_me_error=True), only=["instagram"])
         self.assertEqual(code, 3)
-        self.assertIn("rejected the token", out)
+        self.assertIn("invalid, expired or revoked", out)
 
     def test_instagram_json_envelope_or_facebook_style_value_fails(self):
         secrets = good_secrets()
         secrets[cc.INSTAGRAM_PARAM] = json.dumps({"access_token": IG_LONG})
         code, out = health(HealthAws(secrets, meta=good_meta()), FakeNet(), only=["instagram"])
         self.assertEqual(code, 3)
-        self.assertIn("not a raw token", out)
+        self.assertIn("neither a raw Instagram Login token nor a schema-2", out)
         self.assertNotIn(IG_LONG, out)
 
     def test_youtube_refresh_revoked_and_missing_scope_and_wrong_channel(self):
