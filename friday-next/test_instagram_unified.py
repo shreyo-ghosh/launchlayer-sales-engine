@@ -425,6 +425,14 @@ class Transport(unittest.TestCase):
         err.headers["cf-mitigated"] = "challenge"
         _, exc = self.send(err)
         self.assertIs(exc.blocked, True)
+        err = http_error(401, b'{"title":"Unauthenticated"}')
+        err.headers["cf-mitigated"] = "challenge"
+        _, exc = self.send(err)
+        self.assertIsNone(exc.blocked)
+
+    def test_cloudflare_html_block_page(self):
+        _, exc = self.send(http_error(403, b'<h1><span data-translate="error">Error</span><span>1010</span></h1>'))
+        self.assertEqual(exc.blocked, 1010)
 
     def test_health_and_connect_report_a_block_as_a_block(self):
         def blocked(url, headers=None, form=None, timeout=15):

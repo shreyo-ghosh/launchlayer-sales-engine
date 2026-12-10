@@ -219,10 +219,10 @@ def _error_info(exc):
             elif re.fullmatch(r"[A-Za-z ]{1,40}", title):
                 info["title"] = title
     elif exc.code == 403:
-        edge = re.search(rb"error code: (1[0-9]{3})", raw or b"")
+        edge = re.search(rb"error code: (1[0-9]{3})|Error(?:</span><span>| )(1[0-9]{3})", raw or b"")
         if edge:
-            info["blocked"] = int(edge.group(1))
-    if "blocked" not in info and mitigated == "challenge":
+            info["blocked"] = int(edge.group(1) or edge.group(2))
+    if "blocked" not in info and exc.code == 403 and mitigated == "challenge":
         info["blocked"] = True
     return info
 
@@ -958,7 +958,8 @@ def connect_graph_instagram(args, aws, io, now, token, found):
         say("Meta token details: type %s; %s." % (token_type or "unknown", "never expires" if never else
                                                    ("expires " + expires.date().isoformat() if expires else "expiry not reported")))
     else:
-        say("Meta did not share token details (that needs the app secret). Testing permissions with read-only requests instead.")
+        say("Meta did not share token details" + ("" if app_secret else " (that needs the app secret)") +
+            ". Testing permissions with read-only requests instead.")
         expires, never, data_access, token_type, scopes = None, False, None, None, None
         try:
             probes = ig_graph_probes(token, now)

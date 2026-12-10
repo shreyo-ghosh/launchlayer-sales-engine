@@ -562,6 +562,9 @@ def auto_respond(table,ssm,day,now,*,collectors=None,poster=None,dm_sender=None,
     ccfg=config.get("comments",{})
     hourly_cap=min(10,max(1,int(ccfg.get("hourly_cap",5))))
     dm_enabled=os.environ.get("AUTO_COMMENT_DM_ENABLED")=="true" and bool(ccfg.get("dm_enabled"))
+    if dm_enabled and dm_sender is None:
+        try:dm_enabled=not ig_secure(ssm)[2]
+        except Exception:dm_enabled=False
     dm_keywords=ccfg.get("dm_keywords") or {}
     post_fn=poster or (lambda ch,cid,txt:_post_comment_reply_official(ssm,ch,cid,txt,now))
     dm_fn=dm_sender or (lambda ch,cid,txt:_send_instagram_private_reply(ssm,cid,txt))
