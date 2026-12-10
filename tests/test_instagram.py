@@ -1,7 +1,48 @@
+import json
+import os
+import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pathlib import Path
 from src import instagram as ig, friday_cloud as f
+
+UNIFIED = json.dumps({"schema": 2, "login": "unified", "api_host": "graph.facebook.com",
+                      "access_token": "EAAG-unified", "ig_user_id": ig.ACCOUNT_ID})
+
+
+class LegacyInstagramOff(unittest.TestCase):
+    def review(self, env):
+        names = []
+        ssm = Mock()
+
+        def get_parameter(Name, WithDecryption=True):
+            names.append(Name)
+            raise RuntimeError("no AWS in tests")
+        ssm.get_parameter.side_effect = get_parameter
+        boto3 = Mock()
+        boto3.client.return_value = ssm
+        boto3.resource.return_value.Table.return_value.get_item.return_value = {}
+        context = Mock(invoked_function_arn="arn:aws:lambda:ap-south-1:197517025619:function:launchlayer-friday")
+        context.get_remaining_time_in_millis.return_value = 900000
+        with patch.dict(sys.modules, {"boto3": boto3}), patch.dict(os.environ, env, clear=True), \
+                patch.object(f, "review") as review:
+            f.handler({"action": "review"}, context)
+        saved = json.loads(boto3.resource.return_value.Table.return_value.put_item.call_args.kwargs["Item"]["data"])
+        return names, review.call_args.args[5], saved
+
+    def test_review_never_reads_the_instagram_token_without_the_flag(self):
+        for env in ({"TABLE": "t", "ACCESS_HASH": "h"}, {"TABLE": "t", "ACCESS_HASH": "h", "LEGACY_INSTAGRAM_ENABLED": "yes"}):
+            names, ig_arg, saved = self.review(env)
+            self.assertNotIn("/launchlayer/instagram/access-token", names)
+            self.assertIsNone(ig_arg)
+            self.assertIn("handled by the Avengers", saved["instagram_status"])
+
+    def test_unified_credential_is_read_only_in_the_legacy_module(self):
+        with patch.object(ig, "urlopen", Mock(side_effect=AssertionError("must not send"))):
+            with self.assertRaises(PermissionError):
+                ig.api(UNIFIED, "17/replies", payload={"message": "hi"})
+            with self.assertRaises(PermissionError):
+                ig.api(UNIFIED, ig.ACCOUNT_ID + "/media_publish", payload={"creation_id": "1"})
 
 
 class Instagram(unittest.TestCase):

@@ -108,7 +108,7 @@ python scripts\connect_credentials.py health
 | SSM name (`ap-south-1`) | Type | Value | Used by |
 | --- | --- | --- | --- |
 | `/launchlayer/youtube/oauth` | SecureString | JSON `{"client_id","client_secret","refresh_token","token_uri","scopes":[4 URLs],"channel_id","created_at","created_by"}` | Analytics collector, Captain America (comments, metrics), Hawkeye (upload), legacy manager |
-| `/launchlayer/instagram/access-token` | SecureString | **Unified Login / Facebook Login:** JSON `{"schema":2,"login":"unified"\|"facebook","api_host":"graph.facebook.com","api_version":"v25.0","access_token","ig_user_id":"17841476097716229","username","app_id","config_id","client_business_id","stored_at"}`. **Instagram Login (legacy):** the raw token string. Readers choose the API host from this shape, never from the token's first letters. | Analytics collector, Captain America, Hawkeye, legacy manager |
+| `/launchlayer/instagram/access-token` | SecureString | **Unified Login / Facebook Login:** JSON `{"schema":2,"login":"unified"\|"facebook","api_host":"graph.facebook.com","api_version":"v25.0","access_token","ig_user_id":"17841476097716229","username","app_id","config_id","client_business_id","stored_at"}`. **Instagram Login (legacy):** the raw token string. Readers choose the API host from this shape, never from the token's first letters. | Analytics collector, Captain America, Hawkeye; sales worker `instagram_review.py` (raw value only, see below) |
 | `/launchlayer/instagram/token-meta` | String (not secret) | JSON with `login`, `token_type`, `api_host`, `user_id`, `app_id`, `config_id`, `client_business_id`, `stored_at`, `expires_at` (or `null`), `never_expires`, `data_access_expires_at`, `renew_by`, `expiry_source` (`debug_token`, `owner_configuration`, `exchange`, `refresh`, `estimated` or `unknown`) and `scopes`. Never contains the token. | `check`, `health`, analytics expiry warning |
 | `/launchlayer/gmail/send-oauth` | SecureString | JSON `{"client_id","client_secret","refresh_token","token_uri","scopes":[gmail.send, gmail.metadata],"account":"admin@launchlayer.in",...}` | Daredevil `GmailTransport` |
 | `/launchlayer/calendly/read-token` | SecureString | Raw personal access token (a plain string) | Vision, analytics collector, Daredevil bookings, legacy manager |
@@ -254,7 +254,7 @@ and never prints it).
 
 | Feature | Code | Endpoint (both hosts) | Unified Login permission |
 | --- | --- | --- | --- |
-| Identity | Hawkeye, Captain America, FRIDAY analytics, legacy manager (`src/instagram.py`) | see above | `instagram_basic` |
+| Identity | Hawkeye, Captain America, FRIDAY analytics | see above | `instagram_basic` |
 | Insights (analytics) | `friday-next/chat.py` `analytics_instagram` | `GET /<IG_ID>/insights`, `GET /<MEDIA_ID>/insights` | `instagram_manage_insights` |
 | Comment read and replies | `nick-fury/captain_america.py` | `GET /<MEDIA_ID>/comments`, `POST /<COMMENT_ID>/replies` | `instagram_manage_comments` |
 | Reel publishing | `nick-fury/hawkeye.py` `_publish_instagram_official` | `POST /<IG_ID>/media`, poll `GET /<CONTAINER_ID>?fields=status_code` until `FINISHED`, then `POST /<IG_ID>/media_publish` | `instagram_content_publish` |
@@ -271,8 +271,18 @@ Pepper Potts does not hold or read the Instagram token. It schedules through Pub
 `instagram-17841476097716229`, so it needs no change.
 
 The legacy manager (`src/friday_cloud.py` + `src/instagram.py`) is deployed by Terraform, not by the
-Avengers CD workflow. Its source now accepts both shapes, but it changes in AWS only when that
-Terraform stack is applied, which this fix does not do.
+Avengers CD workflow. Its scheduled review replies to comments and can publish Reels without any
+autonomy flag, so its Instagram step is off unless `LEGACY_INSTAGRAM_ENABLED=true` (not set anywhere),
+`src/instagram.py` refuses writes with a `graph.facebook.com` credential, `infra/friday.tf` no longer
+grants it the Instagram token, and its review schedule is `DISABLED`. These take effect in AWS only when
+that Terraform stack is applied. The copy live today predates schema 2: given a JSON value its
+Instagram step fails closed and posts nothing.
+
+The sales worker `launchlayer-sales-dev-worker` (source not in this repository) includes
+`instagram_review.py`, a read-only report that sends the stored value as a raw `Bearer` token to
+`graph.facebook.com/v25.0/17841476097716229`. It does not parse schema 2, so with a JSON value that
+report fails (nothing is posted). It also cannot work with an Instagram Login token, which
+`graph.facebook.com` does not accept.
 
 ### Meta documentation relied on (fetched 2026-12-10)
 
@@ -302,7 +312,10 @@ No Terraform was changed. These statements are already present or already propos
 
 - Captain America (`nick-fury/captain_america.tf`): `youtube/oauth`, `instagram/access-token`. Present.
 - Vision (`nick-fury/vision.tf`) and legacy manager (`infra/friday.tf`): `calendly/read-token` (and
-  `youtube/oauth`, `instagram/access-token` for the manager). Present.
+  `youtube/oauth` for the manager). Present. The manager's `instagram/access-token` grant is removed
+  in Terraform; it stays live until that stack is applied.
+- Sales worker (role outside this repository): `instagram/access-token` allowed (checked with
+  `aws iam simulate-principal-policy`, 10 Dec 2026).
 - Hawkeye: `youtube/oauth`, `instagram/access-token`. Proposed in `ACTIVATION_RUNBOOK.md` section 3C.
 - Daredevil worker: `gmail/send-oauth`, `calendly/read-token`. Proposed in `ACTIVATION_RUNBOOK.md`
   section 3B.
