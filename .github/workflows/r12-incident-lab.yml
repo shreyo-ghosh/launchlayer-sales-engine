@@ -1,0 +1,51 @@
+name: R12 incident lab acceptance
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'launchlayer-operations/incident-lab/ep01/**'
+      - '.github/workflows/r12-incident-lab.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'launchlayer-operations/incident-lab/ep01/**'
+      - '.github/workflows/r12-incident-lab.yml'
+permissions:
+  contents: read
+jobs:
+  docker-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Reproduce the failure and verify the corrected route
+        working-directory: launchlayer-operations/incident-lab/ep01
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'docker rm -f ll-incident-ci >/dev/null 2>&1 || true' EXIT
+          docker build -t ll-incident-ci:ep01 .
+          docker run -d --name ll-incident-ci -p 127.0.0.1:8080:8081 ll-incident-ci:ep01
+          for i in {1..15}; do
+            if docker exec ll-incident-ci python -c "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=2).status == 200"; then break; fi
+            sleep 1
+          done
+          docker exec ll-incident-ci python -c "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=2).status == 200"
+          test "$(docker inspect --format '{{.State.Running}}' ll-incident-ci)" = true
+          test "$(docker port ll-incident-ci 8081/tcp)" = '127.0.0.1:8080'
+          if curl --fail --silent --max-time 3 http://127.0.0.1:8080/health; then
+            echo "Unexpected host success with broken mapping"; exit 1
+          fi
+          echo "OBSERVED: internal HTTP 200, running container, incorrect host mapping fails."
+          docker rm -f ll-incident-ci
+          docker run -d --name ll-incident-ci -p 127.0.0.1:8080:8000 ll-incident-ci:ep01
+          for i in {1..15}; do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:8080/health > /tmp/ll-health; then break; fi
+            sleep 1
+          done
+          test "$(docker port ll-incident-ci 8000/tcp)" = '127.0.0.1:8080'
+          test "$(curl --silent --max-time 3 -o /tmp/ll-health -w '%{http_code}' http://127.0.0.1:8080/health)" = 200
+          grep -Fx 'LaunchLayer incident lab: healthy' /tmp/ll-health
+          echo "OBSERVED: corrected mapping returns HTTP 200. No cloud resources used."
