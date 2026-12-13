@@ -485,6 +485,7 @@ function renderR12Command(command,progress){
   const brief=analyticsCard(command.topic,command.state);brief.append(node('p',command.experiment?.hypothesis||''),node('p',command.experiment?.success_metric||'','muted'),node('p',command.scope||'','muted'));
   if(command.pilot_path){const lab=node('a','Open repository recording pack');lab.href='https://github.com/shreyo-ghosh/launchlayer-sales-engine/tree/main/launchlayer-operations/incident-lab/ep01';lab.target='_blank';lab.rel='noopener noreferrer';brief.append(lab)}
   box.append(brief);
+  const feedback=analyticsCard('Vision · previous-day feedback',command.feedback?.state||'UNKNOWN');if(command.feedback?.action)feedback.append(node('p',command.feedback.action));for(const [ch,v] of Object.entries(command.feedback?.channels||{}))feedback.append(node('p',ch+': '+v.action));box.append(feedback);
   for(const t of command.assignments||[]){const card=analyticsCard(t.owner,t.state);card.append(node('p',t.task));if(t.due_ist)card.append(node('small','Proposed deadline '+t.due_ist+' IST'));box.append(card)}
   const q=analyticsCard('Learner questions · sampled',command.learner_questions?.length?'ok':'partial');
   for(const v of command.learner_questions||[]){const link=node('a',v.question);const u=new URL(v.url);if(u.protocol==='https:'&&u.hostname==='www.youtube.com'){link.href=u.href;link.target='_blank';link.rel='noopener noreferrer'}q.append(link,node('p',analyticsWhen(v.posted_at),'muted'))}box.append(q);
