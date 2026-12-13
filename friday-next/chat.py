@@ -3363,7 +3363,7 @@ def analytics_scheduled(table,now,runtime=None):
         analytics_history_append(table,owner,view["_history_point"],now)
         try:snapshot_state=r12_daily_snapshot(table,owner,now,record).get("state","UNAVAILABLE")
         except (ClientError,ValueError,TypeError,KeyError):snapshot_state="UNAVAILABLE"
-        return {"status":"COLLECTED","sources":{k:v["status"] for k,v in record["sources"].items()},"r12_snapshot":snapshot_state}
+        return {"status":"COLLECTED","sources":{k:v["status"] for k,v in record["sources"].items()},"r12_snapshot":snapshot_state,"r12_runtime_schema":"r12-growth-v3"}
     except Exception as exc:
         return {"status":"FAILED","reason":type(exc).__name__}
 
