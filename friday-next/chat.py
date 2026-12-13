@@ -741,7 +741,7 @@ def native_crm_status(table,key):
             "scope":"Native CRM records; imported records are not evidence of actual cash received."}
 
 # R5: additive owner-scoped commercial registry. Separate from CRM v1 and consent.
-R5_ACTIONS=("r5_business_view","r5_leads_preview","r5_leads_commit","r5_proposal_preview","r5_thor_view","r5_refresh_preview","r5_refresh_commit","r5_lead_promote_preview","r5_lead_promote_commit","r5_receipt_preview","r5_receipt_commit","r5_growth_view","r5_growth_snapshot_preview","r5_growth_snapshot_commit","r5_content_pack_create","r5_asset_approve_commit","r5_analytics_view","r5_analytics_refresh","r12_creator_refresh")
+R5_ACTIONS=("r5_business_view","r5_leads_preview","r5_leads_commit","r5_proposal_preview","r5_thor_view","r5_refresh_preview","r5_refresh_commit","r5_lead_promote_preview","r5_lead_promote_commit","r5_receipt_preview","r5_receipt_commit","r5_growth_view","r5_growth_snapshot_preview","r5_growth_snapshot_commit","r5_content_pack_create","r5_asset_approve_commit","r5_analytics_view","r5_analytics_refresh","r12_creator_refresh","r12_post_register")
 R5_LEAD_LIMIT=200
 def r5_lead_load(table,key):
     row=table.get_item(Key={"pk":key+"#business-leads-v1"},ConsistentRead=True).get("Item")
@@ -1035,6 +1035,7 @@ def r5_business_operation(table,key,body,now):
     if action in ("r5_analytics_view","r5_analytics_refresh"):
         if body!={"action":action}:raise ValueError("exact analytics request")
         return reply(200,analytics_operation(table,key,action,now))
+    if action=="r12_post_register":return r12_post_register(table,key,body,now)
     if action=="r12_creator_refresh":
         if body!={"action":action}:raise ValueError("exact creator research request")
         if key!=os.environ.get("ANALYTICS_OWNER"):return reply(403,{"error":"Research owner not configured or unauthorized"})
@@ -2786,9 +2787,9 @@ def r12_lane_build(command,progress,now):
     topic=command.get("topic")
     backed=command.get("state")=="EVIDENCE_LINKED" and bool(command.get("topic_evidence"))
     stage("research","COMPLETE" if backed else "BLOCKED",{"topic":topic,"topic_evidence":command.get("topic_evidence"),
-           "learner_questions":command.get("learner_questions",[])[:10],"scope":"Sampled evidence only; no proven demand or outlier."})
+           "learner_questions":command.get("learner_questions",[])[:10],"small_peer_signals":command.get("small_peer_signals"),"scope":"Sampled evidence only; no proven demand or outlier."})
     stage("measurement","COMPLETE" if progress.get("state")=="OBSERVED" else "BLOCKED",
-          {"progress":progress,"feedback":command.get("feedback")})
+          {"progress":progress,"feedback":command.get("feedback"),"campaign_measurement":command.get("campaign_measurement")})
     pilot=command.get("pilot_path")=="launchlayer-operations/incident-lab/ep01" and topic in ("Docker and networking","Docker and networking (unverified pilot)")
     strategy={"topic":topic,"experiment":command.get("experiment"),"market_evidence":backed,"pilot":pilot}
     stage("strategy","COMPLETE" if backed else "PILOT_ONLY",strategy,("research","measurement"))
@@ -2865,7 +2866,10 @@ def r12_lane_execute(table,key,now):
         if exc.response["Error"]["Code"]!="ConditionalCheckFailedException":raise
         return {"state":"RUNNING_OR_UNCERTAIN"}
     try:
+        smaller=r12_small_peers_cached(table,key,now)
         command=r12_daily_command(table,key,{"creator_intelligence":research},now)
+        command["small_peer_signals"]=smaller.get("signals")
+        command["campaign_measurement"]=r12_campaign_view(table,key,now)
         result=r12_lane_build(command,r12_progress(table,key,now),now)
         if not r12_lane_valid(result,day):raise ValueError("invalid lane evidence")
         status="COMPLETE"
@@ -3000,6 +3004,118 @@ def r12_small_peers_scheduled(table,now,runtime=None):
     except Exception as exc:r={"state":"UNAVAILABLE","reason":type(exc).__name__,"publish_authorized":False}
     table.put_item(Item={"pk":pk,"data":json.dumps(r,ensure_ascii=False),"expires":expires})
     return summary(r)
+
+
+R12_CAMPAIGN_POSTS="#r12-campaign-posts-v1"
+R12_CAMPAIGN_FORMATS={"YouTube":("SHORT","FLAGSHIP"),"Instagram":("REEL",),"LinkedIn":("TEXT","VIDEO")}
+R12_CAMPAIGN_VARIANTS=("FAILURE_FIRST","EXPLANATION_FIRST","UNASSIGNED")
+
+
+def r12_post_record(raw,now):
+    fields={"channel","post_id","format","episode","variant","published_at"}
+    if not isinstance(raw,dict) or set(raw)!=fields:raise ValueError("exact campaign post fields")
+    ch=raw["channel"];ident=raw["post_id"]
+    if ch not in R12_CAMPAIGN_FORMATS or raw["format"] not in R12_CAMPAIGN_FORMATS[ch] or raw["variant"] not in R12_CAMPAIGN_VARIANTS or raw["episode"] not in ("ep01","ep02","ep03","ep04","ep05"):raise ValueError("post category")
+    pattern={"YouTube":r"[A-Za-z0-9_-]{11}","Instagram":r"[0-9]{1,32}","LinkedIn":r"urn:li:(?:share|ugcPost):[0-9]{1,32}"}[ch]
+    if not isinstance(ident,str) or not re.fullmatch(pattern,ident):raise ValueError("provider post id")
+    at=analytics_time(raw["published_at"])
+    if not at or at>now or not "2026-12-14"<=at.astimezone(IST).date().isoformat()<="2026-12-20":raise ValueError("campaign publication date")
+    return {**raw,"published_at":at.isoformat(),"format_source":"OWNER_CONFIRMED","registered_at":now.isoformat()}
+
+
+def r12_post_register(table,key,body,now):
+    if key!=os.environ.get("ANALYTICS_OWNER"):return reply(403,{"error":"Analytics owner required"})
+    if set(body)!={"action","post","confirm"} or body["confirm"] is not True:raise ValueError("explicit post registration required")
+    if not "2026-12-14"<=now.astimezone(IST).date().isoformat()<="2026-12-23":raise ValueError("campaign registration window")
+    post=r12_post_record(body["post"],now);identity=post["channel"]+":"+post["post_id"]
+    rows,rev=r5_growth_load(table,key,R12_CAMPAIGN_POSTS)
+    if identity in rows:
+        if all(rows[identity].get(k)==post[k] for k in body["post"]):return reply(200,{"state":"ALREADY_RECORDED","publish_authorized":False})
+        return reply(409,{"error":"Existing campaign registration differs; do not overwrite evidence"})
+    if len(rows)>=30:raise ValueError("campaign registry cap")
+    rows[identity]=post
+    args={"Item":{"pk":key+R12_CAMPAIGN_POSTS,"rev":rev+1,"data":json.dumps(rows,ensure_ascii=False),"updated_at":now.isoformat()},
+          "ConditionExpression":"attribute_not_exists(pk)" if not rev else "rev=:rev"}
+    if rev:args["ExpressionAttributeValues"]={":rev":rev}
+    table.put_item(**args)
+    return reply(200,{"state":"RECORDED","publish_authorized":False,"source":"OWNER_CONFIRMED_NOT_PROVIDER_VERIFIED"})
+
+
+def r12_campaign_report(posts,plans,now):
+    """Match owner-registered identities to existing native manager checkpoint trajectories."""
+    items=[]
+    for post in posts.values():
+        pub=analytics_time(post.get("published_at"));ch=post.get("channel");ident=post.get("post_id")
+        if not pub or ch not in R12_CAMPAIGN_FORMATS or post.get("format") not in R12_CAMPAIGN_FORMATS[ch]:continue
+        checkpoints={}
+        for plan in plans:
+            report=(plan or {}).get("previous_day_social") or {}
+            row=(report.get("channels") or {}).get(ch) or {}
+            if row.get("state") not in ("OBSERVED","PARTIAL"):continue
+            for sample in row.get("trajectory",[])[:4]:
+                at=analytics_time(sample.get("observed_at"))
+                if not at or at>now or at<pub or at.astimezone(IST).date().isoformat()!=report.get("day"):continue
+                hours=(at-pub).total_seconds()/3600
+                checkpoint=next((h for h in (24,72) if h<=hours<=h+6),None)
+                if checkpoint is None:continue
+                for observed in sample.get("posts",[])[:5]:
+                    growth=observed.get("growth") or {}
+                    actual=analytics_time(growth.get("published_at"))
+                    if observed.get("id")!=ident or not actual or abs((actual-pub).total_seconds())>60 or growth.get("source")!="native_social_metrics_v1":continue
+                    native_format=growth.get("format")
+                    if ch=="Instagram" and post["format"]=="REEL" and native_format!="REELS":continue
+                    metrics={k:v for k,v in (observed.get("metrics") or {}).items() if k in ("views","likes","comments","reach","saved","shares") and type(v) is int and 0<=v<=10**15}
+                    if not metrics:continue
+                    old=checkpoints.get(checkpoint)
+                    if old is None or hours<old["age_hours"]:
+                        checkpoints[checkpoint]={"age_hours":hours,"observed_at":at.isoformat(),"metrics":metrics,
+                            "source":"native_social_metrics_v1","format_source":"OWNER_CONFIRMED" if ch=="YouTube" else "OWNER_AND_NATIVE"}
+        items.append({"post":post,"checkpoints":{str(k):v for k,v in checkpoints.items()},"state":"OBSERVED" if checkpoints else "WAITING_MATCHED_CHECKPOINT"})
+    from statistics import median
+    comparisons=[]
+    for ch,formats in R12_CAMPAIGN_FORMATS.items():
+        for fmt in formats:
+            for episode in ("ep01","ep02","ep03","ep04","ep05"):
+                for h in ("24","72"):
+                    groups={k:[] for k in R12_CAMPAIGN_VARIANTS[:2]}
+                    for item in items:
+                        p=item["post"];point=item["checkpoints"].get(h) or {}
+                        if (p["channel"],p["format"],p["episode"])!=(ch,fmt,episode) or p["variant"] not in groups:continue
+                        value=(point.get("metrics") or {}).get("views")
+                        if type(value) is int:groups[p["variant"]].append(value)
+                    if all(len(v)>=3 for v in groups.values()):
+                        comparisons.append({"channel":ch,"format":fmt,"episode":episode,"checkpoint_hours":int(h),
+                           "sample_counts":{k:len(v) for k,v in groups.items()},"median_views":{k:median(v) for k,v in groups.items()},
+                           "state":"DESCRIPTIVE_ONLY","action":"Review hook and packaging alongside native retention; do not infer causality."})
+    totals={}
+    for h in ("24","72"):
+        short_items=[x for x in items if (x["post"]["channel"],x["post"]["format"]) in (("YouTube","SHORT"),("Instagram","REEL"))]
+        values=[(x["checkpoints"].get(h,{}).get("metrics") or {}).get("views") for x in short_items]
+        known=[v for v in values if type(v) is int]
+        totals[h]={"observed_views":sum(known) if known else None,"observed_posts":len(known),"registered_posts":len(values),
+                   "complete":bool(values) and len(known)==len(values)}
+    return {"state":"OBSERVED" if any(x["checkpoints"] for x in items) else "NO_MATCHED_CHECKPOINTS" if items else "NO_REGISTERED_POSTS",
+            "posts":items,"comparisons":comparisons,"short_reel_views_by_age":totals,
+            "next_action":"Review descriptive same-episode comparisons and native retention." if comparisons else "Register actual published posts and collect more comparable observations; do not rank a winner from sparse data.",
+            "scope":"Owner-confirmed campaign membership and format; native matching by ID and publication timestamp. Nearest available 24–30h or 72–78h checkpoints only. Missing values are unknown; no causal attribution, unique audience or assumed CTR/retention.",
+            "publish_authorized":False}
+
+
+def r12_campaign_view(table,key,now):
+    if key!=os.environ.get("ANALYTICS_OWNER"):return {"state":"NOT_CONFIGURED"}
+    day=now.astimezone(IST).date().isoformat()
+    if not "2026-12-14"<=day<="2026-12-24":return {"state":"INACTIVE"}
+    posts,_=r5_growth_load(table,key,R12_CAMPAIGN_POSTS)
+    plans=[]
+    if posts:
+        for offset in range(1,11):
+            d=(datetime(2026,12,14)+timedelta(days=offset)).date().isoformat()
+            if d>day:break
+            try:
+                plan=plan_read(table,d)
+                if plan:plans.append(plan)
+            except (KeyError,ValueError,TypeError,ClientError):continue
+    return r12_campaign_report(posts,plans,now)
 
 
 def r12_creator_cached(table,key,now):
@@ -3205,6 +3321,8 @@ def analytics_operation(table,key,action,now,runtime=None):
         view["r12_progress"]=r12_progress(table,key,now)
         view["r12_daily_command"]=r12_daily_command(table,key,view,now)
         view["r12_execution"]=r12_lane_cached(table,key,now)
+        view["r12_small_peers"]=r12_small_peers_cached(table,key,now)
+        view["r12_campaign"]=r12_campaign_view(table,key,now)
         nxt=analytics_next_allowed(table,key)
         view["last_refresh"]["next_allowed_at"]=datetime.fromtimestamp(nxt,IST).isoformat() if nxt else None
         return analytics_public(view)
@@ -3222,6 +3340,8 @@ def analytics_operation(table,key,action,now,runtime=None):
     view["r12_progress"]=r12_progress(table,key,now)
     view["r12_daily_command"]=r12_daily_command(table,key,view,now)
     view["r12_execution"]=r12_lane_cached(table,key,now)
+    view["r12_small_peers"]=r12_small_peers_cached(table,key,now)
+    view["r12_campaign"]=r12_campaign_view(table,key,now)
     return analytics_public(view)
 
 def analytics_scheduled(table,now,runtime=None):
