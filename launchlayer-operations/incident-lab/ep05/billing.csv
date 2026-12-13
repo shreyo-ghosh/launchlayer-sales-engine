@@ -1,0 +1,7 @@
+day,service,usage_type,cost_usd
+2026-01-01,VPC,NatGateway-Bytes,10.00
+2026-01-01,VPC,NatGateway-Hours,5.00
+2026-01-01,EC2,BoxUsage,20.00
+2026-01-02,VPC,NatGateway-Bytes,40.00
+2026-01-02,VPC,NatGateway-Hours,5.00
+2026-01-02,EC2,BoxUsage,20.00
