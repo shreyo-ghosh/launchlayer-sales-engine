@@ -46,7 +46,7 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <section id="analyticsLivePanel" style="margin-bottom:18px"><div class="bar"><h2>Live analytics · all channels</h2><div class="row"><small id="analyticsUpdated"></small><button type="button" id="analyticsRefresh">Refresh live data</button></div></div>
 <p id="analyticsState" role="status" class="muted">Awaiting sign-in.</p><div id="analyticsKpis" class="an-grid" aria-live="polite"></div>
 <h3>Platforms</h3><div id="analyticsPlatforms" class="an-grid"></div><h3>R12 · Pepper growth command</h3><div id="pepperGrowth" class="an-grid"></div><div class="bar"><h3>Black Widow · public creator benchmark</h3><button type="button" id="r12CreatorRefresh">Collect today’s benchmarks</button></div><p id="r12CreatorState" class="muted">Daily scheduled collection during the sprint; manual action shares the same cache.</p><div id="r12CreatorResults" class="an-grid"></div>
-<h3>Funnel · content to cash</h3><div id="analyticsFunnel" class="an-grid"></div>
+<h3>R12 · Daily execution brief</h3><div id="r12DailyCommand" class="an-grid"></div><h3>R12 · Observed account progress</h3><div id="r12Progress" class="an-grid"></div><h3>Funnel · content to cash</h3><div id="analyticsFunnel" class="an-grid"></div>
 <h3>Monetization progress</h3><div id="analyticsMoney" class="an-grid"></div>
 <h3>Clients &amp; cash</h3><div id="analyticsBusiness" class="an-grid"></div>
 <details><summary>Data sources &amp; freshness</summary><div id="analyticsFreshness"></div></details>
@@ -462,7 +462,7 @@ function analyticsBadge(status){return node('span',analyticsBadgeText[status]||S
 function analyticsChange(k){const parts=[];if(typeof k.change_24h==='number')parts.push((k.change_24h>=0?'+':'')+analyticsFmt(k.change_24h)+' in 24h');if(typeof k.change_7d==='number')parts.push((k.change_7d>=0?'+':'')+analyticsFmt(k.change_7d)+' in 7d');return parts.join(' · ')}
 function analyticsCard(title,status){const c=node('div','','an-card'),h=node('small',title);h.append(analyticsBadge(status));c.append(h);return c}
 function analyticsBar(label,pct){const wrap=node('div','');wrap.append(node('p',label+': '+(pct===null||pct===undefined?'unknown':pct+'%'),'muted'));const bar=node('div','','an-bar'),fill=node('span','');fill.style.width=Math.max(0,Math.min(100,Number(pct)||0))+'%';bar.append(fill);wrap.append(bar);return wrap}
-function analyticsReset(){analyticsLoadedAt=0;analyticsBusy=false;for(const id of ['analyticsKpis','analyticsPlatforms','analyticsFunnel','analyticsMoney','analyticsBusiness','analyticsFreshness','pepperGrowth','r12CreatorResults'])el(id).replaceChildren();el('r12CreatorState').textContent='Awaiting sign-in.';el('analyticsUpdated').textContent='';el('analyticsState').textContent='Awaiting sign-in.'}
+function analyticsReset(){analyticsLoadedAt=0;analyticsBusy=false;for(const id of ['analyticsKpis','analyticsPlatforms','analyticsFunnel','analyticsMoney','analyticsBusiness','analyticsFreshness','pepperGrowth','r12CreatorResults','r12DailyCommand','r12Progress'])el(id).replaceChildren();el('r12CreatorState').textContent='Awaiting sign-in.';el('analyticsUpdated').textContent='';el('analyticsState').textContent='Awaiting sign-in.'}
 function renderPepperGrowth(g){
  const box=el('pepperGrowth');box.replaceChildren();if(!g||g.state==='INACTIVE'){box.append(node('p','R12 campaign inactive or backend not yet deployed.','muted'));return}
  for(const [name,ch] of Object.entries(g.channels||{})){const c=analyticsCard(name,ch.status);for(const m of ch.metrics||[])c.append(node('p',(analyticsNames[m.metric]||m.metric.replace(/_/g,' '))+': '+analyticsFmt(m.value)+' · '+m.window+' · '+m.state));box.append(c)}
@@ -479,9 +479,23 @@ async function refreshCreatorBenchmarks(){
  try{const r=await request('r12_creator_refresh',{},token);if(access===token)renderCreatorBenchmarks(r);}
  catch(e){if(access===token)el('r12CreatorState').textContent='Creator research unavailable; verify deployment and permissions.'}finally{button.disabled=false}
 }
+function renderR12Command(command,progress){
+ const box=el('r12DailyCommand'),pb=el('r12Progress');box.replaceChildren();pb.replaceChildren();
+ if(command&&['EVIDENCE_LINKED','PILOT_ONLY'].includes(command.state)){
+  const brief=analyticsCard(command.topic,command.state);brief.append(node('p',command.experiment?.hypothesis||''),node('p',command.experiment?.success_metric||'','muted'),node('p',command.scope||'','muted'));
+  if(command.pilot_path){const lab=node('a','Open repository recording pack');lab.href='https://github.com/shreyo-ghosh/launchlayer-sales-engine/tree/main/launchlayer-operations/incident-lab/ep01';lab.target='_blank';lab.rel='noopener noreferrer';brief.append(lab)}
+  box.append(brief);
+  for(const t of command.assignments||[]){const card=analyticsCard(t.owner,t.state);card.append(node('p',t.task));if(t.due_ist)card.append(node('small','Proposed deadline '+t.due_ist+' IST'));box.append(card)}
+  const q=analyticsCard('Learner questions · sampled',command.learner_questions?.length?'ok':'partial');
+  for(const v of command.learner_questions||[]){const link=node('a',v.question);const u=new URL(v.url);if(u.protocol==='https:'&&u.hostname==='www.youtube.com'){link.href=u.href;link.target='_blank';link.rel='noopener noreferrer'}q.append(link,node('p',analyticsWhen(v.posted_at),'muted'))}box.append(q);
+  const inbound=analyticsCard('Captain America · prior inbound review','partial');for(const v of command.inbound_review_queue||[])inbound.append(node('p',v.channel+': '+v.excerpt),node('p',v.reply_draft,'muted'));box.append(inbound);
+ }else box.append(node('p','Daily execution evidence unavailable or campaign inactive.','muted'));
+ if(progress?.channels){for(const [ch,p] of Object.entries(progress.channels)){const card=analyticsCard(ch,p.net_change==null?'partial':'ok');card.append(node('p','Net change: '+analyticsFmt(p.net_change)+(p.target==null?'':' / target '+p.target)),node('p','Baseline '+analyticsFmt(p.baseline?.value)+' · '+analyticsWhen(p.baseline?.observed_at),'muted'),node('p','Latest '+analyticsFmt(p.latest?.value)+' · '+analyticsWhen(p.latest?.observed_at),'muted'),node('p',p.scope,'muted'));pb.append(card)}}else pb.append(node('p','No verified campaign baseline.','muted'));
+}
 function renderAnalytics(r){
  renderPepperGrowth(r.pepper_growth);
  renderCreatorBenchmarks(r.creator_intelligence);
+ renderR12Command(r.r12_daily_command,r.r12_progress);
  el('analyticsUpdated').textContent='Live data '+analyticsWhen(r.last_refresh?.fetched_at)+(r.live_enabled?'':' · live collection off');
  el('analyticsKpis').replaceChildren(...r.kpis.map(k=>{const c=analyticsCard(k.label,k.status);c.append(node('strong',k.unit==='INR'&&k.value!=null?'₹'+analyticsFmt(Number(k.value)):analyticsFmt(k.value)));const extra=[analyticsChange(k)];if(k.by_currency&&k.unit!=='deals')extra.push(Object.entries(k.by_currency).map(([c,v])=>c+' '+v).join(' · '));if(k.unit==='deals'&&k.by_currency)extra.push('Value: '+Object.entries(k.by_currency).map(([c,v])=>c+' '+v).join(' · '));if(k.complete===false&&k.value!=null)extra.push('Some platforms not connected');c.append(node('p',extra.filter(Boolean).join(' · ')||' ','muted'));return c}));
  el('analyticsPlatforms').replaceChildren(...Object.entries(r.platforms).map(([name,p])=>{const c=analyticsCard(name,p.status);for(const k of analyticsPicks[name])if(p.metrics&&k in p.metrics)c.append(node('p',(analyticsNames[k]||k)+': '+analyticsFmt(p.metrics[k])));if(p.publishing)c.append(node('p','Published via queue (30d): '+analyticsFmt(p.publishing.published_30d)+' · scheduled: '+analyticsFmt(p.publishing.scheduled)));for(const t of (p.top||[]).slice(0,3))c.append(node('p','▲ '+(t.title||t.id)+' · '+analyticsFmt(t.views_28d??t.metrics?.reach??t.metrics?.views),'muted'));c.append(node('p','Source: '+(p.source||'none')+' · updated '+analyticsWhen(p.fetched_at),'muted'));for(const n of (p.notes||[]).slice(0,2))c.append(node('p',n,'muted'));if(p.hint)c.append(node('p',p.hint));return c}));
