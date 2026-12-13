@@ -46,6 +46,10 @@ jobs:
       - name: Collect bounded R12 creator evidence (status only)
         run: |
           set -euo pipefail
+          if ! python3 -c 'import json,sys; sys.exit(json.load(open("/tmp/out.json")).get("r12_runtime_schema") != "r12-growth-v3")'; then
+            echo "R12 runtime not yet deployed; preserve existing analytics-only check."
+            exit 0
+          fi
           day=$(TZ=Asia/Kolkata date +%F)
           if [[ "$day" < "2026-12-14" || "$day" > "2026-12-20" ]]; then
             echo "R12 research window inactive."
@@ -61,9 +65,31 @@ jobs:
           if state not in ("OBSERVED", "PARTIAL"):
               sys.exit("R12 creator research not observed; verify deployment, owner configuration and quota.")
           PY
+      - name: Sample smaller public creators (status only)
+        run: |
+          set -euo pipefail
+          if ! python3 -c 'import json,sys; sys.exit(json.load(open("/tmp/out.json")).get("r12_runtime_schema") != "r12-growth-v3")'; then
+            echo "R12 runtime not yet deployed; preserve existing analytics-only check."
+            exit 0
+          fi
+          day=$(TZ=Asia/Kolkata date +%F)
+          if [[ "$day" < "2026-12-14" || "$day" > "2026-12-20" ]]; then exit 0; fi
+          aws lambda invoke --function-name launchlayer-friday-next --cli-binary-format raw-in-base64-out \
+            --payload '{"action":"r12_small_peer_collect_daily"}' /tmp/r12-peers.json >/dev/null
+          python3 - <<'PY'
+          import json
+          r = json.load(open("/tmp/r12-peers.json"))
+          print(json.dumps({"status":r.get("status"),"peer_count":r.get("peer_count")}))
+          if r.get("status") not in ("OBSERVED","INSUFFICIENT_SAMPLE"):
+              print("::warning::Optional smaller-peer evidence unavailable; do not retry or infer a winner.")
+          PY
       - name: Execute R12 private content lane (status only)
         run: |
           set -euo pipefail
+          if ! python3 -c 'import json,sys; sys.exit(json.load(open("/tmp/out.json")).get("r12_runtime_schema") != "r12-growth-v3")'; then
+            echo "R12 runtime not yet deployed; preserve existing analytics-only check."
+            exit 0
+          fi
           day=$(TZ=Asia/Kolkata date +%F)
           if [[ "$day" < "2026-12-14" || "$day" > "2026-12-20" ]]; then
             echo "R12 execution window inactive."
