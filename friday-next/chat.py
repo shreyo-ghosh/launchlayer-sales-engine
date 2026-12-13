@@ -2454,6 +2454,60 @@ def analytics_sum(values):
 def analytics_sum_status(value,complete):
     return "not_connected" if value is None else "ok" if complete else "partial"
 
+def pepper_growth_scorecard(platforms, manual, now):
+    """R12 owner-only advisory view of existing evidence; no provider calls."""
+    day=now.astimezone(IST).date().isoformat()
+    campaign="r12-content-2026-12-14"
+    if not "2026-12-14" <= day <= "2026-12-20":
+        return {"state":"INACTIVE","campaign_id":campaign,"publish_authorized":False}
+    specs={
+        "YouTube":(("subscribers","snapshot"),("views_28d","28d"),
+                   ("watch_hours_28d","28d"),("subscribers_net_28d","28d"),
+                   ("avg_viewed_pct","28d_all_formats")),
+        "Instagram":(("followers","snapshot"),("views_28d","28d"),("reach_28d","28d"),
+                     ("saves_28d","28d"),("shares_28d","28d")),
+        "LinkedIn":(("followers","snapshot"),("impressions_total","provider_total"),
+                    ("clicks_total","provider_total"),("shares_total","provider_total")),
+    }
+    channels={}
+    for name,fields in specs.items():
+        card=platforms.get(name) or {}
+        status=card.get("status","not_connected")
+        observed=card.get("metrics") or {}
+        rows=[]
+        for key,window in fields:
+            value=observed.get(key)
+            valid=type(value) in (int,float) and -10**15<=value<=10**15
+            # A manual snapshot has no verified provider window; never relabel it.
+            if status=="manual" and window!="snapshot":valid=False
+            usable=status in ("ok","partial") and valid
+            rows.append({"metric":key,"value":value if valid else None,
+                         "window":window,"source":card.get("source"),
+                         "observed_at":card.get("fetched_at"),
+                         "state":("CURRENT_PROVIDER" if usable else
+                                  "HISTORICAL_ONLY" if valid and status=="stale" else
+                                  "OWNER_REPORTED" if valid and status=="manual" else "UNKNOWN")})
+        channels[name]={"status":status,"metrics":rows}
+    studio=manual.get("YouTube") or {}
+    stayed=studio.get("stayed_to_watch_pct")
+    studio_evidence={"ctr_pct":{"value":None,"state":"REQUIRES_STUDIO"},
+                     "stayed_to_watch_pct":{"value":stayed if type(stayed) in (int,float) and 0<=stayed<=100 else None,
+                                            "state":"OWNER_REPORTED" if type(stayed) in (int,float) and 0<=stayed<=100 else "REQUIRES_STUDIO",
+                                            "observed_at":studio.get("observed_at")}}
+    tasks=[]
+    if any(row["state"]!="CURRENT_PROVIDER" for c in channels.values() for row in c["metrics"]):
+        tasks.append({"owner":"Vision","task":"Resolve missing or stale channel evidence; do not substitute zero."})
+    if channels["LinkedIn"]["status"] not in ("ok","partial"):
+        tasks.append({"owner":"Owner / FRIDAY","task":"Provide dated LinkedIn Page analytics or review native consent separately."})
+    tasks.append({"owner":"Owner / Vision","task":"Capture dated YouTube Studio CTR and Shorts stayed-to-watch with format and reporting window."})
+    tasks.append({"owner":"Vision","task":"Record sprint-start baseline and comparable 24h/72h post observations before ranking experiments."})
+    return {"state":"BASELINE_REVIEW","campaign_id":campaign,"owner":"Pepper Potts",
+            "day":day,"channels":channels,"studio_evidence":studio_evidence,"next_actions":tasks,
+            "sprint_progress":None,
+            "scope":"Existing account snapshots and provider reporting windows only; not seven-day campaign outcomes. No causal or cross-format ranking.",
+            "publish_authorized":False,"send_authorized":False}
+
+
 def analytics_view(table,key,now,record=None,history=None):
     record=record if record is not None else analytics_load(table,key)[0]
     sources=record.get("sources",{})
@@ -2517,7 +2571,7 @@ def analytics_view(table,key,now,record=None,history=None):
     business["calendly"]=cal
     view={"state":"OBSERVED","schema":"analytics-live-v1","generated_at":now.isoformat(),"live_enabled":os.environ.get("ANALYTICS_LIVE_ENABLED")=="true",
           "last_refresh":{"fetched_at":record.get("fetched_at")},"kpis":kpis,"platforms":platforms,"business":business,"funnel":funnel,
-          "monetization":monetization,"trends":{},"freshness":freshness,"_history_point":{"t":now.isoformat(),"k":{k:v for k,v in current.items() if type(v) in (int,float)}},
+          "monetization":monetization,"trends":{},"freshness":freshness,"pepper_growth":pepper_growth_scorecard(platforms,manual,now),"_history_point":{"t":now.isoformat(),"k":{k:v for k,v in current.items() if type(v) in (int,float)}},
           "publish_authorized":False,"send_authorized":False,
           "scope":"Official read-only APIs and private owner ledgers. Missing values are unknown, not zero. Funnel windows differ (28-30 days) and are indicative."}
     return analytics_apply_trends(view,analytics_history_load(table,key)[0] if history is None else history,now)

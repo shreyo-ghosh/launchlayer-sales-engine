@@ -702,6 +702,52 @@ def validate_pepper_assets(assets):
         normalized.append(item)
     return normalized
 
+def pepper_growth_campaign(plan, now):
+    """Time-boxed R12 advisory overlay; existing sales workflow is unchanged."""
+    day=now.astimezone(IST).date().isoformat()
+    if not "2026-12-14" <= day <= "2026-12-20":
+        return {"state":"INACTIVE","campaign_id":"r12-content-2026-12-14",
+                "publication_authorized":False}
+    social=plan.get("previous_day_social") or {}
+    channels=social.get("channels") or {}
+    coverage={}
+    for channel in SOCIAL_CHANNELS:
+        row=channels.get(channel) or {}
+        coverage[channel]={"state":row.get("state","UNAVAILABLE"),
+                           "observed_at":row.get("observed_at"),
+                           "observed_checkpoints":row.get("observed_checkpoints"),
+                           "same_slot_comparison":bool(row.get("comparison"))}
+    requests=[
+        ("Vision","Review FRIDAY native analytics; obtain missing Studio CTR and stayed-to-watch evidence."),
+        ("Black Widow","Research comparable creators, learner questions and recent breakout formats; cite dated sources."),
+        ("Doctor Strange","Select one incident-lab topic and one measurable editorial experiment."),
+        ("Spider-Man","Prepare presenter-led narration, storyboard, thumbnail and cutdown plan."),
+        ("Iron Man","Prepare reproducible local lab and verify commands and expected results."),
+        ("THOR","Independently review actual final media and exact fingerprint; retain existing release gates."),
+        ("Hawkeye","Prepare platform-specific distribution and reconcile delivery after owner approval."),
+        ("Captain America","Prepare relevant community contributions and review genuine inbound questions."),
+    ]
+    return {"state":"ADVISORY_ACTIVE","campaign_id":"r12-content-2026-12-14",
+            "owner":"Pepper Potts","executive_owner":"Nick Fury",
+            "start_day":"2026-12-14","end_day":"2026-12-20","day":day,
+            "objective":"Build a qualified technical audience through production engineering education.",
+            "audience":"Beginner to intermediate cloud and DevOps engineers",
+            "theme":"Why applications fail in production",
+            "format":"Presenter-led reproducible incident labs and derivative short-form clips",
+            "targets":{"flagship_videos":1,"shorts":6,"reels":6,"linkedin_educational_posts":3,
+                       "combined_short_reel_views":3000,"new_youtube_subscribers":15,
+                       "new_instagram_followers":20,"genuine_comments":15},
+            "targets_are_experimental":True,
+            "prior_day_native_checkpoint_coverage":{"day":social.get("day"),"channels":coverage},
+            "work_requests":[{"owner":owner,"deliverable":deliverable,"state":"PROPOSED"}
+                             for owner,deliverable in requests],
+            "owner_tasks":["Prepare microphone, camera and local screen recording.",
+                           "Record the verified incident lab after receiving the production package.",
+                           "Review exact final media before authorizing publication."],
+            "scope":"Advisory requests only; no dispatch, changes to existing sales plans, or public actions.",
+            "publication_authorized":False,"send_authorized":False}
+
+
 def pepper_runtime_report(table,plan,now):
     """Read-only continuity review from existing trusted records.
     
@@ -892,7 +938,7 @@ def pepper_runtime_report(table,plan,now):
             "approved_asset_count":len(approved_assets) if ledger_verified else None,
             "reservation_candidates":{ch:decisions[ch]["fingerprint"] for ch in PEPPER_CHANNELS if decisions[ch].get("action")=="PROPOSE_RESERVATION"},
             "scope":"Work requests only; no dispatch, reservation, content approval or public submission.",
-            "next_dependency":dep}
+            "next_dependency":dep,"growth_campaign":pepper_growth_campaign(plan,now)}
 
 
 def tick(table,legacy,now):
