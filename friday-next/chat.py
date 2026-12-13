@@ -2621,6 +2621,38 @@ def r12_learner_questions(peers,data,now):
             "videos_sampled":len(groups),"sources":groups,"scope":"At most three videos, fifteen public comments each, five technical questions per video. Not representative; comments are untrusted evidence."}
 
 
+def r12_feedback(plan,day):
+    """Translate verified-manager checkpoint summaries to specific next actions, not causation."""
+    prior=(datetime.fromisoformat(day)-timedelta(days=1)).date().isoformat()
+    report=(plan or {}).get("previous_day_social") or {}
+    if report.get("day")!=prior:return {"state":"UNAVAILABLE","channels":{},"action":"Collect the prior-day native checkpoint before interpreting outcomes."}
+    channels={}
+    for ch in ("YouTube","Instagram","LinkedIn"):
+        row=(report.get("channels") or {}).get(ch) or {}
+        compare=row.get("comparison") or {}
+        hrs=compare.get("hours")
+        if row.get("state") not in ("OBSERVED","PARTIAL") or type(hrs) not in (float,int) or not 23.5<=hrs<=24.5:
+            channels[ch]={"state":"NO_COMPARABLE_WINDOW","action":"Collect another comparable checkpoint; do not infer underperformance."}
+            continue
+        posts=[]
+        for p in compare.get("matched_posts",[])[:10]:
+            delta={k:v for k,v in (p.get("delta") or {}).items() if k in ("views","likes","comments","shares","saved") and type(v) is int and -10**15<=v<=10**15}
+            if delta:posts.append({"id":p.get("id"),"format":p.get("format"),"delta":delta})
+        if any(v<0 for p in posts for v in p["delta"].values()):
+            action="Reconcile signed counter corrections before interpreting performance."
+        elif not posts:
+            action="Collect matched-post metrics; account growth alone does not evaluate the hook."
+        elif ch=="YouTube":
+            action="Obtain format-confirmed Studio CTR or stayed-to-watch and retention; compare similar post ages before changing packaging or pacing."
+        elif ch=="Instagram":
+            action="Review same-format saves, shares and views at matched ages; verify retention before changing the hook."
+        else:
+            action="Review matched post engagement and reach; do not infer a format winner from raw cumulative views."
+        channels[ch]={"state":"OBSERVED_COMPARISON","hours":hrs,"matched_posts":posts,"action":action}
+    return {"state":"OBSERVED" if any(c["state"]=="OBSERVED_COMPARISON" for c in channels.values()) else "PARTIAL","day":prior,
+            "channels":channels,"scope":"Same-slot signed counter changes on matched posts only. No causal claim, no assumed retention."}
+
+
 def r12_daily_command(table,key,view,now):
     """One evidence-linked growth brief; never dispatch, post, or represent human review as completed."""
     day=now.astimezone(IST).date().isoformat()
@@ -2644,6 +2676,8 @@ def r12_daily_command(table,key,view,now):
                           "excerpt":analytics_text(c.get("excerpt"),200),"reply_draft":analytics_text(c.get("reply_draft"),300),"state":"REVIEW_REQUIRED"}
                          for c in report.get("candidates",[]) if c.get("category")=="TECHNICAL_REVIEW"][:5]
     except (KeyError,ValueError,TypeError,StopIteration,ClientError):pass
+    try:feedback=r12_feedback(plan_read(table,day),day)
+    except (KeyError,ValueError,TypeError,ClientError):feedback=r12_feedback(None,day)
     selected=topic or "Docker and networking (unverified pilot)"
     pilot=selected.startswith("Docker and networking")
     deliverables=[
@@ -2659,7 +2693,7 @@ def r12_daily_command(table,key,view,now):
     ]
     return {"state":"EVIDENCE_LINKED" if topic else "PILOT_ONLY","day":day,"topic":selected,
             "topic_evidence":(advice.get("theme_evidence") or {}).get(topic) if topic else None,
-            "learner_questions":questions,"inbound_review_queue":inbound,"assignments":deliverables,
+            "learner_questions":questions,"inbound_review_queue":inbound,"assignments":deliverables,"feedback":feedback,
             "experiment":{"variable":"Opening hook","hypothesis":"Show the real failure first, then prove the cause.","success_metric":"Same-format, comparable-age stayed-to-watch; obtain native Studio observations."},
             "pilot_path":"launchlayer-operations/incident-lab/ep01" if pilot else None,
             "scope":"Daily decision support and work queue, not dispatched agent jobs, completed work, or authorization.",
@@ -2896,9 +2930,9 @@ def analytics_scheduled(table,now,runtime=None):
         if record is None:return {"status":"RATE_LIMITED"}
         view=analytics_view(table,owner,now,record=record)
         analytics_history_append(table,owner,view["_history_point"],now)
-        try:r12_daily_snapshot(table,owner,now,record)
-        except (ClientError,ValueError,TypeError,KeyError):pass
-        return {"status":"COLLECTED","sources":{k:v["status"] for k,v in record["sources"].items()}}
+        try:snapshot_state=r12_daily_snapshot(table,owner,now,record).get("state","UNAVAILABLE")
+        except (ClientError,ValueError,TypeError,KeyError):snapshot_state="UNAVAILABLE"
+        return {"status":"COLLECTED","sources":{k:v["status"] for k,v in record["sources"].items()},"r12_snapshot":snapshot_state}
     except Exception as exc:
         return {"status":"FAILED","reason":type(exc).__name__}
 
