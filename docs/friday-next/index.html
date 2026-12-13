@@ -45,7 +45,7 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 </nav>
 <section id="analyticsLivePanel" style="margin-bottom:18px"><div class="bar"><h2>Live analytics · all channels</h2><div class="row"><small id="analyticsUpdated"></small><button type="button" id="analyticsRefresh">Refresh live data</button></div></div>
 <p id="analyticsState" role="status" class="muted">Awaiting sign-in.</p><div id="analyticsKpis" class="an-grid" aria-live="polite"></div>
-<h3>Platforms</h3><div id="analyticsPlatforms" class="an-grid"></div>
+<h3>Platforms</h3><div id="analyticsPlatforms" class="an-grid"></div><h3>R12 · Pepper growth command</h3><div id="pepperGrowth" class="an-grid"></div><div class="bar"><h3>Black Widow · public creator benchmark</h3><button type="button" id="r12CreatorRefresh">Collect today’s benchmarks</button></div><p id="r12CreatorState" class="muted">Daily scheduled collection during the sprint; manual action shares the same cache.</p><div id="r12CreatorResults" class="an-grid"></div>
 <h3>Funnel · content to cash</h3><div id="analyticsFunnel" class="an-grid"></div>
 <h3>Monetization progress</h3><div id="analyticsMoney" class="an-grid"></div>
 <h3>Clients &amp; cash</h3><div id="analyticsBusiness" class="an-grid"></div>
@@ -270,7 +270,7 @@ function dashboardFailure(panel,e){
  el(panel).textContent=detail+(last?' Showing the last successful data from '+date(last)+'.':'');
 }
 async function request(action,data={},token=access){
- if(!['status','history','ask','spiderman_status','executive_status','native_crm_status','native_crm_runtime_status','native_crm_list','native_crm_import_preview','native_crm_import_commit','native_crm_deal_create','native_crm_deal_stage','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive','sales_authorize_send','r5_business_view','r5_leads_preview','r5_leads_commit','r5_proposal_preview','r5_thor_view','r5_refresh_preview','r5_refresh_commit','r5_lead_promote_preview','r5_lead_promote_commit','r5_receipt_preview','r5_receipt_commit','r5_growth_view','r5_growth_snapshot_preview','r5_growth_snapshot_commit','r5_content_pack_create','r5_asset_approve_commit','r5_analytics_view','r5_analytics_refresh'].includes(action))throw Error('This action requires the existing operational dashboard.');
+ if(!['status','history','ask','spiderman_status','executive_status','native_crm_status','native_crm_runtime_status','native_crm_list','native_crm_import_preview','native_crm_import_commit','native_crm_deal_create','native_crm_deal_stage','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive','sales_authorize_send','r5_business_view','r5_leads_preview','r5_leads_commit','r5_proposal_preview','r5_thor_view','r5_refresh_preview','r5_refresh_commit','r5_lead_promote_preview','r5_lead_promote_commit','r5_receipt_preview','r5_receipt_commit','r5_growth_view','r5_growth_snapshot_preview','r5_growth_snapshot_commit','r5_content_pack_create','r5_asset_approve_commit','r5_analytics_view','r5_analytics_refresh','r12_creator_refresh'].includes(action))throw Error('This action requires the existing operational dashboard.');
  if(!token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session expired'),{status:401});
  const body=action==='ask'?{action,message:data.message,revision:chatRevision}:(action.startsWith('sales_')||action.startsWith('native_crm_')||action.startsWith('r5_'))?{...data,action}:{action};
  const options={method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store'};
@@ -462,8 +462,26 @@ function analyticsBadge(status){return node('span',analyticsBadgeText[status]||S
 function analyticsChange(k){const parts=[];if(typeof k.change_24h==='number')parts.push((k.change_24h>=0?'+':'')+analyticsFmt(k.change_24h)+' in 24h');if(typeof k.change_7d==='number')parts.push((k.change_7d>=0?'+':'')+analyticsFmt(k.change_7d)+' in 7d');return parts.join(' · ')}
 function analyticsCard(title,status){const c=node('div','','an-card'),h=node('small',title);h.append(analyticsBadge(status));c.append(h);return c}
 function analyticsBar(label,pct){const wrap=node('div','');wrap.append(node('p',label+': '+(pct===null||pct===undefined?'unknown':pct+'%'),'muted'));const bar=node('div','','an-bar'),fill=node('span','');fill.style.width=Math.max(0,Math.min(100,Number(pct)||0))+'%';bar.append(fill);wrap.append(bar);return wrap}
-function analyticsReset(){analyticsLoadedAt=0;analyticsBusy=false;for(const id of ['analyticsKpis','analyticsPlatforms','analyticsFunnel','analyticsMoney','analyticsBusiness','analyticsFreshness'])el(id).replaceChildren();el('analyticsUpdated').textContent='';el('analyticsState').textContent='Awaiting sign-in.'}
+function analyticsReset(){analyticsLoadedAt=0;analyticsBusy=false;for(const id of ['analyticsKpis','analyticsPlatforms','analyticsFunnel','analyticsMoney','analyticsBusiness','analyticsFreshness','pepperGrowth','r12CreatorResults'])el(id).replaceChildren();el('r12CreatorState').textContent='Awaiting sign-in.';el('analyticsUpdated').textContent='';el('analyticsState').textContent='Awaiting sign-in.'}
+function renderPepperGrowth(g){
+ const box=el('pepperGrowth');box.replaceChildren();if(!g||g.state==='INACTIVE'){box.append(node('p','R12 campaign inactive or backend not yet deployed.','muted'));return}
+ for(const [name,ch] of Object.entries(g.channels||{})){const c=analyticsCard(name,ch.status);for(const m of ch.metrics||[])c.append(node('p',(analyticsNames[m.metric]||m.metric.replace(/_/g,' '))+': '+analyticsFmt(m.value)+' · '+m.window+' · '+m.state));box.append(c)}
+ const next=analyticsCard('Next actions','partial');for(const t of g.next_actions||[])next.append(node('p',t.owner+': '+t.task));next.append(node('p',g.scope||'','muted'));box.append(next);
+}
+function renderCreatorBenchmarks(r){
+ if(!r)return;
+ el('r12CreatorState').textContent=r.state+' · '+analyticsWhen(r.observed_at)+(r.scope?' · '+r.scope:'');const box=el('r12CreatorResults');box.replaceChildren();for(const p of r.peers||[]){const card=analyticsCard(p.channel_title||p.channel_id,p.state);card.append(node('p','Subscribers: '+analyticsFmt(p.subscribers)));for(const v of p.videos||[]){const title=node('a',v.title||v.id);title.href='https://www.youtube.com/watch?v='+encodeURIComponent(v.id);title.target='_blank';title.rel='noopener noreferrer';card.append(title,node('p','Published '+analyticsWhen(v.published_at)+' · '+v.duration+' · views '+analyticsFmt(v.views)+' · likes '+analyticsFmt(v.likes)+' · comments '+analyticsFmt(v.comments),'muted'))}box.append(card)}for(const t of r.next_actions||[])box.append(node('p',t.owner+': '+t.task));
+ const advice=r.editorial_advice;
+ if(advice){const card=analyticsCard('Doctor Strange · editorial recommendation',advice.state);card.append(node('p',advice.proposed_topic||'Not enough comparable recent topic evidence.'));if(advice.experiment)card.append(node('p',advice.experiment.hypothesis),node('p',advice.experiment.measure,'muted'));card.append(node('p',advice.scope,'muted'));el('r12CreatorResults').append(card)}
+}
+async function refreshCreatorBenchmarks(){
+ const token=access;if(!token)return;const button=el('r12CreatorRefresh');button.disabled=true;el('r12CreatorState').textContent='Collecting bounded public evidence…';
+ try{const r=await request('r12_creator_refresh',{},token);if(access===token)renderCreatorBenchmarks(r);}
+ catch(e){if(access===token)el('r12CreatorState').textContent='Creator research unavailable; verify deployment and permissions.'}finally{button.disabled=false}
+}
 function renderAnalytics(r){
+ renderPepperGrowth(r.pepper_growth);
+ renderCreatorBenchmarks(r.creator_intelligence);
  el('analyticsUpdated').textContent='Live data '+analyticsWhen(r.last_refresh?.fetched_at)+(r.live_enabled?'':' · live collection off');
  el('analyticsKpis').replaceChildren(...r.kpis.map(k=>{const c=analyticsCard(k.label,k.status);c.append(node('strong',k.unit==='INR'&&k.value!=null?'₹'+analyticsFmt(Number(k.value)):analyticsFmt(k.value)));const extra=[analyticsChange(k)];if(k.by_currency&&k.unit!=='deals')extra.push(Object.entries(k.by_currency).map(([c,v])=>c+' '+v).join(' · '));if(k.unit==='deals'&&k.by_currency)extra.push('Value: '+Object.entries(k.by_currency).map(([c,v])=>c+' '+v).join(' · '));if(k.complete===false&&k.value!=null)extra.push('Some platforms not connected');c.append(node('p',extra.filter(Boolean).join(' · ')||' ','muted'));return c}));
  el('analyticsPlatforms').replaceChildren(...Object.entries(r.platforms).map(([name,p])=>{const c=analyticsCard(name,p.status);for(const k of analyticsPicks[name])if(p.metrics&&k in p.metrics)c.append(node('p',(analyticsNames[k]||k)+': '+analyticsFmt(p.metrics[k])));if(p.publishing)c.append(node('p','Published via queue (30d): '+analyticsFmt(p.publishing.published_30d)+' · scheduled: '+analyticsFmt(p.publishing.scheduled)));for(const t of (p.top||[]).slice(0,3))c.append(node('p','▲ '+(t.title||t.id)+' · '+analyticsFmt(t.views_28d??t.metrics?.reach??t.metrics?.views),'muted'));c.append(node('p','Source: '+(p.source||'none')+' · updated '+analyticsWhen(p.fetched_at),'muted'));for(const n of (p.notes||[]).slice(0,2))c.append(node('p',n,'muted'));if(p.hint)c.append(node('p',p.hint));return c}));
@@ -487,6 +505,7 @@ async function refreshAnalytics(force=false,collect=false){
  finally{analyticsBusy=false;el('analyticsRefresh').disabled=false}
 }
 el('analyticsRefresh').onclick=()=>refreshAnalytics(true,true);
+el('r12CreatorRefresh').onclick=refreshCreatorBenchmarks;
 document.addEventListener?.('visibilitychange',()=>{if(!document.hidden)refreshAnalytics()});
 el('r5File').onchange=el('r5Mode').onchange=()=>{r5Pending=null;el('r5Commit').disabled=true;el('r5State').textContent='Preview required.'};
 el('r5Preview').onclick=async()=>{

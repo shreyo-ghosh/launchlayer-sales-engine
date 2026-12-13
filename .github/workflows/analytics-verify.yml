@@ -43,6 +43,24 @@ jobs:
           if bad:
               sys.exit("source errors: " + ", ".join(bad))
           PY
+      - name: Collect bounded R12 creator evidence (status only)
+        run: |
+          set -euo pipefail
+          day=$(TZ=Asia/Kolkata date +%F)
+          if [[ "$day" < "2026-12-14" || "$day" > "2026-12-20" ]]; then
+            echo "R12 research window inactive."
+            exit 0
+          fi
+          aws lambda invoke --function-name launchlayer-friday-next --cli-binary-format raw-in-base64-out \
+            --payload '{"action":"r12_creator_collect_daily"}' /tmp/r12-creator.json >/dev/null
+          python3 - <<'PY'
+          import json, sys
+          r = json.load(open("/tmp/r12-creator.json"))
+          state = r.get("status")
+          print(json.dumps({"status": state, "peer_count": r.get("peer_count"), "video_count": r.get("video_count")}))
+          if state not in ("OBSERVED", "PARTIAL"):
+              sys.exit("R12 creator research not observed; verify deployment, owner configuration and quota.")
+          PY
       - name: Job summary
         if: always()
         run: cat /tmp/summary.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
