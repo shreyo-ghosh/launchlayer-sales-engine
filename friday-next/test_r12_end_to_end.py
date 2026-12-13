@@ -68,7 +68,7 @@ class R12Acceptance(unittest.TestCase):
                 report=chat.r12_campaign_view(t,OWNER,later)
             self.assertEqual(report["short_reel_views_by_age"]["24"]["observed_views"],42)
             self.assertIsNone(report["short_reel_views_by_age"]["72"]["observed_views"])
-            self.assertFalse(report["publication_authorized"])
+            self.assertIs(report["publish_authorized"],False)
             self.assertEqual(report["comparisons"],[])
             self.assertTrue(all(k.startswith(OWNER+"#") for k in t.items))
             self.assertFalse(any(k.startswith("nickfury#") for k in t.items))
