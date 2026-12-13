@@ -2662,6 +2662,12 @@ def r12_daily_command(table,key,view,now):
     research=view.get("creator_intelligence") or {}
     advice=research.get("editorial_advice") or {}
     today=analytics_time(research.get("observed_at"))
+    smaller=r12_small_peers_cached(table,key,now)
+    small_at=analytics_time(smaller.get("observed_at"))
+    # Combine only same-day observations; distinct-channel topic coverage remains a hypothesis.
+    if today and small_at and today.astimezone(IST).date().isoformat()==day and small_at.astimezone(IST).date().isoformat()==day and smaller.get("state")=="OBSERVED":
+        by_channel={p["channel_id"]:p for p in [*research.get("peers",[]),*smaller.get("peers",[])] if isinstance(p,dict) and p.get("channel_id")}
+        if by_channel:advice=r12_editorial_advice(list(by_channel.values()),now)
     topic=advice.get("proposed_topic") if today and today.astimezone(IST).date().isoformat()==day and advice.get("state")=="PROPOSED" else None
     learner=research.get("learner_questions") or {}
     questions=[q for s in learner.get("sources",[]) for q in s.get("questions",[])][:10] if today and today.astimezone(IST).date().isoformat()==day else []
@@ -2696,6 +2702,7 @@ def r12_daily_command(table,key,view,now):
     return {"state":"EVIDENCE_LINKED" if topic else "PILOT_ONLY","day":day,"topic":selected,
             "topic_evidence":(advice.get("theme_evidence") or {}).get(topic) if topic else None,
             "learner_questions":questions,"inbound_review_queue":inbound,"assignments":deliverables,"feedback":feedback,
+            "smaller_peer_signals":smaller.get("signals") if small_at and small_at.astimezone(IST).date().isoformat()==day else None,
             "experiment":{"variable":"Opening hook","hypothesis":"Show the real failure first, then prove the cause.","success_metric":"Same-format, comparable-age stayed-to-watch; obtain native Studio observations."},
             "pilot_path":"launchlayer-operations/incident-lab/ep01" if pilot else None,
             "production_template":template,
@@ -3069,7 +3076,7 @@ def r12_campaign_report(posts,plans,now):
                     old=checkpoints.get(checkpoint)
                     if old is None or hours<old["age_hours"]:
                         checkpoints[checkpoint]={"age_hours":hours,"observed_at":at.isoformat(),"metrics":metrics,
-                            "source":"native_social_metrics_v1","format_source":"OWNER_CONFIRMED" if ch=="YouTube" else "OWNER_AND_NATIVE"}
+                            "source":"native_social_metrics_v1","format_source":"OWNER_AND_NATIVE" if ch=="Instagram" else "OWNER_CONFIRMED"}
         items.append({"post":post,"checkpoints":{str(k):v for k,v in checkpoints.items()},"state":"OBSERVED" if checkpoints else "WAITING_MATCHED_CHECKPOINT"})
     from statistics import median
     comparisons=[]
