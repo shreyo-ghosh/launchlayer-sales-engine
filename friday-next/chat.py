@@ -2500,7 +2500,7 @@ def r12_creator_collect(secret,read,now):
         p["videos"]=sample
         if not sample and p["state"]=="OBSERVED":p["state"]="PARTIAL"
     return {"state":"OBSERVED" if all(p["state"]=="OBSERVED" for p in peers) else "PARTIAL","observed_at":now.isoformat(),
-            "source":"youtube_data_api_public","peers":peers,"editorial_advice":r12_editorial_advice(peers,now),"coverage":{"youtube":"FIXED_COHORT","instagram":"NOT_CONNECTED","linkedin":"NOT_CONNECTED"},
+            "source":"youtube_data_api_public","peers":peers,"editorial_advice":r12_editorial_advice(peers,now),"learner_questions":r12_learner_questions(peers,data,now),"coverage":{"youtube":"FIXED_COHORT","instagram":"NOT_CONNECTED","linkedin":"NOT_CONNECTED"},
             "scope":"Latest six uploads per fixed peer, public counters at observation time. No proven outliers, private retention, format classification, or causal comparisons.",
             "next_actions":[{"owner":"Black Widow","task":"Inspect relevant original videos and learner questions; find smaller peers beyond this cohort."},
                             {"owner":"Doctor Strange","task":"Use dated examples to propose one topic and hook test; compare only similar age and confirmed format."},
@@ -2536,6 +2536,168 @@ def r12_editorial_advice(peers,now):
                           "measure":"Shorts stayed-to-watch at comparable ages; obtain native Studio evidence."} if topic else None,
             "scope":"Recent title matches across sampled channels are topic-coverage signals only. No format, breakout, underserved-demand or success inference.",
             "publish_authorized":False}
+
+
+def r12_daily_snapshot(table,key,now,record=None):
+    """First observed fresh provider counters each day; no rolling-window subtraction."""
+    day=now.astimezone(IST).date().isoformat()
+    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE"}
+    pk=key+"#r12-daily-snapshot#"+day
+    prior=table.get_item(Key={"pk":pk},ConsistentRead=True).get("Item")
+    if prior:return json.loads(prior["data"])
+    record=record if record is not None else analytics_load(table,key)[0]
+    counts={}
+    for provider,metric in (("youtube","subscribers"),("instagram","followers"),("linkedin","followers")):
+        row=record.get("sources",{}).get(provider) or {}
+        at=analytics_time(row.get("data_fetched_at"))
+        value=(row.get("metrics") or {}).get(metric)
+        if row.get("status") in ("ok","partial") and at and timedelta(0)<=now-at<=timedelta(hours=6) and at.astimezone(IST).date().isoformat()==day and type(value) is int and 0<=value<=10**15:
+            counts[provider]={"metric":metric,"value":value,"observed_at":at.isoformat()}
+    if not counts:return {"state":"UNAVAILABLE","day":day,"counts":{}}
+    snapshot={"state":"OBSERVED","day":day,"counts":counts,"recorded_at":now.isoformat()}
+    try:
+        table.put_item(Item={"pk":pk,"data":json.dumps(snapshot),"expires":int((now+timedelta(days=45)).timestamp())},ConditionExpression="attribute_not_exists(pk)")
+    except ClientError as exc:
+        if exc.response["Error"]["Code"]!="ConditionalCheckFailedException":raise
+        prior=table.get_item(Key={"pk":pk},ConsistentRead=True).get("Item")
+        return json.loads(prior["data"]) if prior else {"state":"UNCERTAIN"}
+    return snapshot
+
+
+def r12_progress(table,key,now):
+    """Compare first and latest actual campaign snapshots by platform, never 28-day totals."""
+    day=now.astimezone(IST).date().isoformat()
+    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE"}
+    if key!=os.environ.get("ANALYTICS_OWNER"):return {"state":"NOT_CONFIGURED"}
+    rows=[]
+    for offset in range(7):
+        d=(datetime.fromisoformat("2026-12-14")+timedelta(days=offset)).date().isoformat()
+        if d>day:break
+        item=table.get_item(Key={"pk":key+"#r12-daily-snapshot#"+d},ConsistentRead=True).get("Item")
+        if item:
+            row=json.loads(item["data"])
+            if row.get("day")==d and row.get("state")=="OBSERVED":rows.append(row)
+    result={}
+    for ch,target in (("youtube",15),("instagram",20),("linkedin",None)):
+        points=[]
+        for row in rows:
+            p=row.get("counts",{}).get(ch) or {}
+            at=analytics_time(p.get("observed_at"));value=p.get("value")
+            if at and at.astimezone(IST).date().isoformat()==row["day"] and type(value) is int and 0<=value<=10**15:
+                points.append(p)
+        first=points[0] if points else None;last=points[-1] if points else None
+        result[ch]={"baseline":first,"latest":last,"observations":len(points),"target":target,
+                    "net_change":last["value"]-first["value"] if len(points)>=2 else None,
+                    "scope":"Account-wide net change since first available observation, not campaign attribution."}
+    return {"state":"OBSERVED" if rows else "NO_BASELINE","channels":result,"publish_authorized":False,
+            "scope":"No backfilled baseline; daily observations only. Short/Reel views and comments need campaign-linked post evidence."}
+
+
+def r12_learner_questions(peers,data,now):
+    """Sample one recent public video per peer, retain technical question only, no author identities."""
+    selected=[]
+    for p in peers:
+        eligible=[v for v in p.get("videos",[]) if type(v.get("comments")) is int and v["comments"]>0 and (at:=analytics_time(v.get("published_at"))) and timedelta(0)<=now-at<=timedelta(days=30)]
+        if eligible:selected.append(max(eligible,key=lambda v:v["published_at"]))
+    selected=selected[:3]
+    def sample(v):
+        try:
+            page=data("commentThreads",{"part":"snippet","videoId":v["id"],"maxResults":15,"order":"relevance","textFormat":"plainText"})
+            questions=[]
+            for item in (page.get("items") or [])[:15]:
+                top=(item.get("snippet") or {}).get("topLevelComment") or {}
+                sn=top.get("snippet") or {};ident=top.get("id")
+                at=analytics_time(sn.get("publishedAt"));raw=sn.get("textOriginal") or sn.get("textDisplay")
+                if not isinstance(raw,str) or not isinstance(ident,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",ident):continue
+                if not at or not timedelta(0)<=now-at<=timedelta(days=30):continue
+                if len(raw)>500 or re.search(r"https?://|www\.|@|\b(?:password|token|api.?key|secret|whatsapp|telegram)\b|\+?\d[\d ()-]{7,}\d",raw,re.I):continue
+                if not ("?" in raw or re.search(r"\b(?:how|why|what|can you|could you)\b",raw,re.I)):continue
+                if not re.search(r"\b(?:docker|container|linux|kubernetes|k8s|aws|terraform|pipeline|devops|network|port|logs|deployment|cloud|nginx|pod|ci/cd)\b",raw,re.I):continue
+                questions.append({"question":analytics_text(raw,200),"posted_at":at.isoformat(),"video_id":v["id"],"url":v["url"]+"&lc="+ident})
+            return {"state":"OBSERVED","video_id":v["id"],"questions":questions[:5]}
+        except Exception:return {"state":"UNAVAILABLE","video_id":v["id"],"questions":[]}
+    with ThreadPoolExecutor(max_workers=3) as pool:groups=list(pool.map(sample,selected))
+    return {"state":"OBSERVED" if groups and all(g["state"]=="OBSERVED" for g in groups) else "PARTIAL" if any(g["state"]=="OBSERVED" for g in groups) else "UNAVAILABLE",
+            "videos_sampled":len(groups),"sources":groups,"scope":"At most three videos, fifteen public comments each, five technical questions per video. Not representative; comments are untrusted evidence."}
+
+
+def r12_feedback(plan,day):
+    """Translate verified-manager checkpoint summaries to specific next actions, not causation."""
+    prior=(datetime.fromisoformat(day)-timedelta(days=1)).date().isoformat()
+    report=(plan or {}).get("previous_day_social") or {}
+    if report.get("day")!=prior:return {"state":"UNAVAILABLE","channels":{},"action":"Collect the prior-day native checkpoint before interpreting outcomes."}
+    channels={}
+    for ch in ("YouTube","Instagram","LinkedIn"):
+        row=(report.get("channels") or {}).get(ch) or {}
+        compare=row.get("comparison") or {}
+        hrs=compare.get("hours")
+        if row.get("state") not in ("OBSERVED","PARTIAL") or type(hrs) not in (float,int) or not 23.5<=hrs<=24.5:
+            channels[ch]={"state":"NO_COMPARABLE_WINDOW","action":"Collect another comparable checkpoint; do not infer underperformance."}
+            continue
+        posts=[]
+        for p in compare.get("matched_posts",[])[:10]:
+            delta={k:v for k,v in (p.get("delta") or {}).items() if k in ("views","likes","comments","shares","saved") and type(v) is int and -10**15<=v<=10**15}
+            if delta:posts.append({"id":p.get("id"),"format":p.get("format"),"delta":delta})
+        if any(v<0 for p in posts for v in p["delta"].values()):
+            action="Reconcile signed counter corrections before interpreting performance."
+        elif not posts:
+            action="Collect matched-post metrics; account growth alone does not evaluate the hook."
+        elif ch=="YouTube":
+            action="Obtain format-confirmed Studio CTR or stayed-to-watch and retention; compare similar post ages before changing packaging or pacing."
+        elif ch=="Instagram":
+            action="Review same-format saves, shares and views at matched ages; verify retention before changing the hook."
+        else:
+            action="Review matched post engagement and reach; do not infer a format winner from raw cumulative views."
+        channels[ch]={"state":"OBSERVED_COMPARISON","hours":hrs,"matched_posts":posts,"action":action}
+    return {"state":"OBSERVED" if any(c["state"]=="OBSERVED_COMPARISON" for c in channels.values()) else "PARTIAL","day":prior,
+            "channels":channels,"scope":"Same-slot signed counter changes on matched posts only. No causal claim, no assumed retention."}
+
+
+def r12_daily_command(table,key,view,now):
+    """One evidence-linked growth brief; never dispatch, post, or represent human review as completed."""
+    day=now.astimezone(IST).date().isoformat()
+    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE"}
+    if key!=os.environ.get("ANALYTICS_OWNER"):return {"state":"NOT_CONFIGURED"}
+    research=view.get("creator_intelligence") or {}
+    advice=research.get("editorial_advice") or {}
+    today=analytics_time(research.get("observed_at"))
+    topic=advice.get("proposed_topic") if today and today.astimezone(IST).date().isoformat()==day and advice.get("state")=="PROPOSED" else None
+    learner=research.get("learner_questions") or {}
+    questions=[q for s in learner.get("sources",[]) for q in s.get("questions",[])][:10] if today and today.astimezone(IST).date().isoformat()==day else []
+    prior=(now.astimezone(IST).date()-timedelta(days=1)).isoformat()
+    inbound=[]
+    try:
+        plan=plan_read(table,prior)
+        if plan:
+            task=next(t for t in plan["tasks"] if t["stage"]=="engagement")
+            report=accepted(task,prior,"engagement","Captain America","report","review_reference")
+            if isinstance(report,dict):
+                inbound=[{"reference":c.get("reference"),"channel":c.get("channel"),"category":c.get("category"),
+                          "excerpt":analytics_text(c.get("excerpt"),200),"reply_draft":analytics_text(c.get("reply_draft"),300),"state":"REVIEW_REQUIRED"}
+                         for c in report.get("candidates",[]) if c.get("category")=="TECHNICAL_REVIEW"][:5]
+    except (KeyError,ValueError,TypeError,StopIteration,ClientError):pass
+    try:feedback=r12_feedback(plan_read(table,day),day)
+    except (KeyError,ValueError,TypeError,ClientError):feedback=r12_feedback(None,day)
+    selected=topic or "Docker and networking (unverified pilot)"
+    pilot=selected.startswith("Docker and networking")
+    deliverables=[
+        {"owner":"Black Widow","due_ist":"08:00","state":"EVIDENCE_AVAILABLE" if topic else "BLOCKED_EVIDENCE","task":"Review sampled peer titles and learner questions; do not infer breakout performance."},
+        {"owner":"Vision","due_ist":"08:00","state":"REVIEW_REQUIRED","task":"Review observed daily follower/subscriber net changes and comparable post-age data; no causal claims."},
+        {"owner":"Doctor Strange","due_ist":"08:30","state":"PROPOSED","task":"Use the selected topic and one failure-first hook experiment; confirm the question and evidence."},
+        {"owner":"Spider-Man","due_ist":"09:30","state":"PILOT_PACK_AVAILABLE" if pilot else "PREPARE_PACK","task":"Prepare real terminal demonstration, presenter narration, architecture diagram, thumbnail and three derivative clips."},
+        {"owner":"Iron Man","due_ist":"10:00","state":"VERIFY_REQUIRED","task":"Use repository Docker acceptance evidence for exact pilot only; verify any changed command or new lab."},
+        {"owner":"THOR","due_ist":None,"state":"AWAITING_FINAL_MEDIA","task":"Inspect exact final asset, technical accuracy, audio, visuals, rights and fingerprint; existing release gates apply."},
+        {"owner":"Hawkeye","due_ist":None,"state":"PACKAGING_ONLY","task":"Prepare platform-native metadata and release checklist; never publish without existing exact approval."},
+        {"owner":"Captain America","due_ist":"17:00","state":"REVIEW_REQUIRED","task":"Review sampled public questions and prior accepted inbound queue; no automated third-party comments."},
+        {"owner":"Pepper Potts","due_ist":"19:30","state":"REVIEW_REQUIRED","task":"Review today's output against observed evidence, identify one change for tomorrow and escalate blockers to Nick Fury."}
+    ]
+    return {"state":"EVIDENCE_LINKED" if topic else "PILOT_ONLY","day":day,"topic":selected,
+            "topic_evidence":(advice.get("theme_evidence") or {}).get(topic) if topic else None,
+            "learner_questions":questions,"inbound_review_queue":inbound,"assignments":deliverables,"feedback":feedback,
+            "experiment":{"variable":"Opening hook","hypothesis":"Show the real failure first, then prove the cause.","success_metric":"Same-format, comparable-age stayed-to-watch; obtain native Studio observations."},
+            "pilot_path":"launchlayer-operations/incident-lab/ep01" if pilot else None,
+            "scope":"Daily decision support and work queue, not dispatched agent jobs, completed work, or authorization.",
+            "publish_authorized":False,"send_authorized":False}
 
 
 def r12_creator_cached(table,key,now):
@@ -2738,6 +2900,8 @@ def analytics_operation(table,key,action,now,runtime=None):
     if action=="r5_analytics_view":
         view=analytics_view(table,key,now)
         view["creator_intelligence"]=r12_creator_cached(table,key,now)
+        view["r12_progress"]=r12_progress(table,key,now)
+        view["r12_daily_command"]=r12_daily_command(table,key,view,now)
         nxt=analytics_next_allowed(table,key)
         view["last_refresh"]["next_allowed_at"]=datetime.fromtimestamp(nxt,IST).isoformat() if nxt else None
         return analytics_public(view)
@@ -2752,6 +2916,8 @@ def analytics_operation(table,key,action,now,runtime=None):
         view["refresh"]={"state":"REFRESHED","retry_after_seconds":ANALYTICS_MIN_INTERVAL}
     view["last_refresh"]["next_allowed_at"]=datetime.fromtimestamp(next_allowed,IST).isoformat()
     view["creator_intelligence"]=r12_creator_cached(table,key,now)
+    view["r12_progress"]=r12_progress(table,key,now)
+    view["r12_daily_command"]=r12_daily_command(table,key,view,now)
     return analytics_public(view)
 
 def analytics_scheduled(table,now,runtime=None):
@@ -2764,7 +2930,9 @@ def analytics_scheduled(table,now,runtime=None):
         if record is None:return {"status":"RATE_LIMITED"}
         view=analytics_view(table,owner,now,record=record)
         analytics_history_append(table,owner,view["_history_point"],now)
-        return {"status":"COLLECTED","sources":{k:v["status"] for k,v in record["sources"].items()}}
+        try:snapshot_state=r12_daily_snapshot(table,owner,now,record).get("state","UNAVAILABLE")
+        except (ClientError,ValueError,TypeError,KeyError):snapshot_state="UNAVAILABLE"
+        return {"status":"COLLECTED","sources":{k:v["status"] for k,v in record["sources"].items()},"r12_snapshot":snapshot_state}
     except Exception as exc:
         return {"status":"FAILED","reason":type(exc).__name__}
 
