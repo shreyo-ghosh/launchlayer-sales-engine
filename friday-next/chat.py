@@ -2680,12 +2680,13 @@ def r12_daily_command(table,key,view,now):
     except (KeyError,ValueError,TypeError,ClientError):feedback=r12_feedback(None,day)
     selected=topic or "Docker and networking (unverified pilot)"
     pilot=selected.startswith("Docker and networking")
+    template=r12_production_pack(selected)
     deliverables=[
         {"owner":"Black Widow","due_ist":"08:00","state":"EVIDENCE_AVAILABLE" if topic else "BLOCKED_EVIDENCE","task":"Review sampled peer titles and learner questions; do not infer breakout performance."},
         {"owner":"Vision","due_ist":"08:00","state":"REVIEW_REQUIRED","task":"Review observed daily follower/subscriber net changes and comparable post-age data; no causal claims."},
         {"owner":"Doctor Strange","due_ist":"08:30","state":"PROPOSED","task":"Use the selected topic and one failure-first hook experiment; confirm the question and evidence."},
-        {"owner":"Spider-Man","due_ist":"09:30","state":"PILOT_PACK_AVAILABLE" if pilot else "PREPARE_PACK","task":"Prepare real terminal demonstration, presenter narration, architecture diagram, thumbnail and three derivative clips."},
-        {"owner":"Iron Man","due_ist":"10:00","state":"VERIFY_REQUIRED","task":"Use repository Docker acceptance evidence for exact pilot only; verify any changed command or new lab."},
+        {"owner":"Spider-Man","due_ist":"09:30","state":"TEMPLATE_AVAILABLE" if template else "PREPARE_PACK","task":"Prepare real terminal demonstration, presenter narration, architecture diagram, thumbnail and three derivative clips."},
+        {"owner":"Iron Man","due_ist":"10:00","state":"VERIFY_REQUIRED","task":"Run the selected repository lab and verify exact recorded commands; review synthetic-data disclosure where applicable."},
         {"owner":"THOR","due_ist":None,"state":"AWAITING_FINAL_MEDIA","task":"Inspect exact final asset, technical accuracy, audio, visuals, rights and fingerprint; existing release gates apply."},
         {"owner":"Hawkeye","due_ist":None,"state":"PACKAGING_ONLY","task":"Prepare platform-native metadata and release checklist; never publish without existing exact approval."},
         {"owner":"Captain America","due_ist":"17:00","state":"REVIEW_REQUIRED","task":"Review sampled public questions and prior accepted inbound queue; no automated third-party comments."},
@@ -2696,6 +2697,7 @@ def r12_daily_command(table,key,view,now):
             "learner_questions":questions,"inbound_review_queue":inbound,"assignments":deliverables,"feedback":feedback,
             "experiment":{"variable":"Opening hook","hypothesis":"Show the real failure first, then prove the cause.","success_metric":"Same-format, comparable-age stayed-to-watch; obtain native Studio observations."},
             "pilot_path":"launchlayer-operations/incident-lab/ep01" if pilot else None,
+            "production_template":template,
             "scope":"Daily decision support and work queue, not dispatched agent jobs, completed work, or authorization.",
             "publish_authorized":False,"send_authorized":False}
 
@@ -2705,6 +2707,71 @@ def r12_daily_command(table,key,view,now):
 R12_LANE_STAGES=("research","measurement","strategy","production","technical","community","distribution","pepper")
 R12_LANE_OWNERS=("Black Widow","Vision","Doctor Strange","Spider-Man","Iron Man","Captain America","Hawkeye","Pepper Potts")
 R12_LANE_DEPENDENCIES=((),(),("research","measurement"),("strategy",),("production",),("research",),("technical",),R12_LANE_STAGES[:-1])
+
+# Single-file deployment contract: fixed, reviewed templates, not generated shell.
+R12_PRODUCTION_TEMPLATES={
+    "Linux and application outages":{
+        "episode":"ep02","title":"Linux Process Is Running But the App Is Down: Find the Listener",
+        "thumbnail":"PROCESS ≠ SERVICE","hook":"The process is alive. The request still fails. Which port is actually listening?",
+        "diagram":"curl → 127.0.0.1:expected [no listener]; Python process → actual loopback port [HTTP 200]",
+        "shots":["Show failed request and running process","Draw process versus socket boundary","Inspect listener with ss and application log","Request actual listener","Explain safe configuration correction and verify"],
+        "shorts":["Running process does not prove service health","Find the real listening port","Verify the request before restarting"],
+        "narration":["A process can be alive while the expected socket is absent.","Compare the configured destination with the listener evidence.","In this lab the application listens on another port; prove the actual route before changing configuration."],
+        "acceptance":["Wrong port fails","Lab process alive","Actual listener returns expected response"],
+        "lab_kind":"LOCAL_LINUX"},
+    "Kubernetes failure diagnosis":{
+        "episode":"ep03","title":"CrashLoopBackOff: Find the Real Error With Previous Logs",
+        "thumbnail":"POD KEEPS CRASHING","hook":"A pod keeps restarting. The current log may not tell the whole story.",
+        "diagram":"Pod → container exits 42 → kubelet restart/backoff → previous logs and termination state → corrected pod Ready",
+        "shots":["Show actual CrashLoopBackOff","Inspect pod status and restart history","Read kubectl logs --previous","Inspect last exit code and demonstrate explicit configuration error","Apply corrected lab manifest and wait for Ready"],
+        "shorts":["Why previous logs matter","CrashLoopBackOff is a symptom","Verify the corrected pod is Ready"],
+        "narration":["CrashLoopBackOff describes restart backoff, not a root cause.","Read the previous container log and termination state.","This disposable local cluster deliberately exits 42; the corrected demonstration stays running."],
+        "acceptance":["Actual local kind cluster reports CrashLoopBackOff","Previous logs contain demo error","Last exit code 42","Corrected pod Ready"],
+        "lab_kind":"LOCAL_KIND"},
+    "CI/CD and release failures":{
+        "episode":"ep04","title":"CI Pipeline Failed? Diagnose the First Failing Validation Step",
+        "thumbnail":"PIPELINE FAILED","hook":"A red pipeline is not a reason to rerun blindly. Find the failing input.",
+        "diagram":"Configuration input → validation stage → exit 2 and stopped pipeline; corrected input → exit 0",
+        "shots":["Show deliberate failing validation","Inspect the first error and exit code","Explain why retrying unchanged inputs does not fix this failure","Correct the disposable fixture","Show passing validation"],
+        "shorts":["Read the first failing step","Exit code is evidence","Fix the input before rerunning"],
+        "narration":["This miniature CI stage fails deterministically when a feature flag is wrong.","Read the error and reproduce with the same input.","Correct the fixture and verify the successful exit; real release gates still apply."],
+        "acceptance":["Bad fixture exits 2 with expected error","Corrected fixture exits 0"],
+        "lab_kind":"LOCAL_CI_FIXTURE"},
+    "Cloud cost and infrastructure":{
+        "episode":"ep05","title":"AWS Bill Spiked? Trace the Change by Service and Usage Type",
+        "thumbnail":"FIND THE COST SPIKE","hook":"A total tells you something changed. Service and usage type tell you where to investigate.",
+        "diagram":"Two synthetic daily bills → group by service/usage → compare signed deltas → NAT data-processing candidate",
+        "shots":["Label the data synthetic before showing numbers","Compare daily total by service","Break VPC into usage types","Identify the +30 USD synthetic NAT byte delta","Explain how to repeat read-only in Cost Explorer and verify real root cause"],
+        "shorts":["Compare usage types, not just totals","NAT hours versus NAT bytes","Cost spike is a clue, not a root cause"],
+        "narration":["These figures are synthetic, not a live AWS bill.","The example isolates a change in NAT Gateway data processing rather than fixed hourly charges.","A real investigation needs the actual billing window, usage types and traffic evidence before changing architecture."],
+        "acceptance":["Synthetic data label visible","Exact Decimal delta +30.00 for VPC NAT bytes","No live AWS or savings claim"],
+        "lab_kind":"SYNTHETIC_BILLING"},
+    "Docker and networking":{
+        "episode":"ep01","title":"Docker Container Running But App Unreachable? Debug It Step by Step",
+        "thumbnail":"RUNNING ≠ REACHABLE","hook":"Docker says running. Curl says no. Which part of the request path is broken?",
+        "diagram":"host 8080 → container 8081 [wrong] versus app listener 8000 [correct]",
+        "shots":["Show failed host curl and docker ps","Draw host 8080 to container 8081 versus application 8000","Inspect docker logs and docker port","Run internal health check","Correct mapping and show actual HTTP 200"],
+        "shorts":["Container running, curl fails?","EXPOSE is not -p","Is it the app or the network?"],
+        "narration":["A running process is not proof that the request path works.","The host mapping points to the wrong container port.","Correct the disposable lab container and verify the real HTTP response."],
+        "acceptance":["Wrong published port fails","Internal HTTP 200","Corrected host HTTP 200"],
+        "lab_kind":"LOCAL_DOCKER"}
+}
+
+
+def r12_production_pack(topic):
+    selected="Docker and networking" if topic=="Docker and networking (unverified pilot)" else topic
+    if selected not in R12_PRODUCTION_TEMPLATES:return None
+    t=R12_PRODUCTION_TEMPLATES[selected]
+    base="launchlayer-operations/incident-lab/"+t["episode"]
+    return {**t,"recording_pack":base+"/production-pack.md","lab":base+"/README.md",
+            "distribution_pack":base+"/distribution-pack.md" if t["episode"]=="ep01" else None,
+            "timing":{"hook_seconds":15,"flagship_minutes":"8–12","short_seconds":"15–25"},
+            "platform_drafts":{"YouTube":{"title":t["title"],"thumbnail":t["thumbnail"]},
+                               "Instagram":{"caption":t["hook"]+" Show the evidence before changing anything.","shorts":t["shorts"]},
+                               "LinkedIn":{"draft":t["narration"][0]+" "+t["narration"][1]+" What would you check first?"}},
+            "scope":"Prepared reusable training template; actual lab on recording machine, final media and independent review outstanding.",
+            "publish_authorized":False}
+
 
 def r12_lane_build(command,progress,now):
     day=now.astimezone(IST).date().isoformat()
@@ -2725,33 +2792,27 @@ def r12_lane_build(command,progress,now):
     pilot=command.get("pilot_path")=="launchlayer-operations/incident-lab/ep01" and topic in ("Docker and networking","Docker and networking (unverified pilot)")
     strategy={"topic":topic,"experiment":command.get("experiment"),"market_evidence":backed,"pilot":pilot}
     stage("strategy","COMPLETE" if backed else "PILOT_ONLY",strategy,("research","measurement"))
-    if pilot:
-        pack={"title":"Docker Container Running But App Unreachable? Debug It Step by Step",
-              "thumbnail":"RUNNING ≠ REACHABLE","hook":"Docker says running. Curl says no. Which part of the request path is broken?",
-              "recording_pack":"launchlayer-operations/incident-lab/ep01/production-pack.md",
-              "lab":"launchlayer-operations/incident-lab/ep01/README.md",
-              "shots":["Show failed host curl and docker ps","Draw host 8080 to container 8081 versus application 8000",
-                       "Inspect docker logs and docker port","Run internal health check","Correct mapping and show actual HTTP 200"],
-              "shorts":["Container running, curl fails?","EXPOSE is not -p","Is it the app or the network?"],
-              "scope":"Prepared local pilot pack; recording and actual-media acceptance outstanding."}
+    pack=r12_production_pack(topic)
+    if pack:
         stage("production","COMPLETE",pack,("strategy",))
-        stage("technical","REVIEW_REQUIRED",{"lab":pack["lab"],"repository_ci_run":"49151273942",
-              "scope":"Historical Docker CI reference for the pilot, not live verification or approval of changed commands.",
+        stage("technical","REVIEW_REQUIRED",{"lab":pack["lab"],"lab_kind":pack["lab_kind"],
+              "acceptance":pack["acceptance"],
+              "scope":"Template prepared; exact lab execution and final narration still require verification.",
               "required":["Reproduce on recording machine","Capture actual outputs","Review exact final narration"]},("production",))
     else:
-        stage("production","BLOCKED",{"reason":"No verified reusable lab template for selected topic."},("strategy",))
+        stage("production","BLOCKED",{"reason":"No reviewed reusable lab template for selected topic."},("strategy",))
         stage("technical","BLOCKED",{"reason":"Production package unavailable."},("production",))
     stage("community","COMPLETE",{"inbound_review_queue":command.get("inbound_review_queue",[])[:5],
           "learner_questions":command.get("learner_questions",[])[:10],"coverage":"Review queue only, no reply or third-party posting."},("research",))
-    stage("distribution","DRAFT_READY" if pilot else "BLOCKED",
-          {"package":"launchlayer-operations/incident-lab/ep01/distribution-pack.md" if pilot else None,
+    stage("distribution","DRAFT_READY" if pack else "BLOCKED",
+          {"package":pack["distribution_pack"] if pack else None,"platform_drafts":pack["platform_drafts"] if pack else None,
            "gate":"Exact final media, technical review, rights, fingerprint, owner approval and existing Hawkeye preflight required.",
            "publish_authorized":False},("technical",))
     blockers=[s["stage"] for s in stages if s["state"] in ("BLOCKED","REVIEW_REQUIRED","PILOT_ONLY")]
     stage("pepper","COMPLETE",{"blockers":blockers+["final_media","publication_approval"],
-          "next_owner_action":"Record exact pilot, then submit final media for independent review." if pilot else "Prepare and verify a lab for the selected topic.",
+          "next_owner_action":"Verify the selected lab on the recording machine, record, then submit exact final media." if pack else "Prepare and verify a lab for the selected topic.",
           "scope":"Executive summary generated; no human review or external execution inferred."},tuple(s["stage"] for s in stages))
-    return {"schema":1,"day":day,"state":"DRAFTS_READY" if pilot else "BLOCKED_PRODUCTION","stages":stages,
+    return {"schema":1,"day":day,"state":"DRAFTS_READY" if pack else "BLOCKED_PRODUCTION","stages":stages,
             "final_media":"UNVERIFIED","publication_authorized":False,"send_authorized":False,
             "scope":"Scheduled deterministic content-only execution inside FRIDAY, with dependency-bound stage outputs. Not independent specialist Lambda dispatch."}
 
