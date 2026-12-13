@@ -741,7 +741,7 @@ def native_crm_status(table,key):
             "scope":"Native CRM records; imported records are not evidence of actual cash received."}
 
 # R5: additive owner-scoped commercial registry. Separate from CRM v1 and consent.
-R5_ACTIONS=("r5_business_view","r5_leads_preview","r5_leads_commit","r5_proposal_preview","r5_thor_view","r5_refresh_preview","r5_refresh_commit","r5_lead_promote_preview","r5_lead_promote_commit","r5_receipt_preview","r5_receipt_commit","r5_growth_view","r5_growth_snapshot_preview","r5_growth_snapshot_commit","r5_content_pack_create","r5_asset_approve_commit","r5_analytics_view","r5_analytics_refresh")
+R5_ACTIONS=("r5_business_view","r5_leads_preview","r5_leads_commit","r5_proposal_preview","r5_thor_view","r5_refresh_preview","r5_refresh_commit","r5_lead_promote_preview","r5_lead_promote_commit","r5_receipt_preview","r5_receipt_commit","r5_growth_view","r5_growth_snapshot_preview","r5_growth_snapshot_commit","r5_content_pack_create","r5_asset_approve_commit","r5_analytics_view","r5_analytics_refresh","r12_creator_refresh")
 R5_LEAD_LIMIT=200
 def r5_lead_load(table,key):
     row=table.get_item(Key={"pk":key+"#business-leads-v1"},ConsistentRead=True).get("Item")
@@ -1035,6 +1035,9 @@ def r5_business_operation(table,key,body,now):
     if action in ("r5_analytics_view","r5_analytics_refresh"):
         if body!={"action":action}:raise ValueError("exact analytics request")
         return reply(200,analytics_operation(table,key,action,now))
+    if action=="r12_creator_refresh":
+        if body!={"action":action}:raise ValueError("exact creator research request")
+        return reply(200,r12_creator_operation(table,key,now))
     if action=="r5_thor_view":
         if body!={"action":"r5_thor_view"}:raise ValueError("exact advisory request")
         return reply(200,r5_thor_view(table,key,now))
@@ -2453,6 +2456,76 @@ def analytics_sum(values):
 
 def analytics_sum_status(value,complete):
     return "not_connected" if value is None else "ok" if complete else "partial"
+
+# Fixed public benchmark cohort: no search, model, or publishing calls.
+R12_CREATOR_IDS=("UCdngmbVKX1Tgre699-XLlUA","UCnnQ3ybuyFdzvgv2Ky5jnAA","UCbg9O0JF3rVKev6wpI5_u5g","UC1XLb_DoX2eNWGKjkh2epwA","UCDNoCJmhJUDfy8SvP4LBRlQ")
+
+def r12_creator_collect(secret,read,now):
+    cfg=json.loads(secret(ANALYTICS_PARAMS["youtube"]))
+    if not isinstance(cfg,dict) or not all(isinstance(cfg.get(k),str) and cfg[k] for k in ("client_id","client_secret","refresh_token")):raise AnalyticsNotConnected("credential_shape")
+    token=read("https://oauth2.googleapis.com/token",form={**{k:cfg[k] for k in ("client_id","client_secret","refresh_token")},"grant_type":"refresh_token"})["access_token"]
+    auth={"Authorization":"Bearer "+token}
+    def data(path,params):return read(YT_API+path+"?"+urlencode(params),auth)
+    if [x.get("id") for x in data("channels",{"part":"id","mine":"true"}).get("items",[])]!=[YT_CHANNEL]:raise ValueError("unexpected YouTube channel")
+    found={x["id"]:x for x in data("channels",{"part":"snippet,statistics,contentDetails","id":",".join(R12_CREATOR_IDS)}).get("items",[]) if x.get("id") in R12_CREATOR_IDS}
+    def peer(cid):
+        c=found.get(cid)
+        p={"channel_id":cid,"url":"https://www.youtube.com/channel/"+cid,"state":"UNAVAILABLE","video_ids":[]}
+        if not c:return p
+        stats=c.get("statistics") or {}
+        p.update(channel_title=analytics_text((c.get("snippet") or {}).get("title")),subscribers=None if stats.get("hiddenSubscriberCount") is True else analytics_int(stats.get("subscriberCount")))
+        playlist=(c.get("contentDetails") or {}).get("relatedPlaylists",{}).get("uploads")
+        if not isinstance(playlist,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",playlist):return p
+        try:
+            page=data("playlistItems",{"part":"contentDetails","playlistId":playlist,"maxResults":6})
+            ids=[(x.get("contentDetails") or {}).get("videoId") for x in (page.get("items") or [])[:6]]
+            p["video_ids"]=list(dict.fromkeys(i for i in ids if isinstance(i,str) and re.fullmatch(r"[A-Za-z0-9_-]{11}",i)))
+            p["state"]="OBSERVED"
+        except Exception:pass
+        return p
+    with ThreadPoolExecutor(max_workers=5) as pool:peers=list(pool.map(peer,R12_CREATOR_IDS))
+    ids=list(dict.fromkeys(i for p in peers for i in p["video_ids"]))
+    videos=(data("videos",{"part":"snippet,statistics,contentDetails,status","id":",".join(ids)}).get("items") or []) if ids else []
+    by_id={v["id"]:v for v in videos if v.get("id") in ids}
+    for p in peers:
+        sample=[]
+        for ident in p.pop("video_ids"):
+            v=by_id.get(ident) or {};sn=v.get("snippet") or {};st=v.get("statistics") or {}
+            published=analytics_time(sn.get("publishedAt"))
+            if (v.get("status") or {}).get("privacyStatus")!="public" or sn.get("channelId")!=p["channel_id"] or not published or published>now:continue
+            sample.append({"id":ident,"url":"https://www.youtube.com/watch?v="+ident,"title":analytics_text(sn.get("title")),
+                "published_at":published.isoformat(),"duration":str((v.get("contentDetails") or {}).get("duration") or "")[:32],
+                "views":analytics_int(st.get("viewCount")),"likes":analytics_int(st.get("likeCount")),"comments":analytics_int(st.get("commentCount"))})
+        p["videos"]=sample
+        if not sample and p["state"]=="OBSERVED":p["state"]="PARTIAL"
+    return {"state":"OBSERVED" if all(p["state"]=="OBSERVED" for p in peers) else "PARTIAL","observed_at":now.isoformat(),
+            "source":"youtube_data_api_public","peers":peers,"coverage":{"youtube":"FIXED_COHORT","instagram":"NOT_CONNECTED","linkedin":"NOT_CONNECTED"},
+            "scope":"Latest six uploads per fixed peer, public counters at observation time. No proven outliers, private retention, format classification, or causal comparisons.",
+            "next_actions":[{"owner":"Black Widow","task":"Inspect relevant original videos and learner questions; find smaller peers beyond this cohort."},
+                            {"owner":"Doctor Strange","task":"Use dated examples to propose one topic and hook test; compare only similar age and confirmed format."},
+                            {"owner":"Pepper Potts","task":"Approve one evidence-backed experiment after review; do not infer a winner from lifetime views."}],
+            "publish_authorized":False,"send_authorized":False}
+
+def r12_creator_operation(table,key,now,runtime=None):
+    """Owner-triggered daily reservation; no automatic research calls or retries."""
+    day=now.astimezone(IST).date().isoformat()
+    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE","publish_authorized":False}
+    pk=key+"#r12-creator-intelligence#"+day
+    prior=table.get_item(Key={"pk":pk},ConsistentRead=True).get("Item")
+    if prior:return json.loads(prior["data"])
+    enabled,secret,read=(runtime or analytics_runtime)()
+    if not enabled:return {"state":"DISABLED","publish_authorized":False}
+    expires=int((now+timedelta(days=8)).timestamp())
+    pending={"state":"COLLECTING_OR_UNCERTAIN","publish_authorized":False}
+    try:
+        table.put_item(Item={"pk":pk,"data":json.dumps(pending),"expires":expires},ConditionExpression="attribute_not_exists(pk)")
+    except ClientError as exc:
+        if exc.response["Error"]["Code"]!="ConditionalCheckFailedException":raise
+        return pending
+    try:result=r12_creator_collect(secret,read,now)
+    except Exception as exc:result={"state":"UNAVAILABLE","reason":type(exc).__name__,"observed_at":now.isoformat(),"publish_authorized":False,"send_authorized":False}
+    table.put_item(Item={"pk":pk,"data":json.dumps(result,ensure_ascii=False),"expires":expires})
+    return result
 
 def pepper_growth_scorecard(platforms, manual, now):
     """R12 owner-only advisory view of existing evidence; no provider calls."""
