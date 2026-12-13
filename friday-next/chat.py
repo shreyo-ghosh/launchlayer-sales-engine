@@ -2704,6 +2704,7 @@ def r12_daily_command(table,key,view,now):
 # invocation grants, paid inference, public writes, or mutation of sales plans.
 R12_LANE_STAGES=("research","measurement","strategy","production","technical","community","distribution","pepper")
 R12_LANE_OWNERS=("Black Widow","Vision","Doctor Strange","Spider-Man","Iron Man","Captain America","Hawkeye","Pepper Potts")
+R12_LANE_DEPENDENCIES=((),(),("research","measurement"),("strategy",),("production",),("research",),("technical",),R12_LANE_STAGES[:-1])
 
 def r12_lane_build(command,progress,now):
     day=now.astimezone(IST).date().isoformat()
@@ -2711,7 +2712,7 @@ def r12_lane_build(command,progress,now):
     def stage(name,state,payload,deps=()):
         previous={s["stage"]:s for s in stages}
         if not all(x in previous for x in deps):raise ValueError("dependency order")
-        evidence={"inputs":{x:previous[x]["evidence_sha256"] for x in deps},"output":payload}
+        evidence={"inputs":{x:previous[x]["evidence_sha256"] for x in deps},"output":payload,"state":state,"stage":name,"day":day}
         row={"stage":name,"owner":R12_LANE_OWNERS[R12_LANE_STAGES.index(name)],"state":state,
              "assignment_id":day+":r12:"+name,"evidence":evidence,"evidence_sha256":fingerprint(evidence)}
         stages.append(row)
@@ -2760,12 +2761,14 @@ def r12_lane_valid(result,day):
     rows=result.get("stages")
     if not isinstance(rows,list) or len(rows)!=len(R12_LANE_STAGES):return False
     seen={}
-    for row,name,owner in zip(rows,R12_LANE_STAGES,R12_LANE_OWNERS):
+    for row,name,owner,deps in zip(rows,R12_LANE_STAGES,R12_LANE_OWNERS,R12_LANE_DEPENDENCIES):
         if not isinstance(row,dict) or row.get("stage")!=name or row.get("owner")!=owner or row.get("assignment_id")!=day+":r12:"+name:return False
         evidence=row.get("evidence")
         if not isinstance(evidence,dict) or fingerprint(evidence)!=row.get("evidence_sha256"):return False
         inputs=evidence.get("inputs")
-        if not isinstance(inputs,dict) or any(seen.get(k)!=v for k,v in inputs.items()):return False
+        if not isinstance(inputs,dict) or set(inputs)!=set(deps) or any(seen.get(k)!=v for k,v in inputs.items()):return False
+        if evidence.get("state")!=row.get("state") or evidence.get("stage")!=name or evidence.get("day")!=day:return False
+        if row.get("state") not in ("COMPLETE","BLOCKED","REVIEW_REQUIRED","PILOT_ONLY","DRAFT_READY"):return False
         seen[name]=row["evidence_sha256"]
     return True
 
