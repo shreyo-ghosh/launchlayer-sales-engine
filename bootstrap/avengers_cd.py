@@ -73,7 +73,8 @@ def known_package(name,live):
         except subprocess.CalledProcessError:continue
     return False
 # Owner-confirmed Phase 2 Terraform deployment baseline. Bump only after reviewed infrastructure apply.
-INFRA_BASELINE="cc376787e6b01e014fe060f572d3f8bdc2fe98a5"
+# R12: exact analytics IAM readback passed in the owner-authorized AWS CLI session.
+INFRA_BASELINE="c4e79be20f0f704c2ae49917e17b311526f4b7ee"
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 def b64(raw):return base64.b64encode(hashlib.sha256(raw).digest()).decode()
 def git(*args):return subprocess.check_output(["git","-C",str(ROOT),*args])
