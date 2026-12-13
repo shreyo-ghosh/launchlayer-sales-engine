@@ -31,13 +31,13 @@ select,textarea{width:100%;margin:6px 0 12px}textarea{resize:vertical;min-height
 <div class="row" style="margin-bottom:12px"><span id="session" role="status"></span><button hidden id="forget">Forget this device</button><button hidden id="googleLogout">Sign out</button></div>
 <div id="workspace" hidden><p class="muted" id="readOnlyBanner">Google SSO · Conversation memory and business records. Operational writes remain on the existing authenticated dashboard until migrated.</p>
 <section style="margin-bottom:18px;padding:16px">
-<div class="row"><button class="primary" id="hands" aria-pressed="false">Enable hands-free</button><span class="mono" id="listening" role="status">Microphone off</span><button id="talkNow">Open FRIDAY assistant</button></div>
+<div class="row"><button class="primary" id="hands" aria-pressed="false">Enable hands-free</button><span class="mono" id="listening" role="status">Microphone off</span><button id="talkNow">Open FRIDAY assistant</button><button type="button" id="liveVoiceOpen">FRIDAY Live Voice</button></div>
 <p class="muted">Say “Hey Friday” to begin, “go to sleep” to wait for the wake phrase, or “stop listening” to switch off. Keep this tab visible. Nearby voices can give commands.</p>
 <details><summary>Microphone privacy</summary>
 <p>By default, hands-free mode uses on-device English recognition and may download a speech pack. After waking, transcripts go to Amazon Nova in APAC. After 30 seconds of silence, say “Hey Friday” again.</p>
 <label><input type="checkbox" id="online"> Allow browser recognition instead (may send all microphone audio online, even while waiting)</label></details>
 </section>
-<section class="team-intro" aria-labelledby="team-heading"><div class="bar"><h2 id="team-heading">Meet the Avengers · LaunchLayer AI team</h2><small>9 specialists &amp; command roles</small></div><p class="muted">Your internal team directory. These cards describe assigned responsibilities, not live health or permission to execute. Open a specialist to discuss their area with FRIDAY; chat does not delegate work or execute actions. Check the mission ledger for evidence of execution.</p><div class="team-roster"><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="FRIDAY brick-figure portrait"><use href="../agents.svg#friday"></use></svg><h3>FRIDAY</h3><span class="team-role">AI operations manager</span><p>Your command center. Review business activity, coordinate tasks and converse with the team.</p><button type="button" data-team-agent="FRIDAY">Open assistant</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Nick Fury brick-figure portrait"><use href="../agents.svg#nick-fury"></use></svg><h3>Nick Fury</h3><span class="team-role">Orchestration</span><p>Sets the daily objective, assigns work and tracks exceptions.</p><button type="button" data-team-agent="Nick Fury">Select specialist</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Black Widow brick-figure portrait"><use href="../agents.svg#black-widow"></use></svg><h3>Black Widow</h3><span class="team-role">Market intelligence</span><p>Finds buyer problems and sales opportunities supported by dated evidence.</p><button type="button" data-team-agent="Black Widow">Select specialist</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Doctor Strange brick-figure portrait"><use href="../agents.svg#doctor-strange"></use></svg><h3>Doctor Strange</h3><span class="team-role">Marketing strategy</span><p>Chooses the offer, audience, channel and experiment to test.</p><button type="button" data-team-agent="Doctor Strange">Select specialist</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Spider-Man brick-figure portrait"><use href="../agents.svg#spider-man"></use></svg><h3>Spider-Man</h3><span class="team-role">Content creation</span><p>Creates practical posts, scripts and campaign drafts in LaunchLayer's voice.</p><button type="button" data-team-agent="Spider-Man">Select specialist</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Iron Man brick-figure portrait"><use href="../agents.svg#iron-man"></use></svg><h3>Iron Man</h3><span class="team-role">Technical quality</span><p>Checks technical claims, sources, accuracy and release readiness.</p><button type="button" data-team-agent="Iron Man">Select specialist</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Hawkeye brick-figure portrait"><use href="../agents.svg#hawkeye"></use></svg><h3>Hawkeye</h3><span class="team-role">Publishing & growth</span><p>Coordinates distribution, schedules content and checks delivery.</p><button type="button" data-team-agent="Hawkeye">Select specialist</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Captain America brick-figure portrait"><use href="../agents.svg#captain-america"></use></svg><h3>Captain America</h3><span class="team-role">Community engagement</span><p>Handles inbound questions, identifies buying intent and escalates sensitive threads.</p><button type="button" data-team-agent="Captain America">Select specialist</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Vision brick-figure portrait"><use href="../agents.svg#vision"></use></svg><h3>Vision</h3><span class="team-role">Sales attribution</span><p>Connects inquiries, bookings and sales to evidence and recommends the next experiment.</p><button type="button" data-team-agent="Vision">Select specialist</button></article></div></section>
+<dialog id="liveVoice" aria-labelledby="liveVoiceTitle" style="width:100%;max-width:100%;height:100%;max-height:100%;margin:0;background:#0b1722;color:#e6f5ff;border:0;padding:24px;box-sizing:border-box"><h2 id="liveVoiceTitle">FRIDAY Live</h2><p>Browser voice · turn-based · no additional voice API</p><div aria-hidden="true" style="width:120px;height:120px;border:3px solid #58d8ed;border-radius:50%;margin:32px auto;box-shadow:0 0 35px #176b85"></div><p id="liveVoiceState" role="status">Ready</p><p>Microphone recognition may be processed online only if you opt in below. Spoken transcripts use existing FRIDAY chat and its private conversation history.</p><label><input type="checkbox" id="liveVoiceOnline"> Allow online browser recognition</label><div class="row"><button type="button" id="liveVoiceStart">Start conversation</button><button type="button" id="liveVoiceInterrupt">Interrupt / listen</button><button type="button" id="liveVoiceEnd">End session</button></div><p id="liveVoiceCaption" style="white-space:pre-wrap;overflow-wrap:anywhere" aria-live="polite"></p><form id="liveVoiceTextForm"><label for="liveVoiceText">Type instead</label><input id="liveVoiceText" maxlength="1000" required><button>Send</button></form><p>Voice cannot confirm actions. Review proposals in the main dashboard.</p></dialog><section class="team-intro" aria-labelledby="team-heading"><div class="bar"><h2 id="team-heading">Meet the Avengers · LaunchLayer AI team</h2><small>9 specialists &amp; command roles</small></div><p class="muted">Your internal team directory. These cards describe assigned responsibilities, not live health or permission to execute. Open a specialist to discuss their area with FRIDAY; chat does not delegate work or execute actions. Check the mission ledger for evidence of execution.</p><div class="team-roster"><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="FRIDAY brick-figure portrait"><use href="../agents.svg#friday"></use></svg><h3>FRIDAY</h3><span class="team-role">AI operations manager</span><p>Your command center. Review business activity, coordinate tasks and converse with the team.</p><button type="button" data-team-agent="FRIDAY">Open assistant</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Nick Fury brick-figure portrait"><use href="../agents.svg#nick-fury"></use></svg><h3>Nick Fury</h3><span class="team-role">Orchestration</span><p>Sets the daily objective, assigns work and tracks exceptions.</p><button type="button" data-team-agent="Nick Fury">Select specialist</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Black Widow brick-figure portrait"><use href="../agents.svg#black-widow"></use></svg><h3>Black Widow</h3><span class="team-role">Market intelligence</span><p>Finds buyer problems and sales opportunities supported by dated evidence.</p><button type="button" data-team-agent="Black Widow">Select specialist</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Doctor Strange brick-figure portrait"><use href="../agents.svg#doctor-strange"></use></svg><h3>Doctor Strange</h3><span class="team-role">Marketing strategy</span><p>Chooses the offer, audience, channel and experiment to test.</p><button type="button" data-team-agent="Doctor Strange">Select specialist</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Spider-Man brick-figure portrait"><use href="../agents.svg#spider-man"></use></svg><h3>Spider-Man</h3><span class="team-role">Content creation</span><p>Creates practical posts, scripts and campaign drafts in LaunchLayer's voice.</p><button type="button" data-team-agent="Spider-Man">Select specialist</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Iron Man brick-figure portrait"><use href="../agents.svg#iron-man"></use></svg><h3>Iron Man</h3><span class="team-role">Technical quality</span><p>Checks technical claims, sources, accuracy and release readiness.</p><button type="button" data-team-agent="Iron Man">Select specialist</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Hawkeye brick-figure portrait"><use href="../agents.svg#hawkeye"></use></svg><h3>Hawkeye</h3><span class="team-role">Publishing & growth</span><p>Coordinates distribution, schedules content and checks delivery.</p><button type="button" data-team-agent="Hawkeye">Select specialist</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Captain America brick-figure portrait"><use href="../agents.svg#captain-america"></use></svg><h3>Captain America</h3><span class="team-role">Community engagement</span><p>Handles inbound questions, identifies buying intent and escalates sensitive threads.</p><button type="button" data-team-agent="Captain America">Select specialist</button></article><article class="team-card"><svg viewBox="0 0 160 172" role="img" aria-label="Vision brick-figure portrait"><use href="../agents.svg#vision"></use></svg><h3>Vision</h3><span class="team-role">Sales attribution</span><p>Connects inquiries, bookings and sales to evidence and recommends the next experiment.</p><button type="button" data-team-agent="Vision">Select specialist</button></article></div></section>
 <nav id="channels" aria-label="Channel" class="bar">
 <button data-network="LinkedIn">LinkedIn</button>
 <button data-network="Instagram">Instagram</button>
@@ -1080,7 +1080,7 @@ function say(text){
  synth.speak(line)
 }
 function stopAudio(){
- disableHands();synth?.cancel()
+ disableHands();synth?.cancel();if(el('liveVoice').open){el('liveVoice').close();el('liveVoiceCaption').textContent='';el('liveVoiceText').value='';previous='';clearProposal()}
 }
 el('stopVoice').onclick=stopAudio;
 el('speak').onchange=()=>{el('speak').dataset.chosen='yes';if(!el('speak').checked)synth?.cancel()};
@@ -1095,15 +1095,15 @@ async function ask(spoken){
  const message=el('message').value.trim(),session=access,id=runId;
  if(!message||busy||!session)return;
  const cmd=message.toLowerCase().replace(/[.!?]+$/,'').replace(/^friday[, ]+/,'');
- if(proposal&&cmd==='confirm focus'){el('approve').click();return}
+ if(proposal&&cmd==='confirm focus'){if(spoken||el('liveVoice').open){el('feedback').textContent='Review and approve explicitly in the dashboard.';el('liveVoiceCaption').textContent=el('feedback').textContent;return}el('approve').click();return}
  if(proposal&&cmd==='discard'){el('message').value='';el('decline').click();return}
  clearProposal();
  const fields={channel:el('scope').value,agent:el('owner').value};
  if(!spoken&&/^focus (cloud cost|rollback|containers|auto)$/i.test(message)){el('feedback').textContent='Focus changes require the existing operational dashboard.';return}
- busy=true;el('send').disabled=true;el('feedback').textContent='Consulting the team…';
+ busy=true;el('send').disabled=true;el('feedback').textContent='Consulting the team…';if(el('liveVoice').open)displayMode('Thinking');
  try{
   const result=await request('ask',{...fields,message,previous});
-  if(session!==access)return;
+  if(session!==access||id!==runId)return;
   previous=(previous+'\n'+message.slice(0,120)+' / '+result.answer.slice(0,190)).slice(-500);
   el('dialogue').textContent=result.messages.map(m=>(m.role==='user'?'You':'FRIDAY')+' · '+m.content).join('\n\n');
   el('message').value='';el('feedback').textContent='No changes made.';
@@ -1114,12 +1114,18 @@ async function ask(spoken){
    prompt=proposal.agent+' · '+proposal.channel+' · '+proposal.message+'. Say “confirm focus” or “discard”.';
    el('decision').textContent=prompt;el('proposal').hidden=false
   }
-  if(id===runId)say(result.answer+' '+prompt)
+  if(id===runId){if(el('liveVoice').open)el('liveVoiceCaption').textContent=result.answer+(prompt?'\nReview proposal in the dashboard.':'');say(result.answer+(prompt?' Review the proposal in the dashboard.':''))}
  }catch(e){
   if(e.status===401||e.status===403){lock('Please sign in again.');return}
   el('feedback').textContent=e.status?e.message:'Connection failed. Please retry.';if(id===runId)say(el('feedback').textContent)
- }finally{busy=false;el('send').disabled=false;resumeMic()}
+ }finally{busy=false;el('send').disabled=false;if(el('liveVoice').open&&!talking)displayMode(handsOn?'Listening':'Ready');resumeMic()}
 }
+el('liveVoiceOpen').onclick=()=>{if(!access||busy)return;stopAudio();el('liveVoice').showModal();el('liveVoiceState').textContent='Ready · start conversation or type';el('liveVoiceOnline').checked=false};
+el('liveVoiceStart').onclick=()=>{if(!access||busy||handsOn||!Recognition)return;el('online').checked=el('liveVoiceOnline').checked;el('hands').click()};
+el('liveVoiceInterrupt').onclick=()=>{if(!handsOn||busy)return;pauseMic();talking=false;synth?.cancel();awake=true;resumeMic()};
+el('liveVoiceEnd').onclick=stopAudio;
+el('liveVoice').oncancel=e=>{e.preventDefault();stopAudio()};
+el('liveVoiceTextForm').onsubmit=e=>{e.preventDefault();if(!access||busy)return;pauseMic();talking=false;synth?.cancel();el('message').value=el('liveVoiceText').value;el('liveVoiceText').value='';ask(false).finally(resumeMic)};
 el('talkNow').textContent='Open FRIDAY assistant';
 el('talkNow').onclick=()=>{el('form').scrollIntoView({block:'center'});(Recognition?el('mic'):el('message')).focus({preventScroll:true})};
 if(!Recognition){
@@ -1138,7 +1144,7 @@ el('mic').onclick=()=>{
  try{r.start();el('mic').textContent='Listening · tap to finish';el('feedback').textContent='Listening…'}catch{r.onerror()}
 };
 let handsOn=false,awake=false,talking=false,runId=0,restartTimer,sleepTimer,online=false;
-function displayMode(text){el('listening').textContent=text}
+function displayMode(text){el('listening').textContent=text;el('liveVoiceState').textContent=text}
 function pauseMic(){
  clearTimeout(restartTimer);clearTimeout(sleepTimer);sleepTimer=null;
  const r=recognizer;recognizer=null;
@@ -1158,7 +1164,7 @@ function standby(){
 function resumeMic(){
  if(!handsOn||talking||busy||!access||document.hidden)return;
  clearTimeout(restartTimer);
- if(awake&&!sleepTimer)sleepTimer=setTimeout(()=>{sleepTimer=null;standby()},30000);
+ if(awake&&!sleepTimer&&!el('liveVoice').open)sleepTimer=setTimeout(()=>{sleepTimer=null;standby()},30000);
  restartTimer=setTimeout(listenHands,350)
 }
 function listenHands(){
@@ -1191,7 +1197,7 @@ function listenHands(){
 el('hands').onclick=async()=>{
  if(handsOn){stopAudio();return}
  if(!access||busy||!Recognition)return;
- stopAudio();const id=runId;handsOn=true;online=el('online').checked;
+ disableHands();synth?.cancel();const id=runId;handsOn=true;awake=el('liveVoice').open;online=el('online').checked;
  el('hands').textContent='Stop listening';el('hands').setAttribute('aria-pressed','true');
  el('online').disabled=true;el('mic').disabled=true;
  if(!el('speak').disabled&&!el('speak').dataset.chosen)el('speak').checked=true;
