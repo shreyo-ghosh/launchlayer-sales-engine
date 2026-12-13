@@ -2522,6 +2522,9 @@ def r12_creator_operation(table,key,now,runtime=None):
     except ClientError as exc:
         if exc.response["Error"]["Code"]!="ConditionalCheckFailedException":raise
         return pending
+    # Keep this separate collector within the existing 25-second Lambda timeout.
+    if read is analytics_http:
+        read=lambda url,headers=None,form=None:analytics_http(url,headers=headers,form=form,timeout=2.5)
     try:result=r12_creator_collect(secret,read,now)
     except Exception as exc:result={"state":"UNAVAILABLE","reason":type(exc).__name__,"observed_at":now.isoformat(),"publish_authorized":False,"send_authorized":False}
     table.put_item(Item={"pk":pk,"data":json.dumps(result,ensure_ascii=False),"expires":expires})
