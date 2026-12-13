@@ -2500,7 +2500,7 @@ def r12_creator_collect(secret,read,now):
         p["videos"]=sample
         if not sample and p["state"]=="OBSERVED":p["state"]="PARTIAL"
     return {"state":"OBSERVED" if all(p["state"]=="OBSERVED" for p in peers) else "PARTIAL","observed_at":now.isoformat(),
-            "source":"youtube_data_api_public","peers":peers,"editorial_advice":r12_editorial_advice(peers,now),"learner_questions":r12_learner_questions(peers,data,now),"coverage":{"youtube":"FIXED_COHORT","instagram":"NOT_CONNECTED","linkedin":"NOT_CONNECTED"},
+            "source":"youtube_data_api_public","peers":peers,"editorial_advice":r12_editorial_advice(peers,now),"learner_questions":r12_learner_questions(peers,data,now),"signals":r12_peer_signals(peers,now),"coverage":{"youtube":"FIXED_COHORT","instagram":"NOT_CONNECTED","linkedin":"NOT_CONNECTED"},
             "scope":"Latest six uploads per fixed peer, public counters at observation time. No proven outliers, private retention, format classification, or causal comparisons.",
             "next_actions":[{"owner":"Black Widow","task":"Inspect relevant original videos and learner questions; find smaller peers beyond this cohort."},
                             {"owner":"Doctor Strange","task":"Use dated examples to propose one topic and hook test; compare only similar age and confirmed format."},
@@ -2886,6 +2886,122 @@ def r12_lane_scheduled(table,now):
     except Exception as exc:return {"status":"FAILED","reason":type(exc).__name__}
 
 
+# R12 audience research: duration bands are not confirmed Shorts classification.
+def r12_duration_seconds(value):
+    m=re.fullmatch(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?",str(value))
+    if not m or not any(m.groups()):return None
+    h,mi,s=(int(x or 0) for x in m.groups())
+    total=h*3600+mi*60+s
+    return total if 0<total<=86400 else None
+
+
+def r12_peer_signals(peers,now):
+    """Within-channel comparable-age/duration signals, not confirmed format or viral ranking."""
+    from statistics import median
+    bands=((24,72),(72,168),(168,336),(336,720))
+    rows=[];eligible=0
+    for peer in peers[:8]:
+        pool=[]
+        for v in peer.get("videos",[])[:10]:
+            at=analytics_time(v.get("published_at"));duration=r12_duration_seconds(v.get("duration"));views=v.get("views")
+            if not at or duration is None or type(views) is not int or views<0:continue
+            hours=(now-at).total_seconds()/3600
+            age=next((i for i,(lo,hi) in enumerate(bands) if lo<=hours<hi),None)
+            if age is None:continue
+            band="LE_180S" if duration<=180 else "181_600S" if duration<=600 else "GT_600S"
+            pool.append((v,age,band,hours,duration))
+        for v,age,band,hours,duration in pool:
+            refs=[p[0]["views"] for p in pool if p[0]["id"]!=v["id"] and p[1]==age and p[2]==band]
+            if len(refs)<3:continue
+            base=median(refs)
+            if base<10:continue
+            eligible+=1
+            ratio=v["views"]/base
+            if ratio>=2:
+                rows.append({"channel_id":peer["channel_id"],"video_id":v["id"],"url":v["url"],"title":v.get("title"),
+                             "age_hours":round(hours,1),"duration_seconds":duration,"duration_band":band,
+                             "views":v["views"],"peer_median_views":base,"comparison_count":len(refs),"ratio":round(ratio,2),
+                             "state":"SCREENING_CANDIDATE","format":"UNCONFIRMED"})
+    return {"state":"OBSERVED" if eligible else "INSUFFICIENT_COMPARABLE_SAMPLE",
+            "eligible_comparisons":eligible,"candidates":sorted(rows,key=lambda r:-r["ratio"])[:10],
+            "scope":"Within-channel, same broad age and duration band, at least three reference uploads and median >=10. Screening only; duration is not a confirmed format and no causal or viral claim is made."}
+
+
+def r12_small_peers_collect(secret,read,now):
+    """One bounded channel search per day, no pagination or private competitor data."""
+    cfg=json.loads(secret(ANALYTICS_PARAMS["youtube"]))
+    token=read("https://oauth2.googleapis.com/token",form={**{k:cfg[k] for k in ("client_id","client_secret","refresh_token")},"grant_type":"refresh_token"})["access_token"]
+    auth={"Authorization":"Bearer "+token}
+    def data(path,params):return read(YT_API+path+"?"+urlencode(params),auth)
+    if [x.get("id") for x in data("channels",{"part":"id","mine":"true"}).get("items",[])]!=[YT_CHANNEL]:raise ValueError("unexpected YouTube channel")
+    queries=("Docker troubleshooting DevOps tutorial","Linux troubleshooting DevOps tutorial","Kubernetes debugging tutorial","CI CD troubleshooting tutorial","AWS FinOps cost tutorial")
+    query=queries[(now.astimezone(IST).date()-datetime(2026,12,14).date()).days%len(queries)]
+    page=data("search",{"part":"snippet","type":"channel","q":query,"maxResults":10,"relevanceLanguage":"en"})
+    ids=list(dict.fromkeys(x.get("id",{}).get("channelId") for x in page.get("items",[])[:10]))
+    ids=[x for x in ids if isinstance(x,str) and re.fullmatch(r"UC[A-Za-z0-9_-]{22}",x) and x not in (*R12_CREATOR_IDS,YT_CHANNEL)]
+    found=data("channels",{"part":"snippet,statistics,contentDetails","id":",".join(ids)}).get("items",[]) if ids else []
+    peers=[]
+    for ch in found:
+        if ch.get("id") not in ids:continue
+        stats=ch.get("statistics") or {};subs=analytics_int(stats.get("subscriberCount"))
+        playlist=(ch.get("contentDetails") or {}).get("relatedPlaylists",{}).get("uploads")
+        if stats.get("hiddenSubscriberCount") is True or subs is None or not 100<=subs<=50000 or not isinstance(playlist,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",playlist):continue
+        peers.append({"channel_id":ch["id"],"channel_title":analytics_text((ch.get("snippet") or {}).get("title")),
+                      "url":"https://www.youtube.com/channel/"+ch["id"],"subscribers":subs,"playlist":playlist})
+    peers=sorted(peers,key=lambda p:(p["subscribers"],p["channel_id"]))[:3]
+    def uploads(p):
+        try:
+            result=data("playlistItems",{"part":"contentDetails","playlistId":p["playlist"],"maxResults":10})
+            return list(dict.fromkeys(i for x in result.get("items",[])[:10] if isinstance(i:=(x.get("contentDetails") or {}).get("videoId"),str) and re.fullmatch(r"[A-Za-z0-9_-]{11}",i)))
+        except Exception:return []
+    with ThreadPoolExecutor(max_workers=3) as pool:lists=list(pool.map(uploads,peers))
+    ids=list(dict.fromkeys(i for group in lists for i in group))
+    videos=data("videos",{"part":"snippet,statistics,contentDetails,status","id":",".join(ids)}).get("items",[]) if ids else []
+    byid={v["id"]:v for v in videos if v.get("id") in ids}
+    for p,group in zip(peers,lists):
+        p.pop("playlist");p["videos"]=[]
+        for ident in group:
+            v=byid.get(ident) or {};sn=v.get("snippet") or {};st=v.get("statistics") or {};at=analytics_time(sn.get("publishedAt"))
+            if sn.get("channelId")!=p["channel_id"] or (v.get("status") or {}).get("privacyStatus")!="public" or not at or not timedelta(0)<=now-at<=timedelta(days=30):continue
+            p["videos"].append({"id":ident,"url":"https://www.youtube.com/watch?v="+ident,"title":analytics_text(sn.get("title")),
+                "published_at":at.isoformat(),"duration":str((v.get("contentDetails") or {}).get("duration") or "")[:32],
+                "views":analytics_int(st.get("viewCount")),"likes":analytics_int(st.get("likeCount")),"comments":analytics_int(st.get("commentCount"))})
+    return {"state":"OBSERVED" if any(p["videos"] for p in peers) else "INSUFFICIENT_SAMPLE","query":query,
+            "observed_at":now.isoformat(),"peers":peers,"signals":r12_peer_signals(peers,now),
+            "editorial_advice":r12_editorial_advice(peers,now),"scope":"One query, ten channel candidates, at most three channels with 100–50,000 public subscribers and ten uploads each. Search relevance is not validated audience fit. Review original videos before drawing conclusions.",
+            "publish_authorized":False}
+
+
+def r12_small_peers_cached(table,key,now):
+    day=now.astimezone(IST).date().isoformat()
+    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE"}
+    if key!=os.environ.get("ANALYTICS_OWNER"):return {"state":"NOT_CONFIGURED"}
+    row=table.get_item(Key={"pk":key+"#r12-small-peers#"+day},ConsistentRead=True).get("Item")
+    return json.loads(row["data"]) if row else {"state":"NOT_RUN"}
+
+
+def r12_small_peers_scheduled(table,now,runtime=None):
+    if os.environ.get("ANALYTICS_LIVE_ENABLED")!="true":return {"status":"DISABLED"}
+    key=os.environ.get("ANALYTICS_OWNER","")
+    if not re.fullmatch(r"user#[A-Za-z0-9_-]{1,128}",key):return {"status":"OWNER_NOT_CONFIGURED"}
+    day=now.astimezone(IST).date().isoformat()
+    prior=r12_small_peers_cached(table,key,now)
+    def summary(r):return {"status":r.get("state","FAILED"),"peer_count":len(r.get("peers",[]))}
+    if prior.get("state")!="NOT_RUN":return summary(prior)
+    pk=key+"#r12-small-peers#"+day;expires=int((now+timedelta(days=8)).timestamp())
+    enabled,secret,read=(runtime or analytics_runtime)()
+    if not enabled:return {"status":"DISABLED"}
+    try:table.put_item(Item={"pk":pk,"data":json.dumps({"state":"RUNNING_OR_UNCERTAIN"}),"expires":expires},ConditionExpression="attribute_not_exists(pk)")
+    except ClientError as exc:
+        if exc.response["Error"]["Code"]!="ConditionalCheckFailedException":raise
+        return {"status":"RUNNING_OR_UNCERTAIN"}
+    if read is analytics_http:read=lambda url,headers=None,form=None:analytics_http(url,headers=headers,form=form,timeout=2.5)
+    try:r=r12_small_peers_collect(secret,read,now)
+    except Exception as exc:r={"state":"UNAVAILABLE","reason":type(exc).__name__,"publish_authorized":False}
+    table.put_item(Item={"pk":pk,"data":json.dumps(r,ensure_ascii=False),"expires":expires})
+    return summary(r)
+
+
 def r12_creator_cached(table,key,now):
     day=now.astimezone(IST).date().isoformat()
     if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE","publish_authorized":False}
@@ -3133,6 +3249,10 @@ def handler(event, context):
         except Exception:
             return {"status":"UNAVAILABLE","reason":"Workflow ledger unavailable"}
     # IAM-only scheduled collector (EventBridge constant input); never reachable over HTTP.
+    if event=={"action":"r12_small_peer_collect_daily"}:
+        result=r12_small_peers_scheduled(boto3.resource("dynamodb").Table(os.environ["CHAT_TABLE"]),datetime.now(IST))
+        print(json.dumps(result))
+        return result
     if event=={"action":"r12_growth_execute_daily"}:
         result=r12_lane_scheduled(boto3.resource("dynamodb").Table(os.environ["CHAT_TABLE"]),datetime.now(IST))
         print(json.dumps(result))
