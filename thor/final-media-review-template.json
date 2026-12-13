@@ -1,0 +1,39 @@
+{
+  "media_sha256": "REPLACE_WITH_MEASURED_SHA256",
+  "profile": "short",
+  "reviewer": "THOR",
+  "full_playback_reviewed": false,
+  "critical_defects": {
+    "fabricated_evidence": null,
+    "material_technical_error": null,
+    "unintelligible_audio": null,
+    "unreadable_required_text": null,
+    "undisclosed_synthetic_media": null,
+    "rights_or_privacy_issue": null
+  },
+  "scores": {
+    "opening": null,
+    "technical_accuracy": null,
+    "educational_value": null,
+    "visual_quality": null,
+    "audio_and_narration": null,
+    "audience_relevance": null,
+    "title_thumbnail_alignment": null
+  },
+  "opening_scores": {
+    "specificity": null,
+    "curiosity": null,
+    "visible_proof": null,
+    "truthfulness": null,
+    "audience_fit": null
+  },
+  "evidence": {
+    "opening": [],
+    "technical_accuracy": [],
+    "educational_value": [],
+    "visual_quality": [],
+    "audio_and_narration": [],
+    "audience_relevance": [],
+    "title_thumbnail_alignment": []
+  }
+}
