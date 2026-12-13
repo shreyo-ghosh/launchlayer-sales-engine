@@ -58,3 +58,27 @@ class CreatorTests(unittest.TestCase):
         self.assertFalse(t.items)
     def test_exact_action(self):
         with self.assertRaises(ValueError):chat.r5_business_operation(Table(),OWNER,{"action":"r12_creator_refresh","channel":"arbitrary"},NOW)
+
+    def test_scheduled_owner_scope_and_no_metrics_in_return(self):
+        table=Table()
+        with patch.dict("os.environ",{"ANALYTICS_LIVE_ENABLED":"true","ANALYTICS_OWNER":OWNER}):
+            with patch.object(chat,"r12_creator_collect",return_value={"state":"OBSERVED","peers":[{"videos":[{"title":"private dashboard evidence"}]}]}) as f:
+                run=lambda:chat.r12_creator_scheduled(table,NOW,lambda:(True,None,None))
+                self.assertEqual(run(),{"status":"OBSERVED","peer_count":1,"video_count":1})
+                self.assertEqual(run()["status"],"OBSERVED")
+                f.assert_called_once()
+            self.assertEqual(chat.r12_creator_cached(table,OWNER,NOW)["state"],"OBSERVED")
+            self.assertEqual(chat.r12_creator_cached(table,"user#other",NOW)["state"],"NOT_CONFIGURED")
+            self.assertEqual(chat.r5_business_operation(table,"user#other",{"action":"r12_creator_refresh"},NOW)["statusCode"],403)
+
+    def test_editorial_recommendation_needs_two_distinct_recent_peers(self):
+        v={"id":"abcdefghijk","url":"https://www.youtube.com/watch?v=abcdefghijk","title":"Docker troubleshooting","published_at":"2026-12-10T00:00:00Z","views":0}
+        peers=[{"channel_id":"peer1","videos":[v]}]
+        self.assertEqual(chat.r12_editorial_advice(peers,NOW)["state"],"INSUFFICIENT_EVIDENCE")
+        peers.append({"channel_id":"peer2","videos":[dict(v,id="abcdefghijl",url="https://www.youtube.com/watch?v=abcdefghijl")]})
+        r=chat.r12_editorial_advice(peers,NOW)
+        self.assertEqual(r["state"],"PROPOSED")
+        self.assertIn("Docker",r["proposed_topic"])
+        self.assertFalse(r["publish_authorized"])
+        peers[1]["videos"][0]["published_at"]="2026-10-01T00:00:00Z"
+        self.assertEqual(chat.r12_editorial_advice(peers,NOW)["state"],"INSUFFICIENT_EVIDENCE")
