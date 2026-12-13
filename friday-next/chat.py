@@ -1037,6 +1037,7 @@ def r5_business_operation(table,key,body,now):
         return reply(200,analytics_operation(table,key,action,now))
     if action=="r12_creator_refresh":
         if body!={"action":action}:raise ValueError("exact creator research request")
+        if key!=os.environ.get("ANALYTICS_OWNER"):return reply(403,{"error":"Research owner not configured or unauthorized"})
         return reply(200,r12_creator_operation(table,key,now))
     if action=="r5_thor_view":
         if body!={"action":"r5_thor_view"}:raise ValueError("exact advisory request")
@@ -2499,15 +2500,69 @@ def r12_creator_collect(secret,read,now):
         p["videos"]=sample
         if not sample and p["state"]=="OBSERVED":p["state"]="PARTIAL"
     return {"state":"OBSERVED" if all(p["state"]=="OBSERVED" for p in peers) else "PARTIAL","observed_at":now.isoformat(),
-            "source":"youtube_data_api_public","peers":peers,"coverage":{"youtube":"FIXED_COHORT","instagram":"NOT_CONNECTED","linkedin":"NOT_CONNECTED"},
+            "source":"youtube_data_api_public","peers":peers,"editorial_advice":r12_editorial_advice(peers,now),"coverage":{"youtube":"FIXED_COHORT","instagram":"NOT_CONNECTED","linkedin":"NOT_CONNECTED"},
             "scope":"Latest six uploads per fixed peer, public counters at observation time. No proven outliers, private retention, format classification, or causal comparisons.",
             "next_actions":[{"owner":"Black Widow","task":"Inspect relevant original videos and learner questions; find smaller peers beyond this cohort."},
                             {"owner":"Doctor Strange","task":"Use dated examples to propose one topic and hook test; compare only similar age and confirmed format."},
                             {"owner":"Pepper Potts","task":"Approve one evidence-backed experiment after review; do not infer a winner from lifetime views."}],
             "publish_authorized":False,"send_authorized":False}
 
+def r12_editorial_advice(peers,now):
+    """Deterministic evidence routing, not a causal or viral ranking."""
+    themes={
+        "Linux and application outages":r"\blinux\b|\bnginx\b|\boutage\b|\b502\b|\btroubleshoot\w*",
+        "Docker and networking":r"\bdocker\b|\bcontainer\w*|\bnetwork\w*",
+        "Kubernetes failure diagnosis":r"\bkubernetes\b|\bk8s\b|\bcrashloop\w*|\bpod\b",
+        "CI/CD and release failures":r"\bci/cd\b|\bpipeline\b|\bdeployment\b|\brollback\b",
+        "Cloud cost and infrastructure":r"\baws\b|\bfinops\b|\bterraform\b|\bcloud cost\b",
+    }
+    groups={}
+    for theme,pattern in themes.items():
+        evidence=[]
+        for p in peers:
+            for v in p.get("videos",[]):
+                if not re.search(pattern,v.get("title") or "",re.I):continue
+                published=analytics_time(v.get("published_at"))
+                if not published or not timedelta(0)<=now-published<=timedelta(days=30):continue
+                evidence.append({"channel_id":p["channel_id"],"video_id":v["id"],"url":v["url"],
+                                 "published_at":v["published_at"],"age_hours":round((now-published).total_seconds()/3600,1),
+                                 "views":v.get("views")})
+        groups[theme]={"examples":evidence[:15],"distinct_channels":len({e["channel_id"] for e in evidence})}
+    ranked=sorted(groups,key=lambda t:(-groups[t]["distinct_channels"],-len(groups[t]["examples"]),t))
+    topic=ranked[0] if ranked and groups[ranked[0]]["distinct_channels"]>=2 else None
+    return {"state":"PROPOSED" if topic else "INSUFFICIENT_EVIDENCE",
+            "owner":"Doctor Strange","proposed_topic":topic,"theme_evidence":groups,
+            "experiment":{"variable":"Opening hook","hypothesis":"Show the reproducible failure before explaining the mechanism.",
+                          "measure":"Shorts stayed-to-watch at comparable ages; obtain native Studio evidence."} if topic else None,
+            "scope":"Recent title matches across sampled channels are topic-coverage signals only. No format, breakout, underserved-demand or success inference.",
+            "publish_authorized":False}
+
+
+def r12_creator_cached(table,key,now):
+    day=now.astimezone(IST).date().isoformat()
+    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE","publish_authorized":False}
+    if key!=os.environ.get("ANALYTICS_OWNER"):return {"state":"NOT_CONFIGURED","publish_authorized":False}
+    row=table.get_item(Key={"pk":key+"#r12-creator-intelligence#"+day},ConsistentRead=True).get("Item")
+    if not row:return {"state":"NOT_COLLECTED","publish_authorized":False}
+    result=json.loads(row["data"])
+    return result if isinstance(result,dict) else {"state":"UNAVAILABLE","publish_authorized":False}
+
+
+def r12_creator_scheduled(table,now,runtime=None):
+    """IAM-only daily research action; never return private evidence to CI logs."""
+    if os.environ.get("ANALYTICS_LIVE_ENABLED")!="true":return {"status":"DISABLED"}
+    owner=os.environ.get("ANALYTICS_OWNER","")
+    if not re.fullmatch(r"user#[A-Za-z0-9_-]{1,128}",owner):return {"status":"OWNER_NOT_CONFIGURED"}
+    try:
+        result=r12_creator_operation(table,owner,now,runtime)
+        return {"status":result.get("state","UNAVAILABLE"),
+                "peer_count":len(result.get("peers",[])),
+                "video_count":sum(len(p.get("videos",[])) for p in result.get("peers",[]))}
+    except Exception as exc:return {"status":"FAILED","reason":type(exc).__name__}
+
+
 def r12_creator_operation(table,key,now,runtime=None):
-    """Owner-triggered daily reservation; no automatic research calls or retries."""
+    """Shared owner/scheduled daily reservation; no automatic retries."""
     day=now.astimezone(IST).date().isoformat()
     if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE","publish_authorized":False}
     pk=key+"#r12-creator-intelligence#"+day
@@ -2682,6 +2737,7 @@ def analytics_public(view):
 def analytics_operation(table,key,action,now,runtime=None):
     if action=="r5_analytics_view":
         view=analytics_view(table,key,now)
+        view["creator_intelligence"]=r12_creator_cached(table,key,now)
         nxt=analytics_next_allowed(table,key)
         view["last_refresh"]["next_allowed_at"]=datetime.fromtimestamp(nxt,IST).isoformat() if nxt else None
         return analytics_public(view)
@@ -2695,6 +2751,7 @@ def analytics_operation(table,key,action,now,runtime=None):
         if history is not None:view=analytics_apply_trends(view,history,now)
         view["refresh"]={"state":"REFRESHED","retry_after_seconds":ANALYTICS_MIN_INTERVAL}
     view["last_refresh"]["next_allowed_at"]=datetime.fromtimestamp(next_allowed,IST).isoformat()
+    view["creator_intelligence"]=r12_creator_cached(table,key,now)
     return analytics_public(view)
 
 def analytics_scheduled(table,now,runtime=None):
@@ -2720,6 +2777,10 @@ def handler(event, context):
         except Exception:
             return {"status":"UNAVAILABLE","reason":"Workflow ledger unavailable"}
     # IAM-only scheduled collector (EventBridge constant input); never reachable over HTTP.
+    if event=={"action":"r12_creator_collect_daily"}:
+        result=r12_creator_scheduled(boto3.resource("dynamodb").Table(os.environ["CHAT_TABLE"]),datetime.now(IST))
+        print(json.dumps(result))
+        return result
     if event=={"action":"analytics_live_collect"}:
         result=analytics_scheduled(boto3.resource("dynamodb").Table(os.environ["CHAT_TABLE"]),datetime.now(IST))
         print(json.dumps(result))
