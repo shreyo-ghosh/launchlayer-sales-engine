@@ -1,0 +1,39 @@
+name: Diagnose FRIDAY IAM repair permission
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Assume existing production role
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN || 'arn:aws:iam::197517025619:role/launchlayer-sales-dev-github-deploy' }}
+          aws-region: ap-south-1
+          role-duration-seconds: 900
+      - name: Read-only permission simulation
+        shell: bash
+        run: |
+          set -euo pipefail
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$account" == "197517025619" ]] || { echo "::error::Unexpected AWS account"; exit 1; }
+          principal="arn:aws:iam::197517025619:role/launchlayer-sales-dev-github-deploy"
+          target="arn:aws:iam::197517025619:role/launchlayer-friday-analytics-verify"
+          echo "Checking IAM permission for exact target role (no changes)."
+          if ! aws iam simulate-principal-policy \
+            --policy-source-arn "$principal" \
+            --action-names iam:UpdateAssumeRolePolicy \
+            --resource-arns "$target" \
+            --query 'EvaluationResults[].{Action:EvalActionName,Decision:EvalDecision,MissingContext:MissingContextValues}' \
+            --output json; then
+            echo "::warning::Simulation unavailable (possibly iam:SimulatePrincipalPolicy denied). This is NOT proof of allow or deny."
+          fi
+          echo "Read-only diagnostic finished; no IAM policy was modified."
