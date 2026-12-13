@@ -2680,12 +2680,13 @@ def r12_daily_command(table,key,view,now):
     except (KeyError,ValueError,TypeError,ClientError):feedback=r12_feedback(None,day)
     selected=topic or "Docker and networking (unverified pilot)"
     pilot=selected.startswith("Docker and networking")
+    template=r12_production_pack(selected)
     deliverables=[
         {"owner":"Black Widow","due_ist":"08:00","state":"EVIDENCE_AVAILABLE" if topic else "BLOCKED_EVIDENCE","task":"Review sampled peer titles and learner questions; do not infer breakout performance."},
         {"owner":"Vision","due_ist":"08:00","state":"REVIEW_REQUIRED","task":"Review observed daily follower/subscriber net changes and comparable post-age data; no causal claims."},
         {"owner":"Doctor Strange","due_ist":"08:30","state":"PROPOSED","task":"Use the selected topic and one failure-first hook experiment; confirm the question and evidence."},
-        {"owner":"Spider-Man","due_ist":"09:30","state":"PILOT_PACK_AVAILABLE" if pilot else "PREPARE_PACK","task":"Prepare real terminal demonstration, presenter narration, architecture diagram, thumbnail and three derivative clips."},
-        {"owner":"Iron Man","due_ist":"10:00","state":"VERIFY_REQUIRED","task":"Use repository Docker acceptance evidence for exact pilot only; verify any changed command or new lab."},
+        {"owner":"Spider-Man","due_ist":"09:30","state":"TEMPLATE_AVAILABLE" if template else "PREPARE_PACK","task":"Prepare real terminal demonstration, presenter narration, architecture diagram, thumbnail and three derivative clips."},
+        {"owner":"Iron Man","due_ist":"10:00","state":"VERIFY_REQUIRED","task":"Run the selected repository lab and verify exact recorded commands; review synthetic-data disclosure where applicable."},
         {"owner":"THOR","due_ist":None,"state":"AWAITING_FINAL_MEDIA","task":"Inspect exact final asset, technical accuracy, audio, visuals, rights and fingerprint; existing release gates apply."},
         {"owner":"Hawkeye","due_ist":None,"state":"PACKAGING_ONLY","task":"Prepare platform-native metadata and release checklist; never publish without existing exact approval."},
         {"owner":"Captain America","due_ist":"17:00","state":"REVIEW_REQUIRED","task":"Review sampled public questions and prior accepted inbound queue; no automated third-party comments."},
@@ -2696,6 +2697,7 @@ def r12_daily_command(table,key,view,now):
             "learner_questions":questions,"inbound_review_queue":inbound,"assignments":deliverables,"feedback":feedback,
             "experiment":{"variable":"Opening hook","hypothesis":"Show the real failure first, then prove the cause.","success_metric":"Same-format, comparable-age stayed-to-watch; obtain native Studio observations."},
             "pilot_path":"launchlayer-operations/incident-lab/ep01" if pilot else None,
+            "production_template":template,
             "scope":"Daily decision support and work queue, not dispatched agent jobs, completed work, or authorization.",
             "publish_authorized":False,"send_authorized":False}
 
