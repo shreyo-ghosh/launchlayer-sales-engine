@@ -1,0 +1,50 @@
+name: R12 reusable lab acceptance
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'launchlayer-operations/incident-lab/**'
+      - '.github/workflows/r12-reusable-labs.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'launchlayer-operations/incident-lab/**'
+      - '.github/workflows/r12-reusable-labs.yml'
+permissions:
+  contents: read
+jobs:
+  local-labs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Linux listener and pipeline failure
+        run: |
+          set -euo pipefail
+          bash launchlayer-operations/incident-lab/ep02/verify.sh
+          bash launchlayer-operations/incident-lab/ep04/verify.sh
+      - name: Synthetic billing deltas
+        run: |
+          set -euo pipefail
+          python3 launchlayer-operations/incident-lab/ep05/analyze.py | tee /tmp/r12-cost.txt
+          grep -Fx 'SYNTHETIC DATA — NOT AN AWS BILL' /tmp/r12-cost.txt
+          grep -Fx 'VPC | NatGateway-Bytes | USD +30.00' /tmp/r12-cost.txt
+          grep -Fx 'VPC | NatGateway-Hours | USD +0.00' /tmp/r12-cost.txt
+          grep -Fx 'EC2 | BoxUsage | USD +0.00' /tmp/r12-cost.txt
+  kubernetes-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Prepare disposable local kind tooling
+        run: |
+          set -euo pipefail
+          go install sigs.k8s.io/kind@v0.27.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          kubectl version --client
+      - name: Reproduce actual CrashLoopBackOff in isolated cluster
+        run: bash launchlayer-operations/incident-lab/ep03/verify.sh
