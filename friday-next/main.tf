@@ -330,7 +330,7 @@ resource "aws_iam_role" "analytics_verify" {
       Action    = "sts:AssumeRoleWithWebIdentity"
       Condition = { StringEquals = {
         "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-        "token.actions.githubusercontent.com:sub" = "repo:shreyo-ghosh@90380532/launchlayer-sales-engine@1486013292:ref:refs/heads/main"
+        "token.actions.githubusercontent.com:sub" = "repo:shreyo-ghosh/launchlayer-sales-engine:ref:refs/heads/main"
       } }
     }]
   })

@@ -19,7 +19,6 @@ jobs:
         with:
           role-to-assume: arn:aws:iam::197517025619:role/launchlayer-friday-analytics-verify
           aws-region: ap-south-1
-          allowed-account-ids: '197517025619'
           role-duration-seconds: 900
       - name: Run the collector and check source statuses (no values printed)
         run: |
