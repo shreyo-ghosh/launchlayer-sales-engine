@@ -26,6 +26,7 @@ jobs:
       - run: python -B -m unittest discover -s launchlayer-operations -v
       - run: python -m unittest discover -s friday-next -v
       - run: node --check docs/friday-next/app.js
+      - run: node --test friday-next/test-dashboard-reliability.cjs
       - name: Check restored dashboard inline JavaScript and controls
         run: |
           python - <<'PY'
