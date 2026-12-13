@@ -2700,6 +2700,127 @@ def r12_daily_command(table,key,view,now):
             "publish_authorized":False,"send_authorized":False}
 
 
+# R12 content-only execution lane. Local bounded transformations, no specialist
+# invocation grants, paid inference, public writes, or mutation of sales plans.
+R12_LANE_STAGES=("research","measurement","strategy","production","technical","community","distribution","pepper")
+R12_LANE_OWNERS=("Black Widow","Vision","Doctor Strange","Spider-Man","Iron Man","Captain America","Hawkeye","Pepper Potts")
+
+def r12_lane_build(command,progress,now):
+    day=now.astimezone(IST).date().isoformat()
+    stages=[]
+    def stage(name,state,payload,deps=()):
+        previous={s["stage"]:s for s in stages}
+        if not all(x in previous for x in deps):raise ValueError("dependency order")
+        evidence={"inputs":{x:previous[x]["evidence_sha256"] for x in deps},"output":payload}
+        row={"stage":name,"owner":R12_LANE_OWNERS[R12_LANE_STAGES.index(name)],"state":state,
+             "assignment_id":day+":r12:"+name,"evidence":evidence,"evidence_sha256":fingerprint(evidence)}
+        stages.append(row)
+    topic=command.get("topic")
+    backed=command.get("state")=="EVIDENCE_LINKED" and bool(command.get("topic_evidence"))
+    stage("research","COMPLETE" if backed else "BLOCKED",{"topic":topic,"topic_evidence":command.get("topic_evidence"),
+           "learner_questions":command.get("learner_questions",[])[:10],"scope":"Sampled evidence only; no proven demand or outlier."})
+    stage("measurement","COMPLETE" if progress.get("state")=="OBSERVED" else "BLOCKED",
+          {"progress":progress,"feedback":command.get("feedback")})
+    pilot=command.get("pilot_path")=="launchlayer-operations/incident-lab/ep01" and topic in ("Docker and networking","Docker and networking (unverified pilot)")
+    strategy={"topic":topic,"experiment":command.get("experiment"),"market_evidence":backed,"pilot":pilot}
+    stage("strategy","COMPLETE" if backed else "PILOT_ONLY",strategy,("research","measurement"))
+    if pilot:
+        pack={"title":"Docker Container Running But App Unreachable? Debug It Step by Step",
+              "thumbnail":"RUNNING ≠ REACHABLE","hook":"Docker says running. Curl says no. Which part of the request path is broken?",
+              "recording_pack":"launchlayer-operations/incident-lab/ep01/production-pack.md",
+              "lab":"launchlayer-operations/incident-lab/ep01/README.md",
+              "shots":["Show failed host curl and docker ps","Draw host 8080 to container 8081 versus application 8000",
+                       "Inspect docker logs and docker port","Run internal health check","Correct mapping and show actual HTTP 200"],
+              "shorts":["Container running, curl fails?","EXPOSE is not -p","Is it the app or the network?"],
+              "scope":"Prepared local pilot pack; recording and actual-media acceptance outstanding."}
+        stage("production","COMPLETE",pack,("strategy",))
+        stage("technical","REVIEW_REQUIRED",{"lab":pack["lab"],"repository_ci_run":"49151273942",
+              "scope":"Historical Docker CI reference for the pilot, not live verification or approval of changed commands.",
+              "required":["Reproduce on recording machine","Capture actual outputs","Review exact final narration"]},("production",))
+    else:
+        stage("production","BLOCKED",{"reason":"No verified reusable lab template for selected topic."},("strategy",))
+        stage("technical","BLOCKED",{"reason":"Production package unavailable."},("production",))
+    stage("community","COMPLETE",{"inbound_review_queue":command.get("inbound_review_queue",[])[:5],
+          "learner_questions":command.get("learner_questions",[])[:10],"coverage":"Review queue only, no reply or third-party posting."},("research",))
+    stage("distribution","DRAFT_READY" if pilot else "BLOCKED",
+          {"package":"launchlayer-operations/incident-lab/ep01/distribution-pack.md" if pilot else None,
+           "gate":"Exact final media, technical review, rights, fingerprint, owner approval and existing Hawkeye preflight required.",
+           "publish_authorized":False},("technical",))
+    blockers=[s["stage"] for s in stages if s["state"] in ("BLOCKED","REVIEW_REQUIRED","PILOT_ONLY")]
+    stage("pepper","COMPLETE",{"blockers":blockers+["final_media","publication_approval"],
+          "next_owner_action":"Record exact pilot, then submit final media for independent review." if pilot else "Prepare and verify a lab for the selected topic.",
+          "scope":"Executive summary generated; no human review or external execution inferred."},tuple(s["stage"] for s in stages))
+    return {"schema":1,"day":day,"state":"DRAFTS_READY" if pilot else "BLOCKED_PRODUCTION","stages":stages,
+            "final_media":"UNVERIFIED","publication_authorized":False,"send_authorized":False,
+            "scope":"Scheduled deterministic content-only execution inside FRIDAY, with dependency-bound stage outputs. Not independent specialist Lambda dispatch."}
+
+
+def r12_lane_valid(result,day):
+    if not isinstance(result,dict) or result.get("schema")!=1 or result.get("day")!=day or result.get("publication_authorized") is not False or result.get("send_authorized") is not False or result.get("final_media")!="UNVERIFIED":return False
+    rows=result.get("stages")
+    if not isinstance(rows,list) or len(rows)!=len(R12_LANE_STAGES):return False
+    seen={}
+    for row,name,owner in zip(rows,R12_LANE_STAGES,R12_LANE_OWNERS):
+        if not isinstance(row,dict) or row.get("stage")!=name or row.get("owner")!=owner or row.get("assignment_id")!=day+":r12:"+name:return False
+        evidence=row.get("evidence")
+        if not isinstance(evidence,dict) or fingerprint(evidence)!=row.get("evidence_sha256"):return False
+        inputs=evidence.get("inputs")
+        if not isinstance(inputs,dict) or any(seen.get(k)!=v for k,v in inputs.items()):return False
+        seen[name]=row["evidence_sha256"]
+    return True
+
+
+def r12_lane_cached(table,key,now):
+    day=now.astimezone(IST).date().isoformat()
+    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE"}
+    if key!=os.environ.get("ANALYTICS_OWNER"):return {"state":"NOT_CONFIGURED"}
+    row=table.get_item(Key={"pk":key+"#r12-content-execution#"+day},ConsistentRead=True).get("Item")
+    if not row:return {"state":"NOT_RUN"}
+    try:
+        result=json.loads(row["data"])
+        if row.get("status")=="RUNNING":return {"state":"RUNNING_OR_UNCERTAIN"}
+        if row.get("status")=="FAILED":return {"state":"FAILED"}
+        return result if row.get("status")=="COMPLETE" and r12_lane_valid(result,day) else {"state":"EVIDENCE_REJECTED"}
+    except (ValueError,TypeError,KeyError):return {"state":"EVIDENCE_REJECTED"}
+
+
+def r12_lane_execute(table,key,now):
+    day=now.astimezone(IST).date().isoformat()
+    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE"}
+    if key!=os.environ.get("ANALYTICS_OWNER"):return {"state":"NOT_CONFIGURED"}
+    research=r12_creator_cached(table,key,now)
+    if research.get("state") not in ("OBSERVED","PARTIAL"):return {"state":"WAITING_RESEARCH"}
+    pk=key+"#r12-content-execution#"+day
+    prior=r12_lane_cached(table,key,now)
+    if prior.get("state")!="NOT_RUN":return prior
+    expires=int((now+timedelta(days=45)).timestamp())
+    try:
+        table.put_item(Item={"pk":pk,"status":"RUNNING","data":"{}","expires":expires},ConditionExpression="attribute_not_exists(pk)")
+    except ClientError as exc:
+        if exc.response["Error"]["Code"]!="ConditionalCheckFailedException":raise
+        return {"state":"RUNNING_OR_UNCERTAIN"}
+    try:
+        command=r12_daily_command(table,key,{"creator_intelligence":research},now)
+        result=r12_lane_build(command,r12_progress(table,key,now),now)
+        if not r12_lane_valid(result,day):raise ValueError("invalid lane evidence")
+        status="COMPLETE"
+    except Exception:
+        result={"state":"FAILED"};status="FAILED"
+    table.put_item(Item={"pk":pk,"status":status,"data":json.dumps(result,ensure_ascii=False),"expires":expires},
+                   ConditionExpression="#s=:s",ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues={":s":"RUNNING"})
+    return result
+
+
+def r12_lane_scheduled(table,now):
+    if os.environ.get("ANALYTICS_LIVE_ENABLED")!="true":return {"status":"DISABLED"}
+    owner=os.environ.get("ANALYTICS_OWNER","")
+    if not re.fullmatch(r"user#[A-Za-z0-9_-]{1,128}",owner):return {"status":"OWNER_NOT_CONFIGURED"}
+    try:
+        result=r12_lane_execute(table,owner,now)
+        return {"status":result.get("state","FAILED"),"stages":{s["stage"]:s["state"] for s in result.get("stages",[])}}
+    except Exception as exc:return {"status":"FAILED","reason":type(exc).__name__}
+
+
 def r12_creator_cached(table,key,now):
     day=now.astimezone(IST).date().isoformat()
     if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE","publish_authorized":False}
@@ -2902,6 +3023,7 @@ def analytics_operation(table,key,action,now,runtime=None):
         view["creator_intelligence"]=r12_creator_cached(table,key,now)
         view["r12_progress"]=r12_progress(table,key,now)
         view["r12_daily_command"]=r12_daily_command(table,key,view,now)
+        view["r12_execution"]=r12_lane_cached(table,key,now)
         nxt=analytics_next_allowed(table,key)
         view["last_refresh"]["next_allowed_at"]=datetime.fromtimestamp(nxt,IST).isoformat() if nxt else None
         return analytics_public(view)
@@ -2918,6 +3040,7 @@ def analytics_operation(table,key,action,now,runtime=None):
     view["creator_intelligence"]=r12_creator_cached(table,key,now)
     view["r12_progress"]=r12_progress(table,key,now)
     view["r12_daily_command"]=r12_daily_command(table,key,view,now)
+    view["r12_execution"]=r12_lane_cached(table,key,now)
     return analytics_public(view)
 
 def analytics_scheduled(table,now,runtime=None):
@@ -2945,6 +3068,10 @@ def handler(event, context):
         except Exception:
             return {"status":"UNAVAILABLE","reason":"Workflow ledger unavailable"}
     # IAM-only scheduled collector (EventBridge constant input); never reachable over HTTP.
+    if event=={"action":"r12_growth_execute_daily"}:
+        result=r12_lane_scheduled(boto3.resource("dynamodb").Table(os.environ["CHAT_TABLE"]),datetime.now(IST))
+        print(json.dumps(result))
+        return result
     if event=={"action":"r12_creator_collect_daily"}:
         result=r12_creator_scheduled(boto3.resource("dynamodb").Table(os.environ["CHAT_TABLE"]),datetime.now(IST))
         print(json.dumps(result))
