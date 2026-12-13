@@ -66,3 +66,11 @@ class GrowthTests(unittest.TestCase):
             self.assertEqual(v["state"],"EVIDENCE_LINKED")
             self.assertIsNone(v["pilot_path"])
             self.assertFalse(v["publish_authorized"])
+
+    def test_feedback_missing_or_negative_deltas(self):
+        self.assertEqual(chat.r12_feedback({}, "2026-12-15")["state"],"UNAVAILABLE")
+        plan={"previous_day_social":{"day":"2026-12-14","channels":{"YouTube":{"state":"OBSERVED","comparison":{"hours":24,"matched_posts":[{"id":"abc","format":"VIDEO_UNCLASSIFIED","delta":{"views":-2}}]}}}}}
+        r=chat.r12_feedback(plan,"2026-12-15")
+        self.assertEqual(r["state"],"OBSERVED")
+        self.assertIn("corrections",r["channels"]["YouTube"]["action"])
+        self.assertEqual(r["channels"]["Instagram"]["state"],"NO_COMPARABLE_WINDOW")
