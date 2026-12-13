@@ -2807,6 +2807,7 @@ def r12_lane_build(command,progress,now):
     stage("distribution","DRAFT_READY" if pack else "BLOCKED",
           {"package":pack["distribution_pack"] if pack else None,"platform_drafts":pack["platform_drafts"] if pack else None,
            "gate":"Exact final media, technical review, rights, fingerprint, owner approval and existing Hawkeye preflight required.",
+           "thor_review_tool":"thor/final_media_review.py","thor_review_runbook":"docs/runbooks/r12-thor-final-media.md",
            "publish_authorized":False},("technical",))
     blockers=[s["stage"] for s in stages if s["state"] in ("BLOCKED","REVIEW_REQUIRED","PILOT_ONLY")]
     stage("pepper","COMPLETE",{"blockers":blockers+["final_media","publication_approval"],
