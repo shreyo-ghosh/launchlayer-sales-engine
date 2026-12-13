@@ -25,39 +25,8 @@ jobs:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN || 'arn:aws:iam::197517025619:role/launchlayer-sales-dev-github-deploy' }}
           aws-region: ap-south-1
           role-duration-seconds: 900
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
       - name: Verify exact live analytics role and policy (read only)
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import json, subprocess
-          ACCOUNT="197517025619"
-          ROLE="launchlayer-friday-analytics-verify"
-          POLICY="invoke-analytics-collector"
-          def read(*args):
-              return json.loads(subprocess.check_output(["aws",*args,"--output","json"],stderr=subprocess.DEVNULL))
-          def check(condition, label):
-              if not condition:
-                  raise ValueError(label)
-          try:
-              check(read("sts","get-caller-identity")["Account"]==ACCOUNT,"account")
-              role=read("iam","get-role","--role-name",ROLE)["Role"]
-              check(role["Arn"]==f"arn:aws:iam::{ACCOUNT}:role/{ROLE}","role")
-              expected_trust={"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                  "Principal":{"Federated":f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com"},
-                  "Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringEquals":{
-                      "token.actions.githubusercontent.com:aud":"sts.amazonaws.com",
-                      "token.actions.githubusercontent.com:sub":"repo:shreyo-ghosh@90380532/launchlayer-sales-engine@1486013292:ref:refs/heads/main"}}}]}
-              check(role["AssumeRolePolicyDocument"]==expected_trust,"trust")
-              check(read("iam","list-role-policies","--role-name",ROLE)["PolicyNames"]==[POLICY],"inline policy inventory")
-              check(not read("iam","list-attached-role-policies","--role-name",ROLE)["AttachedPolicies"],"managed policy inventory")
-              actual=read("iam","get-role-policy","--role-name",ROLE,"--policy-name",POLICY)["PolicyDocument"]
-              expected={"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"lambda:InvokeFunction",
-                  "Resource":f"arn:aws:lambda:ap-south-1:{ACCOUNT}:function:launchlayer-friday-next"}]}
-              check(actual==expected,"inline policy")
-              check(not role.get("PermissionsBoundary"),"permissions boundary")
-          except (subprocess.CalledProcessError,KeyError,ValueError,TypeError) as exc:
-              print("STOP: exact readback unavailable or mismatched:",type(exc).__name__)
-              raise SystemExit(1) from None
-          print("PASS: exact live analytics role trust, inline invoke-only policy, and policy inventory match.")
-          print("No AWS changes. Infrastructure baseline remains unchanged until evidence is reviewed.")
-          PY
+        run: python3 bootstrap/r12_infra_readback.py
