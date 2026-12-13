@@ -196,7 +196,7 @@ function saved(){
  try{return JSON.parse(localStorage.getItem(storageKey))}catch{return null}
 }
 function lock(message){
- r5Reset();analyticsReset();
+ dashboardLoaded.clear();r5Reset();analyticsReset();
  crmPending=null;el('crmFile').value='';el('crmImport').disabled=true;el('crmImportState').textContent='';el('crmDeals').replaceChildren();el('crmRuntimeReport').replaceChildren();
  el('nativeCRMReport').replaceChildren();el('nativeCRMState').textContent='Awaiting private CRM data.';
  r56Reset();renderContentRecovery(null);el('providerCheckResults').replaceChildren();el('providerCheckState').textContent='Not checked in this session.';salesReviewReset();el('executiveSummary').replaceChildren();el('executiveState').textContent='Awaiting authenticated executive report.';el('nickFuryTasks').replaceChildren();el('nickFuryEscalations').replaceChildren();el('nickFuryState').textContent='Awaiting authenticated manager report.';el('spidermanDrafts').replaceChildren();el('spidermanState').textContent='Awaiting authenticated editorial status.';
@@ -228,20 +228,68 @@ el('forget').onclick=async ()=>{
  }
 };
 let ssoConfig, ssoExpiry=0, chatRevision=0, operationsAvailable=false;const ssoKey='friday.next.pkce';
+// These POST actions only read data. sales_read is queued separately because
+// it can migrate suppression records. Collection and owner actions never retry.
+const dashboardReads=new Set(['status','r5_analytics_view','executive_status','nick_fury_status','spiderman_status']);
+const dashboardLoaded=new Map();
+let dashboardQueue=Promise.resolve(),dashboardNextStart=0;
+const dashboardWait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+async function dashboardFetch(endpoint,options,action,token){
+ const retry=dashboardReads.has(action);
+ const run=async()=>{
+  for(let attempt=0;;attempt++){
+   await dashboardWait(Math.max(0,dashboardNextStart-Date.now()));
+   if(access!==token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session ended'),{status:401});
+   dashboardNextStart=Date.now()+1000; // Match the chat stage's sustained rate.
+   let response,transportFailure=false;
+   try{response=await fetch(endpoint,{...options,signal:AbortSignal.timeout(30000)})}
+   catch(e){
+    if(!(e instanceof TypeError)&&e.name!=='TimeoutError')throw e;
+    transportFailure=true;
+   }
+   if(response?.ok)return response.json();
+   const status=response?.status;
+   // Browsers can hide service errors behind a generic network failure.
+   const transient=transportFailure||[408,429,500,502,503,504].includes(status);
+   const hint=response?.headers.get('Retry-After');
+   const retryAfter=hint==null?0:/^\d+$/.test(hint)?Number(hint)*1000:Date.parse(hint)-Date.now();
+   if(!retry||!transient||attempt>=2||retryAfter>5000){
+    throw Object.assign(Error('Dashboard request failed'),{status,transportFailure});
+   }
+   await dashboardWait(Math.max(retryAfter||0,1000*2**attempt));
+  }
+ };
+ const result=dashboardQueue.then(run);
+ dashboardQueue=result.catch(()=>{});
+ return result;
+}
+function dashboardFailure(panel,e){
+ const detail=e.status===401?'Sign in again.':e.status===403?'Access denied.':e.status===429?'Service busy. Refresh in a moment.':e.status?'Request failed (HTTP '+e.status+'). Refresh to try again.':e.transportFailure?'Connection failed before the browser could read a response. Refresh to try again.':'Could not load this section. Refresh to try again.';
+ const last=dashboardLoaded.get(panel);
+ el(panel).textContent=detail+(last?' Showing the last successful data from '+date(last)+'.':'');
+}
 async function request(action,data={},token=access){
  if(!['status','history','ask','spiderman_status','executive_status','native_crm_status','native_crm_runtime_status','native_crm_list','native_crm_import_preview','native_crm_import_commit','native_crm_deal_create','native_crm_deal_stage','sales_read','sales_create','sales_decide','sales_track','sales_score','sales_followup','sales_stop','sales_crm_link','sales_archive','sales_authorize_send','r5_business_view','r5_leads_preview','r5_leads_commit','r5_proposal_preview','r5_thor_view','r5_refresh_preview','r5_refresh_commit','r5_lead_promote_preview','r5_lead_promote_commit','r5_receipt_preview','r5_receipt_commit','r5_growth_view','r5_growth_snapshot_preview','r5_growth_snapshot_commit','r5_content_pack_create','r5_asset_approve_commit','r5_analytics_view','r5_analytics_refresh'].includes(action))throw Error('This action requires the existing operational dashboard.');
  if(!token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session expired'),{status:401});
  const body=action==='ask'?{action,message:data.message,revision:chatRevision}:(action.startsWith('sales_')||action.startsWith('native_crm_')||action.startsWith('r5_'))?{...data,action}:{action};
- const response=await fetch(ssoConfig.endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store'});
- if(!response.ok)throw Object.assign(Error((await response.json().catch(()=>({}))).error||'Request unavailable.'),{status:response.status});
- const result=await response.json();if(access!==token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session ended'),{status:401});
+ const options={method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store'};
+ let result;
+ if(dashboardReads.has(action)||action==='sales_read'){
+  result=await dashboardFetch(ssoConfig.endpoint,options,action,token);
+ }else{
+  const response=await fetch(ssoConfig.endpoint,options);
+  if(!response.ok)throw Object.assign(Error((await response.json().catch(()=>({}))).error||'Request unavailable.'),{status:response.status});
+  result=await response.json();
+ }
+ if(access!==token||Date.now()>=ssoExpiry)throw Object.assign(Error('Session ended'),{status:401});
  if(action==='ask'){chatRevision=result.revision;return {answer:result.messages.at(-1).content,messages:result.messages};}
  if(action==='history')chatRevision=result.revision;
  return result
 }
-let salesRevision=0,salesBusy=false;
+let salesRevision=0,salesBusy=false,salesStale=false;
 function salesReviewReset(){
- salesRevision=0;salesBusy=false;
+ salesRevision=0;salesBusy=false;salesStale=false;
  for(const id of ['salesSource','salesRecipient','salesSubject','salesBody'])el(id).value='';
  el('salesChannel').value='PUBLIC_RESPONSE';el('salesReviewItems').replaceChildren();
  el('salesReviewState').textContent='Awaiting sign-in.';
@@ -317,10 +365,18 @@ function renderSalesReview(report){
  }
 }
 async function salesCall(action,data={}){
- if(!access||salesBusy)return;const token=access;salesBusy=true;el('salesSave').disabled=true;el('salesReviewRefresh').disabled=true;
- try{const report=await request(action,data,token);if(access===token)renderSalesReview(report)}
- catch(e){if(access===token)el('salesReviewState').textContent='Review unavailable or changed. Refresh; no outbound action performed.'}
- finally{salesBusy=false;el('salesSave').disabled=false;el('salesReviewRefresh').disabled=false}
+ if(!access||salesBusy||(salesStale&&action!=='sales_read'))return;const token=access;salesBusy=true;el('salesSave').disabled=true;el('salesReviewRefresh').disabled=true;
+ try{
+  const report=await request(action,data,token);if(access!==token)return;
+  renderSalesReview(report);salesStale=false;dashboardLoaded.set('salesReviewState',Date.now());
+ }catch(e){
+  if(access!==token)return;
+  salesStale=true;el('salesReviewItems').querySelectorAll('button').forEach(button=>{button.disabled=true});
+  dashboardFailure('salesReviewState',e);
+ }finally{
+  salesBusy=false;el('salesSave').disabled=salesStale;
+  el('salesReviewRefresh').disabled=false;
+ }
 }
 async function refreshNativeCRM(){
  const token=access,button=el('nativeCRMRefresh');if(!token||button.disabled)return;
@@ -425,9 +481,9 @@ function renderAnalytics(r){
 async function refreshAnalytics(force=false,collect=false){
  const token=access;if(!token||analyticsBusy||(!force&&!collect&&Date.now()-analyticsLoadedAt<300000))return;
  analyticsBusy=true;el('analyticsRefresh').disabled=true;if(!analyticsLoadedAt)el('analyticsState').textContent='Loading live analytics…';
- try{const r=await request(collect?'r5_analytics_refresh':'r5_analytics_view',{},token);if(access!==token)return;analyticsLoadedAt=Date.now();renderAnalytics(r);
+ try{const r=await request(collect?'r5_analytics_refresh':'r5_analytics_view',{},token);if(access!==token)return;renderAnalytics(r);analyticsLoadedAt=Date.now();dashboardLoaded.set('analyticsState',analyticsLoadedAt);
   el('analyticsState').textContent=collect?(r.refresh?.state==='RATE_LIMITED'?'Refreshed recently. Next live refresh in '+Math.ceil(r.refresh.retry_after_seconds/60)+' min.':'Live refresh complete.'):'Auto-updates every 5 minutes while this tab is visible.'}
- catch(e){if(access===token)el('analyticsState').textContent=e.message}
+ catch(e){if(access===token)dashboardFailure('analyticsState',e)}
  finally{analyticsBusy=false;el('analyticsRefresh').disabled=false}
 }
 el('analyticsRefresh').onclick=()=>refreshAnalytics(true,true);
@@ -524,7 +580,8 @@ async function refreshExecutive(){
    summary.append(node('h3','Distribution'),node('p','LinkedIn delivery: '+(report.distribution.linkedin_delivery||'not observed')+' · legacy publisher '+(report.distribution.legacy_publisher_disabled?'disabled':'cutover not confirmed')));
    for(const [name,channel] of Object.entries(report.distribution.channels||{}))summary.append(node('p',name+' · '+channel.connection_status+' · '+channel.media_status,'muted'))
   }
- }catch(e){if(access===token){el('executiveSummary').replaceChildren();el('executiveState').textContent='Executive report unavailable; no current outcomes verified.'}}
+  dashboardLoaded.set('executiveState',Date.now());
+ }catch(e){if(access===token)dashboardFailure('executiveState',e)}
  finally{button.disabled=false}
 }
 el('executiveRefresh').onclick=refreshExecutive;
@@ -666,14 +723,14 @@ function mediaControls(draft,day,quality){
 }
 async function refreshNickFury(){
  const token=access;if(!token||Date.now()>=ssoExpiry)return;
- const button=el('nickFuryRefresh');button.disabled=true;el('nickFuryState').textContent='Loading private mission report…';
+ const button=el('nickFuryRefresh');if(button.disabled)return;
+ button.disabled=true;el('nickFuryState').textContent='Loading private mission report…';
  try{
   const endpoint=ssoConfig.endpoint.replace(/\/chat$/,'/nick-fury');
-  const response=await fetch(endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action:'nick_fury_status'}),credentials:'omit',redirect:'error',cache:'no-store'});
-  if(!response.ok)throw Error('Status HTTP '+response.status);
-  const data=await response.json();if(access!==token||Date.now()>=ssoExpiry)return;
+  const data=await dashboardFetch(endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action:'nick_fury_status'}),credentials:'omit',redirect:'error',cache:'no-store'},'nick_fury_status',token);
+  if(access!==token||Date.now()>=ssoExpiry)return;
   const tasks=el('nickFuryTasks'),issues=el('nickFuryEscalations');tasks.replaceChildren();issues.replaceChildren();
-  if(data.status!=='MANAGED'||!data.plan){el('nickFuryState').textContent='No daily manager run recorded.';return}
+  if(data.status!=='MANAGED'||!data.plan){renderContentRecovery(null);el('nickFuryState').textContent='No daily manager run recorded.';dashboardLoaded.set('nickFuryState',Date.now());return}
   const plan=data.plan,summary=plan.summary;
   renderContentRecovery(plan.content_recovery);
   async function exactMissionAction(body,message){
@@ -846,18 +903,27 @@ async function refreshNickFury(){
    tasks.append(section)
   }
   if(plan.escalations.length){issues.append(node('h3','Escalations'));for(const e of plan.escalations)issues.append(node('p',e.owner+' · '+e.reason,'muted'))}
- }catch(e){if(access===token){el('nickFuryState').textContent='Manager status unavailable; no execution verified ('+e.message+').';el('nickFuryTasks').replaceChildren();el('nickFuryEscalations').replaceChildren()}}
+  dashboardLoaded.set('nickFuryState',Date.now());
+ }catch(e){
+  if(access!==token)return;
+  el('nickFuryTasks').querySelectorAll('button').forEach(button=>{button.disabled=true});
+  renderContentRecovery(null);
+  dashboardFailure('nickFuryState',e);
+ }
  finally{button.disabled=false}
 }
 el('nickFuryRefresh').onclick=refreshNickFury;
 async function refreshSpiderMan(){
- const token=access;if(!token)return;
+ const token=access,button=el('spidermanRefresh');if(!token||button.disabled)return;
+ button.disabled=true;
  try{
   const record=await request('spiderman_status',{},token);if(access!==token)return;
   el('spidermanDrafts').replaceChildren();
   el('spidermanState').textContent=[record.status,record.day,record.model,record.buyer,record.problem,record.evidence,record.quality].filter(Boolean).join(' · ');
   for(const d of record.drafts||[]){const item=node('details','');item.append(node('summary',d.channel+' · '+d.title),node('pre',d.copy));if(d.cards?.length)item.append(node('small','Video script'),node('pre',d.cards.join('\n\n')));el('spidermanDrafts').append(item)}
- }catch{if(access===token){el('spidermanState').textContent='Spider-Man status unavailable. No draft delivery verified.';el('spidermanDrafts').replaceChildren()}}
+  dashboardLoaded.set('spidermanState',Date.now());
+ }catch(e){if(access===token)dashboardFailure('spidermanState',e)}
+ finally{button.disabled=false}
 }
 el('spidermanRefresh').onclick=refreshSpiderMan;
 function r56Clear(){r56Reviewed=null;el('r56Draft').textContent='';el('r56Approve').disabled=true;el('r56Reject').disabled=true;}
@@ -897,13 +963,19 @@ el('access').onchange=async e=>{
   await refresh()
  }finally{el('access').disabled=false}
 };
+let refreshingToken;
 async function refresh(){
- if(!access)return;
  const token=access;
+ if(!token||refreshingToken===token)return;
+ refreshingToken=token;
+ try{await refreshDashboard(token)}
+ finally{if(refreshingToken===token)refreshingToken=null}
+}
+async function refreshDashboard(token){
  try{
   const data=await request('status');if(token!==access)return;
   if(!Array.isArray(data.posts)||!Array.isArray(data.team)||!data.team.length||!Array.isArray(data.orders))throw Error('Invalid operational snapshot');
-  operationsAvailable=true;state=data;render();el('login').hidden=true;el('workspace').hidden=false;el('refresh').disabled=false;
+  operationsAvailable=true;state=data;render();dashboardLoaded.set('sync',Date.now());el('error').textContent='';el('login').hidden=true;el('workspace').hidden=false;el('refresh').disabled=false;
   el('readOnlyBanner').textContent='Google SSO · executive ledger and persistent conversation. Chat is read-only for operations; no external actions.';
   el('session').textContent='Google SSO · session ends '+date(ssoExpiry);el('googleLogout').hidden=false
  }catch(err){
@@ -915,7 +987,7 @@ async function refresh(){
    render();el('login').hidden=true;el('workspace').hidden=false;el('refresh').disabled=false;el('googleLogout').hidden=false;el('session').textContent='Google SSO · chat connected';
    el('readOnlyBanner').textContent='Chat is available. Operational data is not yet available; empty sections do not establish zero activity.';
   }
-  operationsAvailable=false;el('status').textContent='Business data unavailable';el('sync').textContent='Operational snapshot unavailable. Refresh to retry.';el('readOnlyBanner').textContent='Chat is connected. Business data is unavailable or stale; displayed historical figures are not confirmed current.';
+  operationsAvailable=false;el('status').textContent='Business data unavailable';dashboardFailure('sync',err);el('readOnlyBanner').textContent='Chat is connected. Business data is unavailable or stale; displayed historical figures are not confirmed current.';
  }
  if(access===token){await Promise.allSettled([refreshAnalytics(),refreshExecutive(),refreshNickFury(),refreshSpiderMan(),salesCall('sales_read')])}
 }
