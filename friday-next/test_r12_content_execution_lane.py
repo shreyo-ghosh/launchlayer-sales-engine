@@ -37,7 +37,7 @@ class LaneTests(unittest.TestCase):
         self.assertFalse(r["publication_authorized"])
         self.assertFalse(r["send_authorized"])
     def test_unsupported_topic_fails_closed(self):
-        r=chat.r12_lane_build(command("Kubernetes failure diagnosis",False),{},NOW)
+        r=chat.r12_lane_build(command("Unsupported topic",False),{},NOW)
         self.assertEqual(r["state"],"BLOCKED_PRODUCTION")
         self.assertEqual(r["stages"][3]["state"],"BLOCKED")
         self.assertEqual(r["stages"][6]["state"],"BLOCKED")
@@ -70,3 +70,17 @@ class LaneTests(unittest.TestCase):
         with patch.dict("os.environ",{"ANALYTICS_OWNER":OWNER}),patch.object(chat,"r12_daily_command") as build:
             self.assertEqual(chat.r12_lane_execute(t,OWNER,NOW)["state"],"RUNNING_OR_UNCERTAIN")
             build.assert_not_called()
+
+    def test_all_five_templates_have_complete_draft_and_no_publication(self):
+        for topic in chat.R12_PRODUCTION_TEMPLATES:
+            with self.subTest(topic=topic):
+                r=chat.r12_lane_build(command(topic,False),{},NOW)
+                self.assertTrue(chat.r12_lane_valid(r,DAY))
+                self.assertEqual(r["state"],"DRAFTS_READY")
+                pack=r["stages"][3]["evidence"]["output"]
+                self.assertEqual(len(pack["shorts"]),3)
+                self.assertTrue(pack["diagram"] and pack["narration"] and pack["acceptance"])
+                self.assertEqual(r["stages"][4]["state"],"REVIEW_REQUIRED")
+                self.assertFalse(pack["publish_authorized"])
+                self.assertFalse(r["publication_authorized"])
+        self.assertEqual(chat.r12_production_pack("Cloud cost and infrastructure")["lab_kind"],"SYNTHETIC_BILLING")
