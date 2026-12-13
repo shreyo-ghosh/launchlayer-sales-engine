@@ -1,0 +1,9 @@
+# R12.5 private content execution lane
+
+After native analytics and creator collection, the existing daily job invokes a fixed IAM-only FRIDAY action. It reserves one owner/date record with a conditional write, runs eight bounded local stages, binds stage output/state/dependencies to SHA-256 fingerprints and stores the result. Existing dashboard reads show the executed lane separately from proposed tasks. An uncertain RUNNING record never automatically reexecutes. Unknown evidence is not completion.
+
+This is real scheduled deterministic orchestration within the existing FRIDAY function, not cross-Lambda dispatch to independent specialists. No extra IAM, provider writes, inference spend or infrastructure. The only supported verified lab template is EP01 Docker networking; unsupported research topics stop production rather than inventing lab evidence. Technical review and final media remain explicitly unverified; no publication or send authorization. The community stage prepares review queues, not comments. Sales plan and approval paths are unchanged.
+
+Before consolidated deployment, ensure the campaign dates are still valid. The workflow step cannot succeed on the old Lambda package; treat this as release sequencing, not permission to bypass the infrastructure guard. Confirm authenticated dashboard states, exact stage records and idempotent daily execution after release. Do not use a failed or uncertain reservation as grounds to rerun public actions. No new AWS deployment is requested for this PR.
+
+Acceptance: focused unit tests, full CI and THOR engineering gate; live daily invocation and private ledger readback are separate production acceptance. Future work: broader reproducible lab templates, actual media review, verified campaign-linked post observations, independent specialist dispatch only if existing IAM boundaries permit.
