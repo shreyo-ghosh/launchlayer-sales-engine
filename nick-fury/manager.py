@@ -463,6 +463,24 @@ def editorial_calendar(now):
 
 ANALYTICS_SLOTS=("0700","1100","1500","1930")
 
+def dispatch_buyers(table, now, client_factory):
+    """Public research only. Black Widow claims each day before reading sources."""
+    function = os.environ.get("BLACK_WIDOW_FUNCTION")
+    local = now.astimezone(IST)
+    if not function or local.strftime("%H:%M") < "07:15":
+        return {}
+    day = local.date().isoformat()
+    try:
+        row = table.get_item(Key={"pk": "nickfury#buyers#"+day+"#v2"}, ConsistentRead=True).get("Item")
+        if row is not None:
+            return {"buyer_dispatch": "ALREADY_CLAIMED"}
+        payload = {"action": "black_widow_buyers", "day": day}
+        response = client_factory("lambda").invoke(
+            FunctionName=function, InvocationType="Event", Payload=json.dumps(payload).encode())
+        return {"buyer_dispatch": "ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"}
+    except Exception:
+        return {"buyer_dispatch": "FAILED"}
+
 def dispatch_analytics(table, now, client_factory):
     """Use Captain's half-hour IST window, including the 07:15 recovery tick."""
     function = os.environ.get("CAPTAIN_AMERICA_FUNCTION")
@@ -1234,20 +1252,24 @@ def handler(event,context):
         return {"status":"REJECTED"}
     db=boto3.resource("dynamodb")
     table=db.Table(os.environ["WORKFLOW_TABLE"])
-    analytics = dispatch_analytics(table, now, boto3.client)
-    if analytics:
-        print(json.dumps({"day": now.date().isoformat(), **analytics}))
+    independent = dispatch_analytics(table, now, boto3.client)
+    independent.update(dispatch_buyers(table, now, boto3.client))
+    if independent:
+        print(json.dumps({"day": now.date().isoformat(), **independent}))
     result=tick(table,db.Table(os.environ["LEGACY_TABLE"]),now)
-    result.update(analytics)
+    result.update(independent)
     dispatch={"research":("BLACK_WIDOW_FUNCTION","black_widow_research"),"strategy":("DOCTOR_STRANGE_FUNCTION","doctor_strange_strategy"),"content":("SPIDERMAN_FUNCTION","spiderman_content"),"quality":("IRON_MAN_FUNCTION","iron_man_quality")}
     stage=result.get("next_assignment")
     if result.get("status")=="MANAGED" and stage in dispatch:
         env,action=dispatch[stage]
-        if os.environ.get(env) and read_result(table,result["day"],stage) is None:
+        if os.environ.get(env):
             try:
-                response=boto3.client("lambda").invoke(FunctionName=os.environ[env],InvocationType="Event",
-                    Payload=json.dumps({"action":action,"day":result["day"]}).encode())
-                result[stage+"_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
+                if read_result(table,result["day"],stage) is not None:
+                    result[stage+"_dispatch"]="ALREADY_CLAIMED"
+                else:
+                    response=boto3.client("lambda").invoke(FunctionName=os.environ[env],InvocationType="Event",
+                        Payload=json.dumps({"action":action,"day":result["day"]}).encode())
+                    result[stage+"_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
             except Exception:
                 result[stage+"_dispatch"]="FAILED"
     if result.get("status")=="MANAGED":
@@ -1263,16 +1285,6 @@ def handler(event,context):
                 response=boto3.client("lambda").invoke(FunctionName=os.environ["IRON_MAN_FUNCTION"],InvocationType="Event",Payload=json.dumps(payload).encode())
                 result["quality_source_recovery"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
         except Exception:result["quality_source_recovery"]="FAILED"
-    # Buyer discovery is independent of editorial research and never sends messages.
-    if result.get("status")=="MANAGED" and os.environ.get("BLACK_WIDOW_FUNCTION") and now.strftime("%H:%M")>="07:15":
-        try:
-            day=result["day"]
-            row=table.get_item(Key={"pk":"nickfury#buyers#"+day+"#v2"},ConsistentRead=True).get("Item",{})
-            if not row:
-                response=boto3.client("lambda").invoke(FunctionName=os.environ["BLACK_WIDOW_FUNCTION"],InvocationType="Event",Payload=json.dumps({"action":"black_widow_buyers","day":day}).encode())
-                result["buyer_dispatch"]="ACCEPTED" if response.get("StatusCode")==202 else "UNCONFIRMED"
-        except Exception:
-            result["buyer_dispatch"]="FAILED"
     # Optional R4.2 runtime: only dispatch a fixed scheduled action. No owner
     # supplied by the event and no send flag. Deployment configuration owns enablement.
     sales_slot=native_sales_slot(now)

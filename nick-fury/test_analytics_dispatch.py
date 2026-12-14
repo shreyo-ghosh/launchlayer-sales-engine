@@ -46,3 +46,44 @@ class AnalyticsDispatchTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 m.handler({"action": "nick_fury_tick"}, None)
             self.factory.return_value.invoke.assert_called_once()
+
+    def test_buyer_window_claim_and_failure(self):
+        os.environ["BLACK_WIDOW_FUNCTION"] = "widow"
+        def dispatch(minute):
+            now = datetime(2026, 12, 14, 7, minute, tzinfo=m.IST)
+            return m.dispatch_buyers(self.table, now.astimezone(timezone.utc), self.factory)
+        self.assertEqual(dispatch(14), {})
+        self.table.get_item.assert_not_called()
+        self.table.get_item.side_effect = [RuntimeError(), {"Item":{"status":"RUNNING"}}, {}]
+        self.assertEqual(dispatch(15), {"buyer_dispatch":"FAILED"})
+        self.assertEqual(dispatch(16), {"buyer_dispatch":"ALREADY_CLAIMED"})
+        self.assertEqual(dispatch(17), {"buyer_dispatch":"ACCEPTED"})
+        self.factory.return_value.invoke.assert_called_once()
+        self.assertEqual(json.loads(self.factory.return_value.invoke.call_args.kwargs["Payload"]),
+                         {"day":"2026-12-14", "action":"black_widow_buyers"})
+
+    def test_buyer_dispatch_survives_analytics_and_editorial_failure(self):
+        os.environ["BLACK_WIDOW_FUNCTION"] = "widow"
+        self.table.get_item.side_effect = [RuntimeError(), {}]
+        with patch("manager.datetime") as clock, patch("boto3.resource") as resource, \
+                patch("boto3.client", self.factory), patch("manager.tick", side_effect=RuntimeError()):
+            clock.now.return_value = datetime(2026, 12, 14, 7, 15, tzinfo=m.IST)
+            resource.return_value.Table.return_value = self.table
+            with self.assertRaises(RuntimeError):
+                m.handler({"action":"nick_fury_tick"}, None)
+            self.factory.return_value.invoke.assert_called_once()
+            self.assertEqual(self.factory.return_value.invoke.call_args.kwargs["FunctionName"], "widow")
+
+    def test_unreadable_editorial_result_prevents_invoke_but_preserves_other_work(self):
+        os.environ["DOCTOR_STRANGE_FUNCTION"] = "doctor"
+        plan = {"status":"MANAGED","day":"2026-12-14","next_assignment":"strategy"}
+        with patch("manager.datetime") as clock, patch("boto3.resource") as resource, \
+                patch("boto3.client", self.factory), patch("manager.tick", return_value=plan), \
+                patch("manager.read_result", side_effect=RuntimeError()), patch("manager.revision_dispatch", return_value=None) as rev:
+            clock.now.return_value = datetime(2026, 12, 14, 7, 15, tzinfo=m.IST)
+            resource.return_value.Table.return_value = self.table
+            result = m.handler({"action":"nick_fury_tick"}, None)
+            self.assertEqual(result["strategy_dispatch"], "FAILED")
+            self.assertEqual(result["analytics_dispatch"], "ACCEPTED")
+            self.factory.return_value.invoke.assert_called_once()
+            rev.assert_called_once()
