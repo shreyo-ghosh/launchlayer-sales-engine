@@ -495,8 +495,27 @@ function renderR12Command(command,progress){
 }
 function renderR12ExecutedLane(lane){
  const box=el('r12ExecutedLane');box.replaceChildren();
- if(!lane?.stages){box.append(node('p','Execution status: '+(lane?.state||'NOT_AVAILABLE'),'muted'));return}
+ if(!Array.isArray(lane?.stages)||!lane.stages.length){
+  const state=lane?.state||'NOT_AVAILABLE';
+  const guidance=new Map([
+   ['RUNNING_OR_UNCERTAIN','Refresh the ledger before intervening. Do not replay an uncertain job.'],
+   ['FAILED','Inspect the failed private run before restarting any work.'],
+   ['NOT_RUN','Check the scheduled analytics run and current research evidence.'],
+   ['EVIDENCE_REJECTED','Verify the saved evidence and stage dependencies before review.'],
+   ['INACTIVE','The campaign is outside its execution window.']
+  ]);
+  box.append(node('p','Execution status: '+state,'muted'),node('p',guidance.get(state)||'No verified stage records available.'));
+  return
+ }
  const summary=analyticsCard('Private content lane',lane.state);summary.append(node('p',lane.scope),node('p','Final media: '+lane.final_media+' · publication not authorized','muted'));box.append(summary);
+ const attention=lane.stages.filter(s=>['BLOCKED','REVIEW_REQUIRED','PILOT_ONLY'].includes(s.state));
+ const review=analyticsCard('Release checks · '+lane.day,attention.length===1?'1 stage needs attention':attention.length+' stages need attention');
+ for(const s of attention)review.append(node('p',s.owner+' · '+s.stage+' · '+s.state));
+ const technical=lane.stages.find(s=>s.stage==='technical')?.evidence?.output;
+ if(Array.isArray(technical?.required))for(const check of technical.required)review.append(node('p','Required: '+check));
+ const gate=lane.stages.find(s=>s.stage==='distribution')?.evidence?.output?.gate;
+ review.append(node('p',gate||'Verify exact media and owner approval before distribution.','muted'));
+ box.append(review);
  for(const s of lane.stages){const card=analyticsCard(s.owner+' · '+s.stage,s.state),o=s.evidence?.output||{};if(o.title)card.append(node('p',o.title));if(o.hook)card.append(node('p',o.hook));if(o.diagram)card.append(node('p','Architecture: '+o.diagram));if(o.recording_pack&&/^launchlayer-operations\/incident-lab\/ep0[1-5]\/production-pack\.md$/.test(o.recording_pack)){const link=node('a','Open storyboard and lab');link.href='https://github.com/shreyo-ghosh/launchlayer-sales-engine/blob/main/'+o.recording_pack;link.target='_blank';link.rel='noopener noreferrer';card.append(link)}for(const shot of o.shots||[])card.append(node('p',shot,'muted'));if(o.reason)card.append(node('p',o.reason));if(o.next_owner_action)card.append(node('p',o.next_owner_action));if(o.scope)card.append(node('p',o.scope,'muted'));if(o.blockers?.length)card.append(node('p','Blockers: '+o.blockers.join(', ')));card.append(node('small','Evidence '+String(s.evidence_sha256||'').slice(0,12)));box.append(card)}
 }
 function renderR12Optimization(peers,campaign){

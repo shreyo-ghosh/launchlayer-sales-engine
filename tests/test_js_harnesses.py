@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 class JsHarnessTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node runtime unavailable")
     def test_behavioral_js_harnesses(self):
-        for rel in ("tests/voice.cjs", "tests/hands-free.cjs", "tests/device-session.cjs"):
+        for rel in ("tests/voice.cjs", "tests/hands-free.cjs", "tests/device-session.cjs", "tests/friday-release.cjs"):
             with self.subTest(harness=rel):
                 res = subprocess.run(
                     ["node", str(ROOT / rel)],
