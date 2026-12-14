@@ -181,6 +181,15 @@ class AutonomyControlTests(unittest.TestCase):
         }, NOW)["body"])
         self.assertEqual(res["state"], "APPROVED_FOR_REPLY")
 
+    def test_paid_chat_requires_readable_owner_meter(self):
+        t = MemTable(deny_nickfury=True)
+        self.assertTrue(chat.autonomy_spend_allows_paid_ai(t, OWNER, NOW)[0])
+        for raw in ("{", "{}", '{"schema":1,"month":"2026-12","millipaise":-1}'):
+            t.rows[OWNER+"#autonomy-spend-v1#2026-12"] = {"data":raw}
+            self.assertFalse(chat.autonomy_spend_allows_paid_ai(t, OWNER, NOW)[0])
+        with patch.object(t, "get_item", side_effect=RuntimeError):
+            self.assertFalse(chat.autonomy_spend_allows_paid_ai(t, OWNER, NOW)[0])
+
     def test_idempotency_and_90pct_budget_hard_stop(self):
         t = MemTable()
         k = "1" * 64

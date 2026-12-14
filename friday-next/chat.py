@@ -1575,10 +1575,21 @@ def autonomy_spend_summary(now, records):
         "scope": "Deterministic token/invocation metering against INR 300 target (90% = INR 270 hard stop for paid AI calls); not an AWS billing cap.",
     }
 
-def autonomy_spend_load(table, key, now):
+def autonomy_spend_load(table, key, now, *, require_owner=False):
     month = now.astimezone(IST).strftime("%Y-%m")
     recs = []
     for pk in (key + "#autonomy-spend-v1#" + month, "nickfury#autonomy#spend-v1#" + month):
+        # FRIDAY can always read its own partition. Shared Fury rows are
+        # optional under the existing LeadingKeys restriction.
+        if require_owner and pk.startswith(key + "#"):
+            row = table.get_item(Key={"pk": pk}, ConsistentRead=True).get("Item")
+            if row is not None:
+                record = json.loads(row["data"])
+                if (record.get("month") != month or record.get("schema") != 1 or
+                        type(record.get("millipaise")) is not int or record["millipaise"] < 0):
+                    raise ValueError("invalid owner spend meter")
+                recs.append(record)
+            continue
         row = _autonomy_safe_get(table, pk)
         if row and row.get("data"):
             try: recs.append(json.loads(row["data"]))
@@ -1614,7 +1625,10 @@ def autonomy_spend_record(table, prefix, now, *, lambda_invocations=0, ddb_reads
 
 def autonomy_spend_allows_paid_ai(table, key, now, *, estimated_bedrock_in=1500, estimated_bedrock_out=450):
     import calendar
-    summary = autonomy_spend_load(table, key, now)
+    try:
+        summary = autonomy_spend_load(table, key, now, require_owner=True)
+    except Exception:
+        return False, {"state": "METER_UNAVAILABLE"}
     est_mp = autonomy_estimate_millipaise(bedrock_in=estimated_bedrock_in, bedrock_out=estimated_bedrock_out)
     ist_now = now.astimezone(IST)
     days_in_month = calendar.monthrange(ist_now.year, ist_now.month)[1]
@@ -3508,7 +3522,9 @@ def handler(event, context):
             if not reserve(table,key,now):
                 return reply(429,{"error":"Chat allowance reached"})
             now_ist = datetime.fromtimestamp(now,IST)
-            allowed_ai, _ = autonomy_spend_allows_paid_ai(table,key,now_ist)
+            allowed_ai, meter = autonomy_spend_allows_paid_ai(table,key,now_ist)
+            if meter.get("state")=="METER_UNAVAILABLE":
+                return reply(503,{"error":"Spend meter unavailable. Paid chat paused."})
             if not allowed_ai:
                 return reply(429,{"error":"Monthly INR 300 budget 90% hard stop active for paid AI calls"})
             snapshot["r5"]=r5_assistant_summary(table,key)
