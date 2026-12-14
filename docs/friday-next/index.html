@@ -783,7 +783,10 @@ function localMediaDownload(blob,filename){
  if(!blob||!blob.size)throw Error('Empty media');
  const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)
 }
-function mediaControls(draft,day,quality){
+function mediaControls(draft,plan){
+ const day=plan.day;
+ // Only the manager projection binds the review to the current draft fingerprint.
+ const quality=plan.channel_readiness?.channels?.[draft.channel]?.technical_review||'UNVERIFIED';
  const wrap=node('details','');wrap.append(node('summary','Private media studio — '+draft.channel),node('p','Local branded previews from exact draft text. Rendered media has not been reviewed or approved; no publication is performed. Text review: '+quality,'muted'));
  const status=node('p',''),render=node('button','Render private '+(draft.channel==='LinkedIn'?'carousel':'scene cards'));render.type='button';wrap.append(render,status);
  const token=access;
@@ -921,9 +924,7 @@ async function refreshNickFury(){
      details.append(node('h3',draft.channel+' · '+draft.title),node('p',draft.copy));
      for(let i=0;i<draft.cards.length;i++){details.append(node('strong','Scene '+(i+1)+' · '+draft.cards[i]),node('p',draft.narration[i]))}
      details.append(node('strong','Visual brief'),node('p',draft.visual_brief,'muted'));
-     const qt=plan.tasks.find(x=>x.stage==='quality'),review=qt?.result?.review||qt?.quality_review;
-     const q=review?.channels?.find(x=>x.channel===draft.channel)?.outcome||'NOT_REVIEWED';
-     details.append(mediaControls(draft,plan.day,q))
+     details.append(mediaControls(draft,plan))
     }
     if(t.result.prior_editorial_feedback)details.append(node('p','Prior-day editorial feedback applied: '+t.result.prior_editorial_feedback.day+' · '+t.result.prior_editorial_feedback.channels.join(', '),'muted'));
     row.append(details)

@@ -58,7 +58,12 @@ const context={node,access:'current',ssoExpiry:Date.now()+60000,Blob,localMediaD
 vm.runInNewContext(media,context);
 const draft={channel:'YouTube',title:'Example',copy:'Private caption',cards:Array(4).fill('Check workload ownership'),
   narration:Array(4).fill('Review workload ownership before making any changes.'),visual_brief:'Diagram',extra:'unrelated'};
-const button=(quality,d=draft)=>context.mediaControls(d,'2026-12-14',quality).children.find(n=>n.text==='Download private narration draft');
+const stale={day:'2026-12-14',tasks:[{stage:'quality',quality_review:{channels:[{channel:'YouTube',outcome:'PASS'}]}}]};
+const exportControl=(d,plan)=>context.mediaControls(d,plan).children.find(n=>n.text==='Download private narration draft');
+const button=(quality,d=draft)=>exportControl(d,{...stale,channel_readiness:{channels:{[d.channel]:{technical_review:quality}}}});
+assert.equal(exportControl(draft,stale),undefined);
+assert.equal(exportControl(draft,{...stale,channel_readiness:{channels:{Instagram:{technical_review:'PASS'}}}}),undefined);
+assert.equal(button('UNVERIFIED'),undefined);
 assert.equal(button('REVISE'),undefined);
 assert.equal(button('PASS',{...draft,channel:'LinkedIn'}),undefined);
 button('PASS',{...draft,narration:[]}).onclick();
