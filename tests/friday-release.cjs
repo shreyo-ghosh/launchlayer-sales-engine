@@ -29,3 +29,45 @@ assert.match(uncertain,/Do not replay/);
 assert.doesNotMatch(uncertain,/Check narration/);
 assert.match(run({state:'EVIDENCE_REJECTED'}),/stage dependencies/);
 assert.match(run(null),/No verified stage records/);
+
+// The daily draft freezes on Dec 20. Later measured checkpoints still belong in the campaign view.
+const optimization=html.slice(html.indexOf('function renderR12Optimization('),html.indexOf("el('r12PostForm').onsubmit"));
+const campaign={hook_review:[{channel:'YouTube',format:'SHORT',episode:'ep01',candidate_for_retest:null,
+  action:'Keep both hooks in review.',paired_posts:{FAILURE_FIRST:3},median_views_24h_72h:{FAILURE_FIRST:[12,40]}}]};
+vm.runInNewContext(render+optimization+';renderR12Optimization(null,campaign)',{campaign,el:()=>box,node,analyticsCard:node});
+assert.match(JSON.stringify(box),/Current campaign hook review/);
+assert.match(JSON.stringify(box),/No clear candidate/);
+assert.match(JSON.stringify(box),/3 matched posts · median views at 24h and 72h: 12 \/ 40/);
+const publisher=report=>{
+  box.replaceChildren();
+  vm.runInNewContext(render+';renderPublisherCommentary(box,report)',{box,report,node,URL});
+  return JSON.stringify(box);
+};
+const article={type:'publisher_commentary',source:'Last Week in AWS',title:'Example',url:'https://www.lastweekinaws.com/blog/example/'};
+assert.match(publisher({publisher_commentary:[article]}),/noopener noreferrer/);
+for(const url of ['https://example.org/blog/a','https://u@www.lastweekinaws.com/blog/b','https://www.lastweekinaws.com/blog/../private','https://www.lastweekinaws.com/blog/a?b=c']){
+  assert.doesNotMatch(publisher({publisher_commentary:[{...article,url}]}),/href/);
+}
+assert.match(publisher({publisher_commentary:[]}),/feed unavailable/);
+assert.match(publisher({publisher_commentary:[],coverage:{'publisher:Last Week in AWS':'OK'}}),/No matching/);
+assert.doesNotMatch(publisher({}),/commentary/);
+
+const media=html.slice(html.indexOf('function mediaControls('),html.indexOf('async function refreshNickFury('));
+const downloads=[];
+const context={node,access:'current',ssoExpiry:Date.now()+60000,Blob,localMediaDownload:(blob,file)=>downloads.push({blob,file})};
+vm.runInNewContext(media,context);
+const draft={channel:'YouTube',title:'Example',copy:'Private caption',cards:Array(4).fill('Check workload ownership'),
+  narration:Array(4).fill('Review workload ownership before making any changes.'),visual_brief:'Diagram',extra:'unrelated'};
+const button=(quality,d=draft)=>context.mediaControls(d,'2026-12-14',quality).children.find(n=>n.text==='Download private narration draft');
+assert.equal(button('REVISE'),undefined);
+assert.equal(button('PASS',{...draft,channel:'LinkedIn'}),undefined);
+button('PASS',{...draft,narration:[]}).onclick();
+const download=button('PASS');
+context.access='other';download.onclick();
+context.access='current';context.ssoExpiry=0;download.onclick();
+assert.equal(downloads.length,0);
+context.ssoExpiry=Date.now()+60000;download.onclick();
+assert.equal(downloads.length,1);
+assert.equal(downloads[0].file,'launchlayer-2026-12-14-youtube-draft.json');
+const {extra,...expected}=draft;
+downloads[0].blob.text().then(raw=>assert.deepEqual(JSON.parse(raw),expected));
