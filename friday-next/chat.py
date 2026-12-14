@@ -2799,6 +2799,7 @@ def r12_lane_build(command,progress,now):
           {"progress":progress,"feedback":command.get("feedback"),"campaign_measurement":command.get("campaign_measurement")})
     pilot=command.get("pilot_path")=="launchlayer-operations/incident-lab/ep01" and topic in ("Docker and networking","Docker and networking (unverified pilot)")
     strategy={"topic":topic,"experiment":command.get("experiment"),"market_evidence":backed,"pilot":pilot}
+    strategy["hook_review"]=(command.get("campaign_measurement") or {}).get("hook_review",[])
     stage("strategy","COMPLETE" if backed else "PILOT_ONLY",strategy,("research","measurement"))
     pack=r12_production_pack(topic)
     if pack:
@@ -3080,9 +3081,27 @@ def r12_campaign_report(posts,plans,now):
         items.append({"post":post,"checkpoints":{str(k):v for k,v in checkpoints.items()},"state":"OBSERVED" if checkpoints else "WAITING_MATCHED_CHECKPOINT"})
     from statistics import median
     comparisons=[]
+    hook_review=[]
     for ch,formats in R12_CAMPAIGN_FORMATS.items():
         for fmt in formats:
             for episode in ("ep01","ep02","ep03","ep04","ep05"):
+                paired={k:{} for k in R12_CAMPAIGN_VARIANTS[:2]}
+                for item in items:
+                    p=item["post"]
+                    if (p["channel"],p["format"],p["episode"])!=(ch,fmt,episode) or p["variant"] not in paired:continue
+                    views=tuple(item["checkpoints"].get(h,{}).get("metrics",{}).get("views") for h in ("24","72"))
+                    if all(type(v) is int for v in views):
+                        paired[p["variant"]][p["post_id"]]=views
+                if all(len(group)>=3 for group in paired.values()):
+                    medians={k:[median(pair[i] for pair in group.values()) for i in (0,1)] for k,group in paired.items()}
+                    first,second=paired
+                    delta=[a-b for a,b in zip(medians[first],medians[second])]
+                    candidate=first if min(delta)>0 else second if max(delta)<0 else None
+                    hook_review.append({"channel":ch,"format":fmt,"episode":episode,
+                        "paired_posts":{k:len(group) for k,group in paired.items()},
+                        "median_views_24h_72h":medians,"candidate_for_retest":candidate,
+                        "action":"Review native retention before a controlled retest." if candidate else "Tied or mixed results. Keep both hooks in rotation for review.",
+                        "state":"DESCRIPTIVE_ONLY","publish_authorized":False})
                 for h in ("24","72"):
                     groups={k:[] for k in R12_CAMPAIGN_VARIANTS[:2]}
                     for item in items:
@@ -3102,7 +3121,7 @@ def r12_campaign_report(posts,plans,now):
         totals[h]={"observed_views":sum(known) if known else None,"observed_posts":len(known),"registered_posts":len(values),
                    "complete":bool(values) and len(known)==len(values)}
     return {"state":"OBSERVED" if any(x["checkpoints"] for x in items) else "NO_MATCHED_CHECKPOINTS" if items else "NO_REGISTERED_POSTS",
-            "posts":items,"comparisons":comparisons,"short_reel_views_by_age":totals,
+            "posts":items,"comparisons":comparisons,"short_reel_views_by_age":totals,"hook_review":hook_review,
             "next_action":"Review descriptive same-episode comparisons and native retention." if comparisons else "Register actual published posts and collect more comparable observations; do not rank a winner from sparse data.",
             "scope":"Owner-confirmed campaign membership and format; native matching by ID and publication timestamp. Nearest available 24–30h or 72–78h checkpoints only. Missing values are unknown; no causal attribution, unique audience or assumed CTR/retention.",
             "publish_authorized":False}
