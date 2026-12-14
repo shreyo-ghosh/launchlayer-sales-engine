@@ -16,6 +16,12 @@ class Table:
         return {"Item":copy.deepcopy(self.items[Key["pk"]])} if Key["pk"] in self.items else {}
     def put_item(self,Item,ConditionExpression=None,**kwargs):
         prior=self.items.get(Item["pk"])
+        values=kwargs.get("ExpressionAttributeValues",{})
+        if "#a" in (ConditionExpression or ""):
+            if (not prior or prior["status"]!="RUNNING" or
+                    prior["attempt"]!=values.get(":first",values.get(":attempt")) or
+                    (":lease" in values and prior["lease_until"]!=values[":lease"])):
+                raise ClientError({"Error":{"Code":"ConditionalCheckFailedException"}},"PutItem")
         if (ConditionExpression=="attribute_not_exists(pk)" and prior is not None) or (ConditionExpression=="#s=:s" and (not prior or prior["status"]!="RUNNING")):
             raise ClientError({"Error":{"Code":"ConditionalCheckFailedException"}},"PutItem")
         self.items[Item["pk"]]=copy.deepcopy(Item)
@@ -70,6 +76,27 @@ class LaneTests(unittest.TestCase):
         with patch.dict("os.environ",{"ANALYTICS_OWNER":OWNER}),patch.object(chat,"r12_daily_command") as build:
             self.assertEqual(chat.r12_lane_execute(t,OWNER,NOW)["state"],"RUNNING_OR_UNCERTAIN")
             build.assert_not_called()
+
+    def test_expired_first_lease_only_and_late_writer_fenced(self):
+        t=Table()
+        pk=OWNER+"#r12-content-execution#"+DAY
+        t.items[OWNER+"#r12-creator-intelligence#"+DAY]={"data":json.dumps({"state":"OBSERVED"})}
+        with patch.dict("os.environ",{"ANALYTICS_OWNER":OWNER}),patch.object(chat,"r12_daily_command",return_value=command()) as build:
+            for attempt,offset in [(1,1),(2,-1)]:
+                t.items[pk]={"status":"RUNNING","data":"{}","attempt":attempt,"lease_until":int(NOW.timestamp())+offset}
+                self.assertEqual(chat.r12_lane_execute(t,OWNER,NOW)["state"],"RUNNING_OR_UNCERTAIN")
+            build.assert_not_called()
+            t.items[pk]["attempt"]=1
+            self.assertEqual(chat.r12_lane_execute(t,OWNER,NOW)["state"],"DRAFTS_READY")
+            self.assertEqual(t.items[pk]["attempt"],2)
+            del t.items[pk]
+            def takeover(*args):
+                t.items[pk]["attempt"]=2
+                return command()
+            build.side_effect=takeover
+            with self.assertRaises(ClientError):
+                chat.r12_lane_execute(t,OWNER,NOW)
+            self.assertEqual(t.items[pk]["status"],"RUNNING")
 
     def test_all_five_templates_have_complete_draft_and_no_publication(self):
         for topic in chat.R12_PRODUCTION_TEMPLATES:

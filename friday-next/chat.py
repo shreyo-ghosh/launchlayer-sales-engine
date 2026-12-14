@@ -2865,10 +2865,25 @@ def r12_lane_execute(table,key,now):
     if research.get("state") not in ("OBSERVED","PARTIAL"):return {"state":"WAITING_RESEARCH"}
     pk=key+"#r12-content-execution#"+day
     prior=r12_lane_cached(table,key,now)
-    if prior.get("state")!="NOT_RUN":return prior
+    # Only this deterministic, cached draft builder can reclaim a lease.
+    # The 60s lease exceeds the Lambda's 25s timeout. Legacy locks stay closed.
+    attempt=1
+    claim={"ConditionExpression":"attribute_not_exists(pk)"}
+    if prior.get("state")=="RUNNING_OR_UNCERTAIN":
+        row=table.get_item(Key={"pk":pk},ConsistentRead=True).get("Item") or {}
+        lease=row.get("lease_until")
+        if (row.get("status")!="RUNNING" or row.get("attempt")!=1 or
+                not str(lease).isdigit() or not 0<int(lease)<=int(now.timestamp())):
+            return prior
+        attempt=2
+        claim={"ConditionExpression":"#s=:s AND #a=:first AND lease_until=:lease",
+               "ExpressionAttributeNames":{"#s":"status","#a":"attempt"},
+               "ExpressionAttributeValues":{":s":"RUNNING",":first":1,":lease":lease}}
+    elif prior.get("state")!="NOT_RUN":return prior
     expires=int((now+timedelta(days=45)).timestamp())
     try:
-        table.put_item(Item={"pk":pk,"status":"RUNNING","data":"{}","expires":expires},ConditionExpression="attribute_not_exists(pk)")
+        table.put_item(Item={"pk":pk,"status":"RUNNING","data":"{}","expires":expires,
+                             "attempt":attempt,"lease_until":int(now.timestamp())+60},**claim)
     except ClientError as exc:
         if exc.response["Error"]["Code"]!="ConditionalCheckFailedException":raise
         return {"state":"RUNNING_OR_UNCERTAIN"}
@@ -2882,8 +2897,9 @@ def r12_lane_execute(table,key,now):
         status="COMPLETE"
     except Exception:
         result={"state":"FAILED"};status="FAILED"
-    table.put_item(Item={"pk":pk,"status":status,"data":json.dumps(result,ensure_ascii=False),"expires":expires},
-                   ConditionExpression="#s=:s",ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues={":s":"RUNNING"})
+    table.put_item(Item={"pk":pk,"status":status,"data":json.dumps(result,ensure_ascii=False),"expires":expires,"attempt":attempt},
+                   ConditionExpression="#s=:s AND #a=:attempt",ExpressionAttributeNames={"#s":"status","#a":"attempt"},
+                   ExpressionAttributeValues={":s":"RUNNING",":attempt":attempt})
     return result
 
 

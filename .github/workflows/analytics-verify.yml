@@ -95,8 +95,17 @@ jobs:
             echo "R12 execution window inactive."
             exit 0
           fi
-          aws lambda invoke --function-name launchlayer-friday-next --cli-binary-format raw-in-base64-out \
-            --payload '{"action":"r12_growth_execute_daily"}' /tmp/r12-lane.json >/dev/null
+          run_drafts() {
+            AWS_MAX_ATTEMPTS=1 aws lambda invoke --function-name launchlayer-friday-next --cli-binary-format raw-in-base64-out \
+              --payload '{"action":"r12_growth_execute_daily"}' /tmp/r12-lane.json >/dev/null
+          }
+          # Only deterministic cached drafts. Never repeat provider collection.
+          run_drafts
+          if python3 -c 'import json,sys; r=json.load(open("/tmp/r12-lane.json")); sys.exit(r.get("errorType") not in ("Sandbox.Timedout","Task timed out") and r.get("status")!="RUNNING_OR_UNCERTAIN")'; then
+            sleep 65
+            [[ "$(TZ=Asia/Kolkata date +%F)" == "$day" ]] || exit 1
+            run_drafts
+          fi
           python3 - <<'PY'
           import json, sys
           r = json.load(open("/tmp/r12-lane.json"))
