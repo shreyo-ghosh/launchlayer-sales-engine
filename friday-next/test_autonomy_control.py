@@ -1,4 +1,4 @@
-"""Unit tests for FRIDAY autonomy control plane, kill switches, queues, and INR 500 spend meter."""
+"""Unit tests for FRIDAY autonomy control plane, kill switches, queues, and INR 300 spend meter."""
 import json
 import os
 import sys
@@ -54,7 +54,7 @@ class MemTable:
 
 
 class AutonomyControlTests(unittest.TestCase):
-    def test_defaults_are_off_and_budget_is_500(self):
+    def test_defaults_are_off_and_budget_is_300(self):
         t = MemTable()
         res = chat.autonomy_operation(t, OWNER, {"action": "autonomy_status"}, NOW)
         self.assertEqual(res["statusCode"], 200)
@@ -65,9 +65,9 @@ class AutonomyControlTests(unittest.TestCase):
         self.assertFalse(body["config"]["email"]["cold_batch_enabled"])
         self.assertFalse(body["config"]["social"]["auto_publish_enabled"])
         self.assertFalse(body["config"]["comments"]["auto_reply_enabled"])
-        self.assertEqual(body["budget_target_inr"], 500)
+        self.assertEqual(body["budget_target_inr"], 300)
         self.assertEqual(body["hard_stop_pct"], 90)
-        self.assertEqual(body["hard_stop_inr"], 450)
+        self.assertEqual(body["hard_stop_inr"], 270)
         self.assertTrue(all(v is False for v in body["env_gates"].values()))
 
     def test_status_handles_access_denied_on_nickfury_keys(self):
@@ -75,7 +75,7 @@ class AutonomyControlTests(unittest.TestCase):
         res = chat.autonomy_operation(t, OWNER, {"action": "autonomy_status"}, NOW)
         self.assertEqual(res["statusCode"], 200)
         body = json.loads(res["body"])
-        self.assertEqual(body["spend"]["budget_target_inr"], 500)
+        self.assertEqual(body["spend"]["budget_target_inr"], 300)
         self.assertEqual(body["pending_comment_escalations"], [])
 
     def test_config_preview_commit_validation_and_cas(self):
@@ -189,7 +189,7 @@ class AutonomyControlTests(unittest.TestCase):
         chat.autonomy_complete_idempotency(t, OWNER, k, "UNCERTAIN", NOW, "timeout")
         self.assertEqual(t.rows[OWNER + "#autonomy-idemp-v1#" + k]["status"], "UNCERTAIN")
 
-        # Seed projected spend >= INR 450 (90% of INR 500) -> day 10 of 31: actual INR 150 projects to INR 465
+        # Seed projected spend >= INR 270 (90% of INR 300) -> day 10 of 31: actual INR 150 projects to INR 465
         month = NOW.strftime("%Y-%m")
         t.rows[OWNER + "#autonomy-spend-v1#" + month] = {
             "pk": OWNER + "#autonomy-spend-v1#" + month,
@@ -202,9 +202,9 @@ class AutonomyControlTests(unittest.TestCase):
         allowed, summary = chat.autonomy_spend_allows_paid_ai(t, OWNER, NOW)
         self.assertFalse(allowed)
         self.assertTrue(summary["hard_stop_active"])
-        self.assertGreaterEqual(summary["projected_inr"], 450.0)
+        self.assertGreaterEqual(summary["projected_inr"], 270.0)
 
-        # Handler 'ask' honors AUTONOMY_BUDGET_GUARD_ENABLED=true and stops BEFORE Bedrock call
+        # The guard cannot be bypassed by a stale environment override.
         claims = {"token_use": "id", "email": "admin@launchlayer.in", "email_verified": "true",
                   "aud": "c", "iss": "i", "cognito:username": "google_owner123", "sub": "google_owner123"}
         event = {"requestContext": {"http": {"method": "POST"}, "authorizer": {"jwt": {"claims": claims}}},
@@ -212,11 +212,11 @@ class AutonomyControlTests(unittest.TestCase):
         cur_month = datetime.now(IST).strftime("%Y-%m")
         t.rows[OWNER + "#autonomy-spend-v1#" + cur_month] = {
             "pk": OWNER + "#autonomy-spend-v1#" + cur_month, "rev": 1,
-            "data": json.dumps({"schema": 1, "month": cur_month, "millipaise": 46_000_000}),
+            "data": json.dumps({"schema": 1, "month": cur_month, "millipaise": 27_000_000}),
         }
         import boto3
         with patch.dict(os.environ, {"CHAT_TABLE": "tbl", "OPERATIONS_TABLE": "ops", "CLIENT_ID": "c", "ISSUER": "i", "MODEL_ID": "m",
-                                     "AUTONOMY_BUDGET_GUARD_ENABLED": "true"}), \
+                                     "AUTONOMY_BUDGET_GUARD_ENABLED": "false"}), \
              patch.object(boto3, "resource") as res_mock, \
              patch.object(boto3, "client") as cli_mock:
             res_mock.return_value.Table.return_value = t
@@ -231,7 +231,7 @@ class AutonomyControlTests(unittest.TestCase):
         rep = json.loads(chat.autonomy_operation(t, OWNER, {"action": "autonomy_weekly_report", "refresh": True}, NOW)["body"])
         self.assertEqual(rep["total_logged_actions"], 1)
         self.assertEqual(rep["actions_by_lane"]["email"], 1)
-        self.assertEqual(rep["spend"]["budget_target_inr"], 500)
+        self.assertEqual(rep["spend"]["budget_target_inr"], 300)
 
 
 if __name__ == "__main__":

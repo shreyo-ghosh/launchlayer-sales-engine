@@ -1242,9 +1242,9 @@ def r5_business_operation(table,key,body,now):
     vision=r5_latest_vision(table,now)
     return reply(200,{"state":"OBSERVED" if rev else "NOT_MIGRATED","lead_state":"OBSERVED" if lead_rev else "NOT_OBSERVED","leads":[{"id":k,**v} for k,v in sorted(leads.items(),key=lambda item:(-item[1]["score"],item[0]))],"deal_actions":actions,"stages":stages if rev else None,"cash_received":cash,"offer_bookings":vision["offer_bookings"] if vision else None,"offer_booking_breakdown":vision["offer_booking_breakdown"] if vision else None,"vision_attribution":vision,"project_cost_inr":None,"budget_target_inr":BUDGET_TARGET_INR,"send_authorized":False})
 
-BUDGET_TARGET_INR = 500
+BUDGET_TARGET_INR = 300
 BUDGET_HARD_STOP_PCT = 90
-BUDGET_HARD_STOP_INR = 450
+BUDGET_HARD_STOP_INR = BUDGET_TARGET_INR * BUDGET_HARD_STOP_PCT // 100
 BUDGET_TARGET_MILLIPAISE = BUDGET_TARGET_INR * 100_000
 BUDGET_HARD_STOP_MILLIPAISE = BUDGET_HARD_STOP_INR * 100_000
 
@@ -1572,7 +1572,7 @@ def autonomy_spend_summary(now, records):
             "gemini_free_tier": 0.0,
             "cost_explorer": round(ce_mp / 100_000, 2),
         },
-        "scope": "Deterministic token/invocation metering against INR 500 target (90% = INR 450 hard stop for paid AI calls); not an AWS billing cap.",
+        "scope": "Deterministic token/invocation metering against INR 300 target (90% = INR 270 hard stop for paid AI calls); not an AWS billing cap.",
     }
 
 def autonomy_spend_load(table, key, now):
@@ -3508,10 +3508,9 @@ def handler(event, context):
             if not reserve(table,key,now):
                 return reply(429,{"error":"Chat allowance reached"})
             now_ist = datetime.fromtimestamp(now,IST)
-            if os.environ.get("AUTONOMY_BUDGET_GUARD_ENABLED") == "true":
-                allowed_ai, _ = autonomy_spend_allows_paid_ai(table,key,now_ist)
-                if not allowed_ai:
-                    return reply(429,{"error":"Monthly INR 500 budget 90% hard stop active for paid AI calls"})
+            allowed_ai, _ = autonomy_spend_allows_paid_ai(table,key,now_ist)
+            if not allowed_ai:
+                return reply(429,{"error":"Monthly INR 300 budget 90% hard stop active for paid AI calls"})
             snapshot["r5"]=r5_assistant_summary(table,key)
             messages = history[-10:] + [{"role":"user","content":msg.strip()}]
             result = boto3.client("bedrock-runtime", config=Config(retries={"total_max_attempts":1})).converse(
