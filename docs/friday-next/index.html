@@ -508,6 +508,12 @@ function renderR12ExecutedLane(lane){
   return
  }
  const summary=analyticsCard('Private content lane',lane.state);summary.append(node('p',lane.scope),node('p','Final media: '+lane.final_media+' · publication not authorized','muted'));box.append(summary);
+ const reviews=lane.stages.find(s=>s.stage==='strategy')?.evidence?.output?.hook_review;
+ if(Array.isArray(reviews))for(const review of reviews){
+  const card=analyticsCard('Hook review',[review.channel,review.format,review.episode].join(' · '));
+  card.append(node('p',review.candidate_for_retest?'Candidate for retest: '+review.candidate_for_retest:'No clear candidate'),node('p',review.action));
+  box.append(card);
+ }
  const attention=lane.stages.filter(s=>['BLOCKED','REVIEW_REQUIRED','PILOT_ONLY'].includes(s.state));
  const review=analyticsCard('Release checks · '+lane.day,attention.length===1?'1 stage needs attention':attention.length+' stages need attention');
  for(const s of attention)review.append(node('p',s.owner+' · '+s.stage+' · '+s.state));

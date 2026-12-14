@@ -13,7 +13,12 @@ const fixture={state:'DRAFTS_READY',day:'2026-12-14',final_media:'UNVERIFIED',st
   {stage:'technical',owner:'Iron Man',state:'REVIEW_REQUIRED',evidence:{output:{required:['Check narration']}}},
   {stage:'distribution',owner:'Hawkeye',state:'DRAFT_READY',evidence:{output:{gate:'Owner approval required'}}}
 ]};
+fixture.stages.push({stage:'strategy',state:'COMPLETE',evidence:{output:{hook_review:[
+  {channel:'youtube',format:'short',episode:'ep01',candidate_for_retest:'question',action:'Review retention'}
+]}}});
 const result=run(fixture);
+assert.match(result,/Candidate for retest: question/);
+assert.match(result,/Review retention/);
 assert.match(result,/Release checks · 2026-12-14/);
 assert.match(result,/Iron Man · technical · REVIEW_REQUIRED/);
 assert.match(result,/Required: Check narration/);
