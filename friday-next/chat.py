@@ -1585,7 +1585,7 @@ def autonomy_spend_load(table, key, now, *, require_owner=False):
             row = table.get_item(Key={"pk": pk}, ConsistentRead=True).get("Item")
             if row is not None:
                 record = json.loads(row["data"])
-                if (record.get("month") != month or record.get("schema") != 1 or
+                if (record.get("month") != month or type(record.get("schema")) is not int or record["schema"] != 1 or
                         type(record.get("millipaise")) is not int or record["millipaise"] < 0):
                     raise ValueError("invalid owner spend meter")
                 recs.append(record)

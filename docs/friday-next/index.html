@@ -794,8 +794,10 @@ function mediaControls(draft,day,quality){
    if(!token||access!==token||!(Date.now()<ssoExpiry))return;
    const {channel,title,copy,cards,narration,visual_brief}=draft;
    if(![title,copy,visual_brief].every(x=>typeof x==='string'&&x.trim())||
-      ![cards,narration].every(xs=>Array.isArray(xs)&&xs.length===4&&xs.every(x=>typeof x==='string'&&x.trim()))){
-    status.textContent='Incomplete narration draft. Refresh assignments.';return
+      ![cards,narration].every(xs=>Array.isArray(xs)&&xs.length===4&&xs.every(x=>typeof x==='string'&&x.trim()&&Array.from(x).length<=300&&!/[\x00-\x1f]/.test(x)))||
+      cards.some(x=>x.trim().split(/\s+/).length>15)||
+      narration.some(x=>{const n=x.trim().split(/\s+/).length;return n<6||n>35})){
+    status.textContent='Check all four scenes. Use up to 15 words per card and 6–35 words per narration, each within 300 characters.';return
    }
    const payload=JSON.stringify({channel,title,copy,cards,narration,visual_brief});
    localMediaDownload(new Blob([payload],{type:'application/json'}),filename);

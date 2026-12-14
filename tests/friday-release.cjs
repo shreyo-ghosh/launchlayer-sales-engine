@@ -62,6 +62,10 @@ const button=(quality,d=draft)=>context.mediaControls(d,'2026-12-14',quality).ch
 assert.equal(button('REVISE'),undefined);
 assert.equal(button('PASS',{...draft,channel:'LinkedIn'}),undefined);
 button('PASS',{...draft,narration:[]}).onclick();
+for(const line of ['too short','word '.repeat(36),'one two three four five six\n','one two three four five '+'x'.repeat(300)]){
+  button('PASS',{...draft,narration:Array(4).fill(line)}).onclick();
+}
+button('PASS',{...draft,cards:Array(4).fill('word '.repeat(16))}).onclick();
 const download=button('PASS');
 context.access='other';download.onclick();
 context.access='current';context.ssoExpiry=0;download.onclick();
