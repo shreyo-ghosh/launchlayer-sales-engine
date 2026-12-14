@@ -425,7 +425,14 @@ def _budget_allows_ai_ca(table,now,est_mp=1200):
     ist=now.astimezone(IST);month=ist.strftime("%Y-%m")
     try:
         row=table.get_item(Key={"pk":"nickfury#autonomy#spend-v1#"+month},ConsistentRead=True).get("Item")
-        actual=int(json.loads(row["data"]).get("millipaise",0)) if row and row.get("data") else 0
+        # Only an absent monthly row means no recorded spend.
+        actual=0
+        if row is not None:
+            meter=json.loads(row["data"])
+            actual=meter["millipaise"]
+            if (type(meter.get("schema")) is not int or meter["schema"]!=1 or
+                    meter.get("month")!=month or type(actual) is not int or actual<0):
+                raise ValueError("invalid specialist spend meter")
     except Exception:
         return False
     days=calendar.monthrange(ist.year,ist.month)[1]
