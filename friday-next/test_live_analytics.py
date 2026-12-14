@@ -580,9 +580,8 @@ class EntryPointAndContractTests(unittest.TestCase):
         self.assertEqual(len(scripts), 1)
         node = shutil.which("node")
         if node:
-            path = Path(os.environ.get("TMPDIR", "/tmp")) / "friday-analytics-check.js"
-            path.write_text(scripts[0])
-            self.assertEqual(subprocess.run([node, "--check", str(path)], capture_output=True).returncode, 0)
+            result = subprocess.run([node, "--check", "-"], input=scripts[0], encoding="utf-8", capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr[-2000:])
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_panel_renders_backend_payload(self):
@@ -613,7 +612,7 @@ for(const payload of PAYLOADS){renderAnalytics(payload);
 for(const bad of ['undefined','NaN'])if(all.includes(bad))throw Error('render '+bad+': '+all.slice(Math.max(0,all.indexOf(bad)-200),all.indexOf(bad)+50));if(!all.includes('Manual snapshot')||!all.includes('Not connected'))throw Error('render badges');
 console.log('RENDER_OK');
 """.replace("PAYLOADS", json.dumps([payload, empty]))
-        result = subprocess.run([shutil.which("node"), "-e", harness], capture_output=True, text=True)
+        result = subprocess.run([shutil.which("node"), "-"], input=harness, capture_output=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
         self.assertIn("RENDER_OK", result.stdout)
 

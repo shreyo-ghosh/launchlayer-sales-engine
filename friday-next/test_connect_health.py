@@ -132,6 +132,7 @@ class WindowsAcl(unittest.TestCase):
         self.assertEqual(fake.cmds[0][1:3], ["sts", "get-caller-identity"])
 
 
+@unittest.skipUnless(os.name == "posix", "POSIX file modes. Windows ACLs covered by WindowsAcl")
 class PosixPrivateFiles(unittest.TestCase):
     def test_lock_down_sets_and_verifies_modes(self):
         with tempfile.TemporaryDirectory() as d:
