@@ -7,7 +7,11 @@ import hashlib
 import json
 import subprocess
 import textwrap
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "thor"))
+import final_media_review as thor
 
 FONT="/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
@@ -25,15 +29,15 @@ def probe(path):
     streams=info["streams"]
     v=[x for x in streams if x["codec_type"]=="video"];a=[x for x in streams if x["codec_type"]=="audio"]
     dur=float(info["format"]["duration"])
-    if len(v)!=1 or len(a)!=1 or v[0]["codec_name"]!="h264" or a[0]["codec_name"]!="aac" or (v[0]["width"],v[0]["height"])!=(720,1280) or not 4<=dur<=60:
+    if len(v)!=1 or len(a)!=1 or v[0]["codec_name"]!="h264" or a[0]["codec_name"]!="aac" or (v[0]["width"],v[0]["height"])!=(1080,1920) or not 15<=dur<=60:
         raise ValueError("rendered media outside required format")
-    if not 4<=float(a[0].get("duration",0))<=60:raise ValueError("missing narration duration")
+    if not 15<=float(a[0].get("duration",0))<=60:raise ValueError("missing narration duration")
     # Decode all streams to catch corrupt payloads and measure actual audio energy.
     result=subprocess.run(["ffmpeg","-nostdin","-v","info","-xerror","-i",str(path),"-af","volumedetect","-f","null","-"],capture_output=True,check=True,timeout=90)
     import re
     levels=re.findall(rb"mean_volume: (-?\d+(?:\.\d+)?) dB",result.stderr)
     if not levels or not -50<=float(levels[-1])<=0:raise ValueError("narration silent or invalid")
-    return {"duration_seconds":round(dur,3),"width":720,"height":1280,"video":"h264","audio":"aac","mean_audio_db":float(levels[-1]),"decode_verified":True}
+    return {"duration_seconds":round(dur,3),"width":1080,"height":1920,"video":"h264","audio":"aac","mean_audio_db":float(levels[-1]),"decode_verified":True}
 
 def validate(d):
     if not isinstance(d,dict) or d.get("channel") not in ("Instagram","YouTube"):raise ValueError("vertical channel required")
@@ -57,14 +61,15 @@ def render(draft,out):
         call(["espeak-ng","-v","en","-s","155","-f",str(voice),"-w",str(wav)])
         seconds=float(json.loads(call(["ffprobe","-v","error","-show_format","-of","json",str(wav)]))["format"]["duration"])
         if not 1<=seconds<=20:raise ValueError("narration length")
-        filters=f"drawtext=fontfile={FONT}:text=LAUNCHLAYER / FIELD NOTES:fontsize=27:fontcolor=0x73f4d3:x=48:y=95,drawtext=fontfile={FONT}:textfile=card{n}.txt:expansion=none:fontsize=42:fontcolor=white:line_spacing=18:x=48:y=(h-th)/2,drawtext=fontfile={FONT}:text={n}/4:fontsize=28:fontcolor=0x73f4d3:x=48:y=1140"
-        subprocess.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","color=c=0x071623:s=720x1280:r=25","-i",wav.name,"-vf",filters,"-af","apad","-t",str(seconds+0.4),"-c:v","libx264","-threads","2","-preset","veryfast","-pix_fmt","yuv420p","-c:a","aac","-ar","44100","-ac","1","-movflags","+faststart",segment.name],cwd=out,check=True,timeout=90,capture_output=True)
+        filters=f"drawtext=fontfile={FONT}:text=LAUNCHLAYER / FIELD NOTES:fontsize=40:fontcolor=0x73f4d3:x=72:y=142,drawtext=fontfile={FONT}:textfile=card{n}.txt:expansion=none:fontsize=63:fontcolor=white:line_spacing=27:x=72:y=(h-th)/2,drawtext=fontfile={FONT}:text={n}/4:fontsize=42:fontcolor=0x73f4d3:x=72:y=1710"
+        subprocess.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","color=c=0x071623:s=1080x1920:r=25","-i",wav.name,"-vf",filters,"-af","apad","-t",str(max(3.85, seconds+0.4)),"-c:v","libx264","-threads","2","-preset","veryfast","-pix_fmt","yuv420p","-c:a","aac","-ar","48000","-ac","2","-movflags","+faststart",segment.name],cwd=out,check=True,timeout=90,capture_output=True)
         segments.append(segment)
     manifest=out/"concat.txt";manifest.write_text("".join("file '"+p.name+"'\n" for p in segments))
     target=out/"video.mp4"
-    subprocess.run(["ffmpeg","-nostdin","-v","error","-f","concat","-safe","1","-i",manifest.name,"-c","copy","-movflags","+faststart",target.name],cwd=out,check=True,timeout=90,capture_output=True)
+    subprocess.run(["ffmpeg","-nostdin","-v","error","-f","concat","-safe","1","-i",manifest.name,"-c:v","copy","-af","loudnorm=I=-14:TP=-2.5:LRA=11","-ar","48000","-ac","2","-c:a","aac","-b:a","192k","-movflags","+faststart",target.name],cwd=out,check=True,timeout=90,capture_output=True)
     facts=probe(target)
-    result={"draft_sha256":digest(d),"media_sha256":sha(target),"channel":d["channel"],"format":facts,"state":"RENDERED_REVIEW_REQUIRED","publication_authorized":False}
+    packet=thor.inspect(target,"short")
+    result={"technical_review":packet,"draft_sha256":digest(d),"media_sha256":packet["media_sha256"],"channel":d["channel"],"format":facts,"state":"RENDERED_REVIEW_REQUIRED" if packet["machine_pass"] else "REVISE","publication_authorized":False}
     (out/"manifest.json").write_text(json.dumps(result,indent=2)+"\n")
     # Preserve only final video and manifest in private output.
     for p in out.iterdir():
@@ -77,4 +82,5 @@ def main():
     if source.stat().st_size>100_000:raise SystemExit("input too large")
     result=render(json.loads(source.read_text()),a.output)
     print(json.dumps(result,indent=2))
+    if result["state"]=="REVISE":raise SystemExit(2)
 if __name__=="__main__":main()
