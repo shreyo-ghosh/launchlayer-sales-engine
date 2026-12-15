@@ -1242,9 +1242,9 @@ def r5_business_operation(table,key,body,now):
     vision=r5_latest_vision(table,now)
     return reply(200,{"state":"OBSERVED" if rev else "NOT_MIGRATED","lead_state":"OBSERVED" if lead_rev else "NOT_OBSERVED","leads":[{"id":k,**v} for k,v in sorted(leads.items(),key=lambda item:(-item[1]["score"],item[0]))],"deal_actions":actions,"stages":stages if rev else None,"cash_received":cash,"offer_bookings":vision["offer_bookings"] if vision else None,"offer_booking_breakdown":vision["offer_booking_breakdown"] if vision else None,"vision_attribution":vision,"project_cost_inr":None,"budget_target_inr":BUDGET_TARGET_INR,"send_authorized":False})
 
-BUDGET_TARGET_INR = 500
+BUDGET_TARGET_INR = 300
 BUDGET_HARD_STOP_PCT = 90
-BUDGET_HARD_STOP_INR = 450
+BUDGET_HARD_STOP_INR = BUDGET_TARGET_INR * BUDGET_HARD_STOP_PCT // 100
 BUDGET_TARGET_MILLIPAISE = BUDGET_TARGET_INR * 100_000
 BUDGET_HARD_STOP_MILLIPAISE = BUDGET_HARD_STOP_INR * 100_000
 
@@ -1572,13 +1572,24 @@ def autonomy_spend_summary(now, records):
             "gemini_free_tier": 0.0,
             "cost_explorer": round(ce_mp / 100_000, 2),
         },
-        "scope": "Deterministic token/invocation metering against INR 500 target (90% = INR 450 hard stop for paid AI calls); not an AWS billing cap.",
+        "scope": "Deterministic token/invocation metering against INR 300 target (90% = INR 270 hard stop for paid AI calls); not an AWS billing cap.",
     }
 
-def autonomy_spend_load(table, key, now):
+def autonomy_spend_load(table, key, now, *, require_owner=False):
     month = now.astimezone(IST).strftime("%Y-%m")
     recs = []
     for pk in (key + "#autonomy-spend-v1#" + month, "nickfury#autonomy#spend-v1#" + month):
+        # FRIDAY can always read its own partition. Shared Fury rows are
+        # optional under the existing LeadingKeys restriction.
+        if require_owner and pk.startswith(key + "#"):
+            row = table.get_item(Key={"pk": pk}, ConsistentRead=True).get("Item")
+            if row is not None:
+                record = json.loads(row["data"])
+                if (record.get("month") != month or type(record.get("schema")) is not int or record["schema"] != 1 or
+                        type(record.get("millipaise")) is not int or record["millipaise"] < 0):
+                    raise ValueError("invalid owner spend meter")
+                recs.append(record)
+            continue
         row = _autonomy_safe_get(table, pk)
         if row and row.get("data"):
             try: recs.append(json.loads(row["data"]))
@@ -1614,7 +1625,10 @@ def autonomy_spend_record(table, prefix, now, *, lambda_invocations=0, ddb_reads
 
 def autonomy_spend_allows_paid_ai(table, key, now, *, estimated_bedrock_in=1500, estimated_bedrock_out=450):
     import calendar
-    summary = autonomy_spend_load(table, key, now)
+    try:
+        summary = autonomy_spend_load(table, key, now, require_owner=True)
+    except Exception:
+        return False, {"state": "METER_UNAVAILABLE"}
     est_mp = autonomy_estimate_millipaise(bedrock_in=estimated_bedrock_in, bedrock_out=estimated_bedrock_out)
     ist_now = now.astimezone(IST)
     days_in_month = calendar.monthrange(ist_now.year, ist_now.month)[1]
@@ -2799,6 +2813,7 @@ def r12_lane_build(command,progress,now):
           {"progress":progress,"feedback":command.get("feedback"),"campaign_measurement":command.get("campaign_measurement")})
     pilot=command.get("pilot_path")=="launchlayer-operations/incident-lab/ep01" and topic in ("Docker and networking","Docker and networking (unverified pilot)")
     strategy={"topic":topic,"experiment":command.get("experiment"),"market_evidence":backed,"pilot":pilot}
+    strategy["hook_review"]=(command.get("campaign_measurement") or {}).get("hook_review",[])
     stage("strategy","COMPLETE" if backed else "PILOT_ONLY",strategy,("research","measurement"))
     pack=r12_production_pack(topic)
     if pack:
@@ -2865,10 +2880,25 @@ def r12_lane_execute(table,key,now):
     if research.get("state") not in ("OBSERVED","PARTIAL"):return {"state":"WAITING_RESEARCH"}
     pk=key+"#r12-content-execution#"+day
     prior=r12_lane_cached(table,key,now)
-    if prior.get("state")!="NOT_RUN":return prior
+    # Only this deterministic, cached draft builder can reclaim a lease.
+    # The 60s lease exceeds the Lambda's 25s timeout. Legacy locks stay closed.
+    attempt=1
+    claim={"ConditionExpression":"attribute_not_exists(pk)"}
+    if prior.get("state")=="RUNNING_OR_UNCERTAIN":
+        row=table.get_item(Key={"pk":pk},ConsistentRead=True).get("Item") or {}
+        lease=row.get("lease_until")
+        if (row.get("status")!="RUNNING" or row.get("attempt")!=1 or
+                not str(lease).isdigit() or not 0<int(lease)<=int(now.timestamp())):
+            return prior
+        attempt=2
+        claim={"ConditionExpression":"#s=:s AND #a=:first AND lease_until=:lease",
+               "ExpressionAttributeNames":{"#s":"status","#a":"attempt"},
+               "ExpressionAttributeValues":{":s":"RUNNING",":first":1,":lease":lease}}
+    elif prior.get("state")!="NOT_RUN":return prior
     expires=int((now+timedelta(days=45)).timestamp())
     try:
-        table.put_item(Item={"pk":pk,"status":"RUNNING","data":"{}","expires":expires},ConditionExpression="attribute_not_exists(pk)")
+        table.put_item(Item={"pk":pk,"status":"RUNNING","data":"{}","expires":expires,
+                             "attempt":attempt,"lease_until":int(now.timestamp())+60},**claim)
     except ClientError as exc:
         if exc.response["Error"]["Code"]!="ConditionalCheckFailedException":raise
         return {"state":"RUNNING_OR_UNCERTAIN"}
@@ -2882,8 +2912,9 @@ def r12_lane_execute(table,key,now):
         status="COMPLETE"
     except Exception:
         result={"state":"FAILED"};status="FAILED"
-    table.put_item(Item={"pk":pk,"status":status,"data":json.dumps(result,ensure_ascii=False),"expires":expires},
-                   ConditionExpression="#s=:s",ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues={":s":"RUNNING"})
+    table.put_item(Item={"pk":pk,"status":status,"data":json.dumps(result,ensure_ascii=False),"expires":expires,"attempt":attempt},
+                   ConditionExpression="#s=:s AND #a=:attempt",ExpressionAttributeNames={"#s":"status","#a":"attempt"},
+                   ExpressionAttributeValues={":s":"RUNNING",":attempt":attempt})
     return result
 
 
@@ -3080,9 +3111,27 @@ def r12_campaign_report(posts,plans,now):
         items.append({"post":post,"checkpoints":{str(k):v for k,v in checkpoints.items()},"state":"OBSERVED" if checkpoints else "WAITING_MATCHED_CHECKPOINT"})
     from statistics import median
     comparisons=[]
+    hook_review=[]
     for ch,formats in R12_CAMPAIGN_FORMATS.items():
         for fmt in formats:
             for episode in ("ep01","ep02","ep03","ep04","ep05"):
+                paired={k:{} for k in R12_CAMPAIGN_VARIANTS[:2]}
+                for item in items:
+                    p=item["post"]
+                    if (p["channel"],p["format"],p["episode"])!=(ch,fmt,episode) or p["variant"] not in paired:continue
+                    views=tuple(item["checkpoints"].get(h,{}).get("metrics",{}).get("views") for h in ("24","72"))
+                    if all(type(v) is int for v in views):
+                        paired[p["variant"]][p["post_id"]]=views
+                if all(len(group)>=3 for group in paired.values()):
+                    medians={k:[median(pair[i] for pair in group.values()) for i in (0,1)] for k,group in paired.items()}
+                    first,second=paired
+                    delta=[a-b for a,b in zip(medians[first],medians[second])]
+                    candidate=first if min(delta)>0 else second if max(delta)<0 else None
+                    hook_review.append({"channel":ch,"format":fmt,"episode":episode,
+                        "paired_posts":{k:len(group) for k,group in paired.items()},
+                        "median_views_24h_72h":medians,"candidate_for_retest":candidate,
+                        "action":"Review native retention before a controlled retest." if candidate else "Tied or mixed results. Keep both hooks in rotation for review.",
+                        "state":"DESCRIPTIVE_ONLY","publish_authorized":False})
                 for h in ("24","72"):
                     groups={k:[] for k in R12_CAMPAIGN_VARIANTS[:2]}
                     for item in items:
@@ -3102,7 +3151,7 @@ def r12_campaign_report(posts,plans,now):
         totals[h]={"observed_views":sum(known) if known else None,"observed_posts":len(known),"registered_posts":len(values),
                    "complete":bool(values) and len(known)==len(values)}
     return {"state":"OBSERVED" if any(x["checkpoints"] for x in items) else "NO_MATCHED_CHECKPOINTS" if items else "NO_REGISTERED_POSTS",
-            "posts":items,"comparisons":comparisons,"short_reel_views_by_age":totals,
+            "posts":items,"comparisons":comparisons,"short_reel_views_by_age":totals,"hook_review":hook_review,
             "next_action":"Review descriptive same-episode comparisons and native retention." if comparisons else "Register actual published posts and collect more comparable observations; do not rank a winner from sparse data.",
             "scope":"Owner-confirmed campaign membership and format; native matching by ID and publication timestamp. Nearest available 24–30h or 72–78h checkpoints only. Missing values are unknown; no causal attribution, unique audience or assumed CTR/retention.",
             "publish_authorized":False}
@@ -3473,10 +3522,11 @@ def handler(event, context):
             if not reserve(table,key,now):
                 return reply(429,{"error":"Chat allowance reached"})
             now_ist = datetime.fromtimestamp(now,IST)
-            if os.environ.get("AUTONOMY_BUDGET_GUARD_ENABLED") == "true":
-                allowed_ai, _ = autonomy_spend_allows_paid_ai(table,key,now_ist)
-                if not allowed_ai:
-                    return reply(429,{"error":"Monthly INR 500 budget 90% hard stop active for paid AI calls"})
+            allowed_ai, meter = autonomy_spend_allows_paid_ai(table,key,now_ist)
+            if meter.get("state")=="METER_UNAVAILABLE":
+                return reply(503,{"error":"Spend meter unavailable. Paid chat paused."})
+            if not allowed_ai:
+                return reply(429,{"error":"Monthly INR 300 budget 90% hard stop active for paid AI calls"})
             snapshot["r5"]=r5_assistant_summary(table,key)
             messages = history[-10:] + [{"role":"user","content":msg.strip()}]
             result = boto3.client("bedrock-runtime", config=Config(retries={"total_max_attempts":1})).converse(

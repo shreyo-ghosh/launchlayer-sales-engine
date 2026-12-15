@@ -85,3 +85,21 @@ class OptimizationTests(unittest.TestCase):
         self.assertEqual(len(r["comparisons"]),1)
         self.assertEqual(r["comparisons"][0]["state"],"DESCRIPTIVE_ONLY")
         self.assertEqual(r["comparisons"][0]["sample_counts"],{"FAILURE_FIRST":3,"EXPLANATION_FIRST":3})
+        self.assertEqual(r["hook_review"],[])
+
+    def test_paired_hook_review_requires_consistent_direction_and_same_posts(self):
+        ps=[post("abcdefghij"+str(i),"FAILURE_FIRST" if i<4 else "EXPLANATION_FIRST") for i in range(8)]
+        later=NOW+timedelta(hours=48)
+        def report(late_first,offset=0):
+            samples=[plan([(p,10) for p in ps[:3]]),plan([(p,20) for p in ps[4:7]]),
+                     plan([(p,late_first) for p in ps[offset:offset+3]],later),
+                     plan([(p,50) for p in ps[4:7]],later)]
+            return chat.r12_campaign_report({p["post_id"]:p for p in ps},samples,later)
+        review=report(30)["hook_review"][0]
+        self.assertEqual(review["candidate_for_retest"],"EXPLANATION_FIRST")
+        self.assertFalse(review["publish_authorized"])
+        for value in (50,60):
+            self.assertIsNone(report(value)["hook_review"][0]["candidate_for_retest"])
+        shifted=report(30,1)
+        self.assertEqual(len(shifted["comparisons"]),2)
+        self.assertEqual(shifted["hook_review"],[])

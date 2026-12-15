@@ -19,6 +19,7 @@ FEEDS = {
     "AWS announcements": "https://aws.amazon.com/about-aws/whats-new/recent/feed/",
     "Kubernetes blog": "https://kubernetes.io/feed.xml",
 }
+PUBLISHERS = {"Last Week in AWS": "https://www.lastweekinaws.com/blog/feed.xml"}
 BUYER_TERMS = ("looking for", "seeking", "need a", "need an", "hire", "hiring")
 SERVICE_TERMS = ("consultant", "consulting", "contractor", "freelance", "agency", "subcontract")
 
@@ -67,11 +68,14 @@ def parse_dev(row,tag,now):
     return {"title":title,"topic":topic,"source":"DEV Community","url":url,"posted":posted.isoformat(),
             "type":"discussion","reactions":reactions,"comments":comments,"score":reactions+2*comments}
 
-def official_feed(name,url,now):
+def public_feed(name,url,now):
+    publisher=name in PUBLISHERS
     raw=get(url)
     if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
         raise ValueError("unsafe XML")
     root=ET.fromstring(raw)
+    if publisher and root.find("channel") is None:
+        raise ValueError("expected RSS channel")
     items=[]
     host=urlsplit(url).hostname
     for node in root.findall(".//item")[:50]:
@@ -82,11 +86,16 @@ def official_feed(name,url,now):
             parts=urlsplit(link)
             if posted.utcoffset() is None or not 0<=(now-posted).total_seconds()<=7*86400:
                 continue
-            if parts.scheme!="https" or parts.hostname!=host or parts.username or not 5<=len(title)<=240:
+            if parts.scheme!="https" or parts.netloc.lower()!=host or not 5<=len(title)<=240:
+                continue
+            if publisher and (not parts.path.startswith("/blog/") or len(link)>1024 or parts.query or parts.fragment):
                 continue
         except (TypeError,ValueError):
             continue
-        # Provider announcements are evidence of news, not popularity.
+        if publisher:
+            items.append({"title":title,"source":name,"url":link,"posted":posted.astimezone(timezone.utc).isoformat(),
+                          "type":"publisher_commentary","topic":matching_topic(title) or "AWS"})
+            continue
         items.append({"title":title,"source":name,"url":link,"posted":posted.isoformat(),
                       "type":"official_update","topic":"AWS" if name.startswith("AWS") else "Kubernetes"})
     return items[:10]
@@ -120,9 +129,10 @@ def parse_hit(h,now,buyer=False):
         return None
     return dict(entry,type="discussion",points=points,comments=comments,score=points+2*comments)
 
-def research(now,search=hn,feed=official_feed,dev=dev_articles):
+def research(now,search=hn,feed=public_feed,dev=dev_articles):
     jobs=[("discussion:"+t,lambda t=t:search(t,now)) for t in TOPICS]
     jobs += [("official:"+n,lambda n=n,u=u:feed(n,u,now)) for n,u in FEEDS.items()]
+    jobs += [("publisher:"+n,lambda n=n,u=u:feed(n,u,now)) for n,u in PUBLISHERS.items()]
     jobs += [("buyer:"+t,lambda t=t:search(t,now,True)) for t in ("DevOps","AWS","Kubernetes","Terraform","FinOps")]
     jobs += [("dev:"+t,lambda t=t:dev(t,now)) for t in DEV_TAGS]
     def fetch(job):
@@ -136,10 +146,13 @@ def research(now,search=hn,feed=official_feed,dev=dev_articles):
             return name,[],False
     with ThreadPoolExecutor(max_workers=8) as pool:
         results=list(pool.map(fetch,jobs))
-    discussions={};dev_discussions={};updates={};buyers={};coverage={}
+    discussions={};dev_discussions={};updates={};buyers={};coverage={};commentary={}
     for name,rows,ok in results:
         coverage[name]="OK" if ok else "UNAVAILABLE"
         for row in rows:
+            if name.startswith("publisher:"):
+                commentary[row["url"]]=row
+                continue
             if name.startswith("official:"):
                 updates[row["url"]]=row
                 continue
@@ -159,6 +172,7 @@ def research(now,search=hn,feed=official_feed,dev=dev_articles):
     news=sorted(updates.values(),key=lambda x:x["posted"],reverse=True)[:8]
     candidates=sorted(buyers.values(),key=lambda x:x["posted"],reverse=True)[:10]
     return {"observed_at":now.isoformat(),"window_days":7,"discussions":ranked,"official_updates":news,
+            "publisher_commentary":sorted(commentary.values(),key=lambda x:x["posted"],reverse=True)[:5],
             "buyer_candidates":candidates,"coverage":coverage,
             "ranking":"HN points or DEV reactions + 2 × comments, ranked within platform and interleaved; not cross-platform popularity",
             "buyer_scope":"Public Ask HN titles only; no confirmed buyer, budget or available contract",
@@ -362,6 +376,7 @@ def run(table,day,now,researcher=research,clock=lambda:datetime.now(IST)):
                    ConditionExpression="#s = :s",ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues={":s":"RUNNING"})
     return {"status":result["status"],"day":day,"discussions":len(result.get("report",{}).get("discussions",[])),
             "official_updates":len(result.get("report",{}).get("official_updates",[])),
+            "publisher_commentary":len(result.get("report",{}).get("publisher_commentary",[])),
             "buyer_candidates":len(result.get("report",{}).get("buyer_candidates",[]))}
 
 def handler(event,context):

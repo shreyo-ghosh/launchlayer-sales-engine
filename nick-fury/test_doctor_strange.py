@@ -43,6 +43,18 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(d.run(table,DAY,START,lambda:END,model)["status"],"COMPLETE")
         self.assertEqual(d.run(table,DAY,START,lambda:END,model)["status"],"ALREADY_CLAIMED")
         model.assert_called_once()
+    def test_rejected_attempt_is_metered_and_blocker_is_safe(self):
+        for model,expected in [
+            (lambda s,h:dict(reasoner(s,h),cta="x"*160+"?"),"Strategy blocked: invalid strategy text"),
+            (Mock(side_effect=ValueError("private text")),"Strategy blocked: invalid input or output"),
+            (Mock(side_effect=PermissionError("private text")),"Strategy permission denied")]:
+            table,_=setup()
+            self.assertEqual(d.run(table,DAY,START,lambda:END,model)["status"],"BLOCKED")
+            row=json.loads(table.rows["nickfury#result#"+DAY+"#strategy"]["data"])
+            self.assertEqual(row["reason"],expected)
+            meter=json.loads(table.rows["nickfury#autonomy#spend-v1#"+DAY[:7]]["data"])
+            self.assertEqual(meter["bedrock_calls"],1)
+
     def test_invalid_model_output_blocks(self):
         for update in ({"signal_index":999},{"history_indices":[0]},{"cta":"We guarantee 50% savings?"},{"channel_directions":{}}):
             table,plan=setup()

@@ -348,7 +348,7 @@ TECH_FAQ=(
     (re.compile(r"\b(ci/cd|oidc|github actions|iam role)\b",re.I),
      "For CI/CD security, use short-lived OIDC federation instead of static IAM keys and scope deployment roles to specific repository branches."),
 )
-BUDGET_HARD_STOP_MP=45_000_000
+BUDGET_HARD_STOP_MP=27_000_000
 
 def _redact(text):
     return re.sub(r"(?i)\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|\+?\d[\d ()-]{7,}\d","[redacted]"," ".join(str(text).split()))[:300]
@@ -425,9 +425,16 @@ def _budget_allows_ai_ca(table,now,est_mp=1200):
     ist=now.astimezone(IST);month=ist.strftime("%Y-%m")
     try:
         row=table.get_item(Key={"pk":"nickfury#autonomy#spend-v1#"+month},ConsistentRead=True).get("Item")
-        actual=int(json.loads(row["data"]).get("millipaise",0)) if row and row.get("data") else 0
-    except Exception:
+        # Only an absent monthly row means no recorded spend.
         actual=0
+        if row is not None:
+            meter=json.loads(row["data"])
+            actual=meter["millipaise"]
+            if (type(meter.get("schema")) is not int or meter["schema"]!=1 or
+                    meter.get("month")!=month or type(actual) is not int or actual<0):
+                raise ValueError("invalid specialist spend meter")
+    except Exception:
+        return False
     days=calendar.monthrange(ist.year,ist.month)[1]
     after=actual+est_mp
     proj=max(after,(after*days)//max(ist.day,7))

@@ -15,7 +15,7 @@ IST=timezone(timedelta(hours=5,minutes=30))
 MODEL="apac.amazon.nova-micro-v1:0"
 TTL=45*86400
 CHANNELS=("LinkedIn","Instagram","YouTube")
-BUDGET_HARD_STOP_MP=45_000_000
+BUDGET_HARD_STOP_MP=27_000_000
 
 def _autonomy_allows_ai(table,now,est_mp=3000):
     import calendar
@@ -28,14 +28,21 @@ def _autonomy_allows_ai(table,now,est_mp=3000):
         pass
     try:
         row=table.get_item(Key={"pk":"nickfury#autonomy#spend-v1#"+month},ConsistentRead=True).get("Item")
-        actual=int(json.loads(row["data"]).get("millipaise",0)) if row and row.get("data") else 0
-    except Exception:
+        # Only an absent monthly row means no recorded spend.
         actual=0
+        if row is not None:
+            meter=json.loads(row["data"])
+            actual=meter["millipaise"]
+            if (type(meter.get("schema")) is not int or meter["schema"]!=1 or
+                    meter.get("month")!=month or type(actual) is not int or actual<0):
+                raise ValueError("invalid specialist spend meter")
+    except Exception:
+        return False,"Spend meter unavailable"
     days=calendar.monthrange(ist.year,ist.month)[1]
     after=actual+max(0,int(est_mp))
     proj=max(after,(after*days)//max(ist.day,7))
     if proj>=BUDGET_HARD_STOP_MP:
-        return False,"Monthly INR 500 budget 90% hard stop active"
+        return False,"Monthly INR 300 budget 90% hard stop active"
     return True,None
 
 def _autonomy_record_spend(table,now,*,bedrock_in=0,bedrock_out=0):

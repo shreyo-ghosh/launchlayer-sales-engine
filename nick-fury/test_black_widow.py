@@ -1,7 +1,7 @@
 import json
 import unittest
 from datetime import datetime
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from botocore.exceptions import ClientError
 import black_widow as b
 import manager as m
@@ -36,6 +36,31 @@ def search(topic,now,buyer=False):
             hit(3,"Kubernetes changes",age=8*86400),hit(4,"Unrelated discussion"),hit(5,"DevOps notes",points=2)]
 
 class ResearchTests(unittest.TestCase):
+    def test_publisher_isolated_from_trends_news_and_buyers(self):
+        def item(host,day="07"):
+            return (f"<item><title>Looking for an AWS consultant</title><link>https://{host}/blog/article/</link>"
+                    f"<pubDate>{day} Dec 2026 11:00:00 GMT</pubDate></item>")
+        host="www.lastweekinaws.com"
+        xml=("<rss><channel>"+item(host)*2+item("other.example")+item("user@"+host)
+             +item(host,"09")+item(host,"01")+"</channel></rss>").encode()
+        empty=lambda *args:[]
+        with patch.object(b,"get",side_effect=lambda url:xml if url in b.PUBLISHERS.values() else b"<rss/>"):
+            report=b.research(NOW,empty,dev=empty)
+        self.assertEqual(report["coverage"]["publisher:Last Week in AWS"],"OK")
+        row,=report["publisher_commentary"]
+        self.assertEqual(row["type"],"publisher_commentary")
+        self.assertEqual(row["source"],"Last Week in AWS")
+        for key in ("discussions","buyer_candidates","official_updates"):
+            self.assertEqual(report[key],[])
+        self.assertEqual(b.run(Table(),DAY,NOW,lambda now:report,lambda:DONE)["status"],"BLOCKED")
+
+    def test_bad_publisher_does_not_block_discussions(self):
+        with patch.object(b,"get",return_value=b"<html/>"):
+            report=b.research(NOW,search,dev=lambda *args:[])
+        self.assertEqual(report["coverage"]["publisher:Last Week in AWS"],"UNAVAILABLE")
+        self.assertEqual(report["publisher_commentary"],[])
+        self.assertTrue(report["discussions"])
+
     def test_rank_dedup_freshness_buyer_separation(self):
         result=b.research(NOW,search,lambda *args:[],lambda *args:[])
         self.assertEqual([x["title"] for x in result["discussions"]],["Terraform state practices","AWS cost monitoring lessons"])

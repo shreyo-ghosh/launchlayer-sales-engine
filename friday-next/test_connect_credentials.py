@@ -441,6 +441,7 @@ class Check(unittest.TestCase):
 
 
 class AwsCli(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "POSIX mode bits. Windows ACLs covered by WindowsAcl")
     def test_put_passes_secret_only_through_a_0600_file(self):
         seen = {}
 
@@ -467,6 +468,10 @@ class AwsCli(unittest.TestCase):
         seen = {}
 
         def fake_run(cmd, **kw):
+            if "--cli-input-json" not in cmd:
+                # Windows ACL checks run before the mock SSM request.
+                from test_connect_health import FakeWindows
+                return FakeWindows()(cmd, **kw)
             seen["path"] = cmd[cmd.index("--cli-input-json") + 1][len("file://"):]
             return SimpleNamespace(returncode=255, stdout="", stderr="ValidationException " + CAL_TOKEN)
         cc.REDACT.add(CAL_TOKEN)

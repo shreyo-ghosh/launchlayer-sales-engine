@@ -388,7 +388,7 @@ class AutonomySocialCommentsTests(unittest.TestCase):
         ds_now = datetime.fromisoformat(ds_day + "T08:00:00+05:30")
         t_ds.rows["nickfury#autonomy#spend-v1#2026-12"] = {
             "pk": "nickfury#autonomy#spend-v1#2026-12", "rev": 1,
-            "data": json.dumps({"schema": 1, "month": "2026-12", "millipaise": 20_000_000}),  # INR 200 on day 8 -> projects > INR 450
+            "data": json.dumps({"schema": 1, "month": "2026-12", "millipaise": 20_000_000}),  # INR 200 on day 8 -> projects > INR 270
         }
         m_ds = Mock(side_effect=ds_reasoner)
         r_ds = ds.run(t_ds, ds_day, ds_now, lambda: ds_now + timedelta(minutes=1), m_ds)
