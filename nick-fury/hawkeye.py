@@ -27,6 +27,48 @@ def digest(value):
 def valid_fp(value):
     return isinstance(value,str) and len(value)==64 and all(c in "0123456789abcdef" for c in value)
 
+
+def normalize_native_payload(asset):
+    """Keep only bounded, content-addressed metadata. No inline bytes or arbitrary URLs."""
+    n=asset.get("native_payload")
+    if n is None:
+        return None
+    if asset.get("channel") not in ("Instagram","YouTube") or asset.get("kind")!="video":
+        raise ValueError("native payload requires a video channel")
+    if not isinstance(n,dict) or set(n)!={"schema","publish_at","video","cover","title","copy","tags","synthetic_disclosure"} or n["schema"]!=1:
+        raise ValueError("invalid native payload schema")
+    try:
+        at=datetime.fromisoformat(n["publish_at"])
+    except (ValueError,TypeError):
+        raise ValueError("invalid native publication time")
+    if at.utcoffset() is None or at.second or at.microsecond or at.minute not in (0,30):
+        raise ValueError("native slot must align to half-hour scheduler")
+    local=at.astimezone(IST)
+    if not 7<=local.hour<=19 or (local.hour==19 and local.minute>30):
+        raise ValueError("native slot outside existing scheduler")
+    for name,maxbytes in (("video",12_000_000),("cover",2_000_000)):
+        ref=n[name]
+        if not isinstance(ref,dict) or set(ref)!={"sha256","bytes","version_id"}:
+            raise ValueError("invalid media reference")
+        sha=ref["sha256"]; version=ref["version_id"]
+        if not isinstance(sha,str) or len(sha)!=64 or any(c not in "0123456789abcdef" for c in sha):
+            raise ValueError("invalid media hash")
+        if type(ref["bytes"]) is not int or not 1<=ref["bytes"]<=maxbytes:
+            raise ValueError("media size exceeds native cap")
+        if not isinstance(version,str) or not 1<=len(version)<=1024 or version=="null":
+            raise ValueError("versioned private object required")
+    if not isinstance(n["title"],str) or not 1<=len(n["title"])<=95 or not isinstance(n["copy"],str) or not 1<=len(n["copy"])<=1900:
+        raise ValueError("invalid native metadata")
+    if not isinstance(n["tags"],list) or len(n["tags"])>20 or any(not isinstance(t,str) or not 1<=len(t)<=50 for t in n["tags"]) or len(",".join(n["tags"]))>450:
+        raise ValueError("invalid native tags")
+    if not isinstance(n["synthetic_disclosure"],str) or not 10<=len(n["synthetic_disclosure"])<=150:
+        raise ValueError("synthetic disclosure required")
+    if digest({"channel":asset["channel"],"kind":"video","native_payload":n})!=asset["fingerprint"]:
+        raise ValueError("native metadata not bound to approval fingerprint")
+    if asset.get("pepper_review")!=asset["fingerprint"]:
+        raise ValueError("Pepper review required")
+    return n
+
 def validate_approved_assets(assets):
     if not isinstance(assets,list) or len(assets)>200:
         raise ValueError("invalid assets list")
@@ -61,6 +103,9 @@ def validate_approved_assets(assets):
             item["thor_final_review"]=fp
             item["thor_score"]=ts
             item["thor_opening_review"]={"fingerprint":fp,"reviewer":"THOR","stage":"FINAL_MEDIA","critical_defects":False,"scores":{k:scores[k] for k in HOOK_RUBRIC}}
+        native=normalize_native_payload(asset)
+        if native is not None:
+            item.update(native_payload=native,pepper_review=fp,synthetic_media=True,synthetic_disclosure=native['synthetic_disclosure'])
         seen.add(fp)
         normalized.append(item)
     return normalized
@@ -515,6 +560,13 @@ def handler(event,context):
         return {"status":"REJECTED"}
     action=event.get("action")
     table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
+    if action=="hawkeye_stage_native_campaign":
+        if set(event)!={"action","day","assets","assets_sha256"}:
+            return {"status":"REJECTED"}
+        try:
+            return stage_native_campaign(table,event["day"],now,event["assets"],event["assets_sha256"])
+        except Exception as exc:
+            return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
     if action=="hawkeye_sync_approved_assets":
         if set(event)!={"action","day","assets","assets_sha256"}:
             return {"status":"REJECTED"}
@@ -571,6 +623,96 @@ def handler(event,context):
     print(json.dumps({"status":result.get("status"),"action":action}))
     return result
 
+
+
+NATIVE_CAMPAIGN_KEY="nickfury#delivery#native-campaign-v1"
+NATIVE_BUCKET="launchlayer-sales-dev-197517025619-ap-south-1"
+NATIVE_ACCOUNT="197517025619"
+NATIVE_PREFIX="hawkeye-campaign/"
+
+def stage_native_campaign(table,day,now,assets,assets_sha256):
+    if digest(assets)!=assets_sha256:
+        raise ValueError("campaign digest mismatch")
+    rows=validate_approved_assets(assets)
+    if not rows or len(rows)>40 or any("native_payload" not in a for a in rows):
+        raise ValueError("only fully reviewed native campaign assets")
+    slots={(a["channel"],datetime.fromisoformat(a["native_payload"]["publish_at"]).astimezone(IST).date()) for a in rows}
+    if len(slots)!=len(rows):
+        raise ValueError("one campaign asset per channel per day")
+    times=[datetime.fromisoformat(a["native_payload"]["publish_at"]) for a in rows]
+    data={"schema":1,"assets":rows,"assets_sha256":digest(rows),"staged_at":now.isoformat()}
+    raw=json.dumps(data,ensure_ascii=False)
+    if len(raw.encode())>160000:
+        raise ValueError("campaign exceeds ledger capacity")
+    old=table.get_item(Key={"pk":NATIVE_CAMPAIGN_KEY},ConsistentRead=True).get("Item",{})
+    if old:
+        prior=json.loads(old["data"])
+        if prior.get("assets_sha256")==data["assets_sha256"]:
+            return {"status":"STAGED","count":len(rows),"assets_sha256":data["assets_sha256"],"publication_authorized":False}
+        if any(datetime.fromisoformat(a["native_payload"]["publish_at"])+timedelta(hours=24)>now for a in prior["assets"]):
+            raise ValueError("existing campaign still active; reconcile first")
+        raise ValueError("prior campaign requires explicit reconciliation before replacement")
+    if min(times)<=now or max(times)>now+timedelta(days=14):
+        raise ValueError("campaign slot must be future within 14 days")
+    table.put_item(Item={"pk":NATIVE_CAMPAIGN_KEY,"data":raw,"expires":int(max(times).timestamp())+TTL},
+                   ConditionExpression="attribute_not_exists(pk)")
+    return {"status":"STAGED","count":len(rows),"assets_sha256":data["assets_sha256"],"publication_authorized":False}
+
+def native_campaign_assets(table,now):
+    row=table.get_item(Key={"pk":NATIVE_CAMPAIGN_KEY},ConsistentRead=True).get("Item",{})
+    if not row:
+        return None
+    data=json.loads(row["data"])
+    assets=validate_approved_assets(data["assets"])
+    if data.get("schema")!=1 or digest(assets)!=data.get("assets_sha256") or not assets:
+        raise ValueError("campaign integrity failed")
+    days=[datetime.fromisoformat(a["native_payload"]["publish_at"]).astimezone(IST).date() for a in assets]
+    if min(days)<=now.astimezone(IST).date()<=max(days):
+        return assets
+    return None
+
+def native_due(asset,now):
+    at=datetime.fromisoformat(asset["native_payload"]["publish_at"])
+    return timedelta(0)<=now-at<timedelta(minutes=30)
+
+def native_budget_ok(table,now):
+    try:
+        r=table.get_item(Key={"pk":BUDGET_CHECK_KEY},ConsistentRead=True).get("Item",{})
+        d=json.loads(r["data"]); obs=datetime.fromisoformat(d["observed_at"])
+        return d.get("schema")==1 and d.get("kind")=="budget_check" and d.get("budget_ok") is True and timedelta(0)<=now-obs<=timedelta(hours=24)
+    except (KeyError,TypeError,ValueError):
+        return False
+
+def native_object(s3,ref,extension):
+    key=NATIVE_PREFIX+ref["sha256"]+extension
+    args={"Bucket":NATIVE_BUCKET,"Key":key,"VersionId":ref["version_id"]}
+    obj=s3.get_object(**args,ExpectedBucketOwner=NATIVE_ACCOUNT)
+    if obj.get("ContentLength")!=ref["bytes"]:
+        raise ValueError("native media size mismatch")
+    body=obj["Body"]
+    try:
+        raw=body.read(ref["bytes"]+1)
+    finally:
+        body.close()
+    if len(raw)!=ref["bytes"] or hashlib.sha256(raw).hexdigest()!=ref["sha256"]:
+        raise ValueError("native media hash mismatch")
+    return raw,args
+
+def hydrate_native_asset(asset,s3):
+    import base64
+    n=normalize_native_payload(asset)
+    video,video_args=native_object(s3,n["video"],".mp4")
+    cover,cover_args=native_object(s3,n["cover"],".jpg")
+    if not cover.startswith(b"\xff\xd8"):
+        raise ValueError("JPEG cover required")
+    out=dict(asset,title=n["title"],copy=n["copy"],tags=n["tags"],synthetic_media=True,
+             synthetic_disclosure=n["synthetic_disclosure"])
+    if asset["channel"]=="YouTube":
+        out["video_bytes_b64"]=base64.b64encode(video).decode("ascii")
+    else:
+        out["media_url"]=s3.generate_presigned_url("get_object",Params=video_args,ExpiresIn=3600)
+        out["cover_url"]=s3.generate_presigned_url("get_object",Params=cover_args,ExpiresIn=3600)
+    return out
 
 YT_UPLOAD_URL="https://www.googleapis.com/upload/youtube/v3/videos?uploadType=multipart&part=snippet,status"
 YT_VIDEO_LIST="https://www.googleapis.com/youtube/v3/videos"
@@ -712,6 +854,7 @@ def _publish_youtube_official(ssm,asset,now,http_fn=_official_http):
             "title":str(asset.get("title","LaunchLayer Engineering Short"))[:95],
             "description":_with_disclosure(asset.get("copy",""),asset)[:4500],
             "categoryId":"28",
+            **({"tags":asset["tags"]} if asset.get("native_payload") else {}),
         },
         "status":{
             "privacyStatus":asset.get("privacy_status") if asset.get("privacy_status") in ("public","unlisted","private") else "public",
@@ -728,7 +871,52 @@ def _publish_youtube_official(ssm,asset,now,http_fn=_official_http):
     vid=res.get("id")
     if not isinstance(vid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}",vid):
         raise ValueError("missing YouTube video id")
+    if asset.get("native_payload"):
+        try:
+            v=http_fn(f"{YT_VIDEO_LIST}?part=snippet,status,processingDetails&id={vid}",{"Authorization":"Bearer "+access_token,"Accept":"application/json"})
+            items=v.get("items",[])
+            if len(items)==1 and items[0].get("id")==vid and items[0].get("snippet",{}).get("channelId")==YT_CHANNEL_ID and items[0].get("status",{}).get("privacyStatus")=="public" and items[0].get("status",{}).get("uploadStatus")=="processed":
+                return {"status":"PUBLISHED","provider_post_id":vid}
+        except Exception:
+            pass
+        return {"status":"SUBMITTED","provider_post_id":vid}
     return {"status":"PUBLISHED","provider_post_id":vid}
+
+def reconcile_native_youtube(table,ssm,day,now,state,http_fn):
+    """Read back the exact provider ID; never upload again or infer publication from submission."""
+    import urllib.parse
+    vid=state.get("provider_post_id")
+    fp=state.get("fingerprint")
+    if not valid_fp(fp) or not isinstance(vid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}",vid):
+        return {"status":"RECONCILIATION_REQUIRED","reason":"missing native YouTube receipt"}
+    try:
+        p=ssm.get_parameter(Name="/launchlayer/youtube/oauth",WithDecryption=True)["Parameter"]
+        if p.get("Type")!="SecureString":
+            raise ValueError("invalid credential")
+        cfg=json.loads(p["Value"])
+        token=http_fn("https://oauth2.googleapis.com/token",{"Content-Type":"application/x-www-form-urlencoded"},
+            urllib.parse.urlencode({"client_id":cfg["client_id"],"client_secret":cfg["client_secret"],
+                 "refresh_token":cfg["refresh_token"],"grant_type":"refresh_token"}).encode()).get("access_token")
+        if not token:
+            raise ValueError("missing token")
+        headers={"Authorization":"Bearer "+token,"Accept":"application/json"}
+        channel=http_fn("https://www.googleapis.com/youtube/v3/channels?part=id&mine=true",headers)
+        if [a.get("id") for a in channel.get("items",[])]!=[YT_CHANNEL_ID]:
+            raise PermissionError("wrong YouTube channel")
+        data=http_fn(f"{YT_VIDEO_LIST}?part=snippet,status,processingDetails&id={vid}",headers)
+        items=data.get("items",[])
+        if len(items)!=1 or items[0].get("id")!=vid or items[0].get("snippet",{}).get("channelId")!=YT_CHANNEL_ID:
+            return {"status":"RECONCILIATION_REQUIRED","reason":"exact native receipt not observed"}
+        status=items[0].get("status",{})
+        if status.get("uploadStatus")=="processed" and status.get("privacyStatus")=="public":
+            expires=int(now.timestamp())+TTL
+            table.put_item(Item={"pk":f"nickfury#autonomy#published-fp-v1#{fp}","status":"PUBLISHED","channel":"YouTube","provider_post_id":vid,"day":state.get("day",day),"expires":expires})
+            table.put_item(Item={**state,"status":"PUBLISHED","expires":expires},ConditionExpression="#s = :s AND fingerprint = :f",
+                           ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues={":s":"SUBMITTED",":f":fp})
+            return {"status":"PUBLISHED","provider_post_id":vid}
+        return {"status":"SUBMITTED","provider_post_id":vid,"reason":"not yet observed processed and public"}
+    except Exception as exc:
+        return {"status":"RECONCILIATION_REQUIRED","reason":type(exc).__name__}
 
 def _instagram_credential(value):
     """(token, base, graph). A raw string is an Instagram Login token (graph.instagram.com); JSON schema 2 is a
@@ -767,7 +955,7 @@ def _publish_instagram_official(ssm,asset,now,http_fn=_official_http,sleep=time.
     container=http_fn(
         f"{base}{IG_ACTOR_ID}/media",
         {"Content-Type":"application/x-www-form-urlencoded","Authorization":"Bearer "+token},
-        urllib.parse.urlencode({"media_type":"REELS","video_url":asset["media_url"],"caption":caption,"share_to_feed":"true"}).encode(),
+        urllib.parse.urlencode({"media_type":"REELS","video_url":asset["media_url"],"caption":caption,"share_to_feed":"true",**({"cover_url":asset["cover_url"]} if asset.get("native_payload") else {})}).encode(),
     )
     cid=str(container.get("id",""))
     if not IG_CONTAINER_ID.fullmatch(cid):raise ValueError("instagram container id missing")
@@ -815,7 +1003,7 @@ def _instagram_token(ssm):
     except Exception:
         return "",IG_GRAPH_BASE
 
-def _settle_instagram(table,day,now,fp,out,idemp_key,created_at=None):
+def _settle_instagram(table,day,now,fp,out,idemp_key,created_at=None,publish_at=None):
     """Only a published Reel consumes the fingerprint; pending keeps the lock, failure releases it."""
     channel="Instagram";expires=int(now.timestamp())+TTL
     fp_pk=f"nickfury#autonomy#published-fp-v1#{fp}";state_pk=f"nickfury#autonomy#delivery-state-v1#{channel}"
@@ -829,7 +1017,7 @@ def _settle_instagram(table,day,now,fp,out,idemp_key,created_at=None):
     elif status=="CONTAINER_PENDING":
         table.put_item(Item={"pk":fp_pk,"status":"CONTAINER_PENDING","channel":channel,"day":day,"expires":expires})
         table.put_item(Item={"pk":state_pk,"status":"CONTAINER_PENDING","channel":channel,"fingerprint":fp,"container_id":out["container_id"],
-                             "container_created_at":created_at or now.isoformat(),"day":day,"expires":expires})
+                             "container_created_at":created_at or now.isoformat(),"day":day,"expires":expires,**({"publish_at":publish_at} if publish_at else {})})
         _autonomy_log(table,now,idempotency_key=idemp_key,channel=channel,action="publish_deferred",target_hash=fp,status="DEFERRED",detail=out["reason"])
     else:
         table.put_item(Item={"pk":fp_pk,"status":"RELEASED","channel":channel,"day":day,"expires":expires})
@@ -839,6 +1027,14 @@ def _settle_instagram(table,day,now,fp,out,idemp_key,created_at=None):
 
 def _resume_instagram(table,ssm,day,now,ch_state,http_fn,sleep):
     fp=ch_state.get("fingerprint");cid=ch_state.get("container_id")
+    if ch_state.get("publish_at"):
+        try:
+            approved=native_campaign_assets(table,now) or []
+            valid=any(a["fingerprint"]==fp and a["channel"]=="Instagram" and a["native_payload"]["publish_at"]==ch_state["publish_at"] for a in approved)
+        except Exception:
+            valid=False
+        if not valid or not native_budget_ok(table,now) or not timedelta(0)<=now-datetime.fromisoformat(ch_state["publish_at"])<timedelta(minutes=30):
+            return {"status":"RECONCILIATION_REQUIRED","reason":"native slot elapsed or budget unavailable; no late publication"}
     if not valid_fp(fp) or not isinstance(cid,str) or not IG_CONTAINER_ID.fullmatch(cid):
         return {"status":"RECONCILIATION_REQUIRED","reason":"invalid pending container record"}
     idemp_key=digest({"lane":"social_publish","channel":"Instagram","fingerprint":fp})
@@ -864,9 +1060,9 @@ def _resume_instagram(table,ssm,day,now,ch_state,http_fn,sleep):
             pass
         _autonomy_log(table,now,idempotency_key=idemp_key,channel="Instagram",action="publish_uncertain",target_hash=fp,status="UNCERTAIN",detail=type(exc).__name__)
         return {"status":"UNCERTAIN","reason":type(exc).__name__}
-    return _settle_instagram(table,day,now,fp,out,idemp_key,created_at=created)
+    return _settle_instagram(table,day,now,fp,out,idemp_key,created_at=created,publish_at=ch_state.get("publish_at"))
 
-def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_disabled=False,config=None,sleep=None):
+def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_disabled=False,config=None,sleep=None,s3=None):
     """Scheduled auto-publish from owner-approved reserve (single writer per channel, default OFF)."""
     if os.environ.get("AUTONOMY_ENABLED")!="true" or os.environ.get("AUTO_PUBLISH_ENABLED")!="true":
         return {"status":"DISABLED","published":0,"channels":{}}
@@ -891,6 +1087,11 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
         except (ValueError,TypeError):
             assets=[]
 
+    # Native campaign queue is separate from FRIDAY's replaceable reserve ledger.
+    try:
+        campaign=native_campaign_assets(table,now)
+    except Exception:
+        return {"status":"BLOCKED","reason":"native campaign ledger invalid","published":0,"channels":{}}
     # Reconcile pending LinkedIn delivery first; uncertain channels stay isolated.
     li_row=table.get_item(Key={"pk":delivery_key(day)},ConsistentRead=True).get("Item") or {}
     if li_row.get("status")=="SUBMITTED":
@@ -908,6 +1109,11 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
         if not ch_cfg.get("enabled"):
             results[channel]={"status":"DISABLED"};continue
         ch_state=table.get_item(Key={"pk":f"nickfury#autonomy#delivery-state-v1#{channel}"},ConsistentRead=True).get("Item") or {}
+        if channel=="YouTube" and ch_state.get("status")=="SUBMITTED" and ch_state.get("provider_post_id"):
+            results[channel]=reconcile_native_youtube(table,ssm,day,now,ch_state,http_fn)
+            if results[channel].get("status")!="PUBLISHED":
+                continue
+            ch_state={"status":"PUBLISHED"}
         if ch_state.get("status") in ("SUBMITTED","UNCERTAIN"):
             results[channel]={"status":"RECONCILIATION_REQUIRED","reason":"uncertain prior delivery"};continue
         if channel=="Instagram" and ch_state.get("status")=="CONTAINER_PENDING":
@@ -919,8 +1125,10 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
 
         # Select oldest unused eligible asset with mandatory synthetic disclosure.
         chosen=None;reject_reasons=[]
-        for asset in assets:
+        candidates=campaign if campaign is not None and channel in ("Instagram","YouTube") else assets
+        for asset in candidates:
             if asset.get("channel")!=channel:continue
+            if asset.get("native_payload") and not native_due(asset,now):continue
             fp=asset.get("fingerprint","")
             if fp and (fp in used_assets.get(channel,()) or (table.get_item(Key={"pk":f"nickfury#autonomy#published-fp-v1#{fp}"},ConsistentRead=True).get("Item") or {"status":"RELEASED"}).get("status")!="RELEASED"):
                 continue
@@ -932,6 +1140,18 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
                               "reason":reject_reasons[0] if reject_reasons else "no approved unused asset"}
             continue
 
+        if chosen.get("native_payload"):
+            if not native_budget_ok(table,now):
+                results[channel]={"status":"BLOCKED","reason":"fresh verified budget required"}
+                continue
+            try:
+                if s3 is None:
+                    import boto3
+                    s3=boto3.client("s3",region_name="ap-south-1")
+                chosen=hydrate_native_asset(chosen,s3)
+            except Exception as exc:
+                results[channel]={"status":"MISSING_MEDIA","reason":type(exc).__name__}
+                continue
         # Verify required credentials/media exist BEFORE claiming quota or fingerprint lock.
         if channel=="YouTube":
             try:
@@ -1004,13 +1224,13 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
                 out=_publish_youtube_official(ssm,chosen,now,http_fn=http_fn)
             else:
                 out=_publish_instagram_official(ssm,chosen,now,http_fn=http_fn,sleep=sleep)
-                results[channel]=_settle_instagram(table,day,now,fp,out,idemp_key)
+                results[channel]=_settle_instagram(table,day,now,fp,out,idemp_key,publish_at=chosen.get("native_payload",{}).get("publish_at"))
                 if out["status"]=="PUBLISHED":published+=1
                 continue
 
             final_status=out["status"]
             table.put_item(Item={"pk":fp_pk,"status":final_status,"channel":channel,"provider_post_id":out.get("provider_post_id"),"day":day,"expires":int(now.timestamp())+TTL})
-            table.put_item(Item={"pk":state_pk,"status":final_status,"channel":channel,"fingerprint":fp,"day":day,"expires":int(now.timestamp())+TTL})
+            table.put_item(Item={"pk":state_pk,"status":final_status,"channel":channel,"fingerprint":fp,"provider_post_id":out.get("provider_post_id"),"day":day,"expires":int(now.timestamp())+TTL})
             _autonomy_log(table,now,idempotency_key=idemp_key,channel=channel,action="reserve_published",target_hash=fp,status="EXECUTED" if final_status=="PUBLISHED" else final_status,detail=f"Published {channel} reserve asset")
             if final_status=="PUBLISHED":published+=1
             results[channel]=out

@@ -1,0 +1,102 @@
+import hashlib
+import io
+import json
+import unittest
+from datetime import datetime,timedelta
+from unittest.mock import Mock
+import hawkeye as h
+import manager as m
+
+NOW=datetime.fromisoformat("2026-12-16T19:30:00+05:30")
+VIDEO=b"fake video bytes for hashing only"
+COVER=b"\xff\xd8fake jpeg bytes"
+
+def ref(raw):
+    return {"sha256":hashlib.sha256(raw).hexdigest(),"bytes":len(raw),"version_id":"private-version-1"}
+
+def asset(channel="YouTube",at=NOW):
+    p={"schema":1,"publish_at":at.isoformat(),"video":ref(VIDEO),"cover":ref(COVER),
+       "title":"Why is the website down?","copy":"Check DNS first.","tags":["DNS","DevOps"],
+       "synthetic_disclosure":"AI illustrations; original narration."}
+    a={"channel":channel,"kind":"video","native_payload":p}
+    fp=h.digest(a)
+    return dict(a,fingerprint=fp,rights_clear=True,technical_review=fp,owner_approval=fp,pepper_review=fp,
+                thor_final_review=fp,thor_score=95,thor_opening_review={"fingerprint":fp,"reviewer":"THOR",
+                "stage":"FINAL_MEDIA","critical_defects":False,"scores":{k:4 for k in h.OPENING_DIMS}})
+
+class Table:
+    def __init__(self):self.rows={}
+    def get_item(self,Key,**kw):
+        return {"Item":self.rows[Key["pk"]]} if Key["pk"] in self.rows else {}
+    def put_item(self,Item,**kw):
+        if kw.get("ConditionExpression")=="attribute_not_exists(pk)" and Item["pk"] in self.rows:
+            raise AssertionError("duplicate write")
+        self.rows[Item["pk"]]=Item
+
+class NativeCampaignTests(unittest.TestCase):
+    def test_payload_round_trip_and_distinct_channel_fingerprint(self):
+        a=asset(); b=asset("Instagram")
+        rows=h.validate_approved_assets([a,b])
+        self.assertEqual(rows,m.validate_pepper_assets([a,b]))
+        self.assertEqual(rows[0]["native_payload"],a["native_payload"])
+        self.assertTrue(rows[0]["synthetic_media"])
+        self.assertNotEqual(a["fingerprint"],b["fingerprint"])
+        self.assertEqual(h.validate_approved_assets(rows),rows)
+    def test_metadata_tamper_rejected(self):
+        a=asset();a["native_payload"]["copy"]="different caption"
+        for validator in (h.validate_approved_assets,m.validate_pepper_assets):
+            with self.assertRaises(ValueError):validator([a])
+    def test_pepper_required(self):
+        a=asset();del a["pepper_review"]
+        with self.assertRaises(ValueError):h.validate_approved_assets([a])
+    def test_review_gate_not_weakened(self):
+        a=asset();a["thor_score"]=94
+        with self.assertRaises(ValueError):h.validate_approved_assets([a])
+    def test_no_early_or_late_submission(self):
+        a=asset()
+        self.assertFalse(h.native_due(a,NOW-timedelta(seconds=1)))
+        self.assertTrue(h.native_due(a,NOW))
+        self.assertFalse(h.native_due(a,NOW+timedelta(minutes=30)))
+    def test_stage_and_replay_no_overwrite(self):
+        t=Table(); rows=[asset(),asset("Instagram")]; early=NOW-timedelta(hours=2)
+        out=h.stage_native_campaign(t,"2026-12-16",early,rows,h.digest(rows))
+        self.assertEqual(out["status"],"STAGED")
+        self.assertEqual(out,h.stage_native_campaign(t,"2026-12-16",NOW,rows,h.digest(rows)))
+        self.assertEqual(len(h.native_campaign_assets(t,NOW)),2)
+        self.assertIsNone(h.native_campaign_assets(t,NOW+timedelta(days=1)))
+        new=[asset(at=NOW+timedelta(days=1))]
+        with self.assertRaises(ValueError):h.stage_native_campaign(t,"2026-12-16",early,new,h.digest(new))
+    def test_stage_rejects_elapsed_and_duplicate_day(self):
+        rows=[asset()]
+        with self.assertRaises(ValueError):h.stage_native_campaign(Table(),"2026-12-16",NOW,rows,h.digest(rows))
+        dup=[asset(),asset(at=NOW-timedelta(hours=1))]
+        with self.assertRaises(ValueError):h.stage_native_campaign(Table(),"2026-12-16",NOW-timedelta(hours=2),dup,h.digest(dup))
+    def test_missing_stale_budget_blocks(self):
+        t=Table()
+        self.assertFalse(h.native_budget_ok(t,NOW))
+        data={"schema":1,"kind":"budget_check","budget_ok":True,"observed_at":(NOW-timedelta(hours=25)).isoformat()}
+        t.put_item({"pk":h.BUDGET_CHECK_KEY,"data":json.dumps(data)})
+        self.assertFalse(h.native_budget_ok(t,NOW))
+        data["observed_at"]=NOW.isoformat()
+        t.put_item({"pk":h.BUDGET_CHECK_KEY,"data":json.dumps(data)})
+        self.assertTrue(h.native_budget_ok(t,NOW))
+    def test_private_version_and_media_hash(self):
+        s3=Mock()
+        def get(**kw):
+            self.assertEqual(kw["Bucket"],h.NATIVE_BUCKET)
+            self.assertEqual(kw["ExpectedBucketOwner"],h.NATIVE_ACCOUNT)
+            self.assertEqual(kw["VersionId"],"private-version-1")
+            b=VIDEO if kw["Key"].endswith(".mp4") else COVER
+            return {"Body":io.BytesIO(b),"ContentLength":len(b)}
+        s3.get_object.side_effect=get
+        s3.generate_presigned_url.return_value="https://example.test/temporary"
+        a=h.hydrate_native_asset(asset("Instagram"),s3)
+        self.assertIn("cover_url",a)
+        self.assertEqual(s3.generate_presigned_url.call_count,2)
+        b=h.hydrate_native_asset(asset(),s3)
+        self.assertIn("video_bytes_b64",b)
+        self.assertNotIn("media_url",b)
+        s3.get_object.side_effect=lambda **kw:{"Body":io.BytesIO(b"x"*len(VIDEO)),"ContentLength":len(VIDEO)}
+        with self.assertRaises(ValueError):h.hydrate_native_asset(asset(),s3)
+
+if __name__=="__main__":unittest.main()
