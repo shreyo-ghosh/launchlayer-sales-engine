@@ -705,6 +705,48 @@ def pepper_policy(now: datetime, channels: Mapping, assets: list[dict], *, budge
 PEPPER_TARGETS={"LinkedIn":"linkedin-143744064","Instagram":"instagram-17841476097716229","YouTube":"youtube-UCOafZATka7QRig0GFKX9n6w"}
 PEPPER_RUBRIC=("specificity","curiosity","visible_proof","truthfulness","audience_fit")
 
+
+def normalize_native_payload(asset):
+    """Keep only bounded, content-addressed metadata. No inline bytes or arbitrary URLs."""
+    n=asset.get("native_payload")
+    if n is None:
+        return None
+    if asset.get("channel") not in ("Instagram","YouTube") or asset.get("kind")!="video":
+        raise ValueError("native payload requires a video channel")
+    if not isinstance(n,dict) or set(n)!={"schema","publish_at","video","cover","title","copy","tags","synthetic_disclosure"} or n["schema"]!=1:
+        raise ValueError("invalid native payload schema")
+    try:
+        at=datetime.fromisoformat(n["publish_at"])
+    except (ValueError,TypeError):
+        raise ValueError("invalid native publication time")
+    if at.utcoffset() is None or at.second or at.microsecond or at.minute not in (0,30):
+        raise ValueError("native slot must align to half-hour scheduler")
+    local=at.astimezone(IST)
+    if not 7<=local.hour<=19 or (local.hour==19 and local.minute>30):
+        raise ValueError("native slot outside existing scheduler")
+    for name,maxbytes in (("video",12_000_000),("cover",2_000_000)):
+        ref=n[name]
+        if not isinstance(ref,dict) or set(ref)!={"sha256","bytes","version_id"}:
+            raise ValueError("invalid media reference")
+        sha=ref["sha256"]; version=ref["version_id"]
+        if not isinstance(sha,str) or len(sha)!=64 or any(c not in "0123456789abcdef" for c in sha):
+            raise ValueError("invalid media hash")
+        if type(ref["bytes"]) is not int or not 1<=ref["bytes"]<=maxbytes:
+            raise ValueError("media size exceeds native cap")
+        if not isinstance(version,str) or not 1<=len(version)<=1024 or version=="null":
+            raise ValueError("versioned private object required")
+    if not isinstance(n["title"],str) or not 1<=len(n["title"])<=95 or not isinstance(n["copy"],str) or not 1<=len(n["copy"])<=1900:
+        raise ValueError("invalid native metadata")
+    if not isinstance(n["tags"],list) or len(n["tags"])>20 or any(not isinstance(t,str) or not 1<=len(t)<=50 for t in n["tags"]) or len(",".join(n["tags"]))>450:
+        raise ValueError("invalid native tags")
+    if not isinstance(n["synthetic_disclosure"],str) or not 10<=len(n["synthetic_disclosure"])<=150:
+        raise ValueError("synthetic disclosure required")
+    if digest({"channel":asset["channel"],"kind":"video","native_payload":n})!=asset["fingerprint"]:
+        raise ValueError("native metadata not bound to approval fingerprint")
+    if asset.get("pepper_review")!=asset["fingerprint"]:
+        raise ValueError("Pepper review required")
+    return n
+
 def validate_pepper_assets(assets):
     if not isinstance(assets,list) or len(assets)>200:
         raise ValueError("invalid approved assets")
@@ -738,6 +780,9 @@ def validate_pepper_assets(assets):
             item["thor_final_review"]=fp
             item["thor_score"]=ts
             item["thor_opening_review"]={"fingerprint":fp,"reviewer":"THOR","stage":"FINAL_MEDIA","critical_defects":False,"scores":{k:scores[k] for k in PEPPER_RUBRIC}}
+        native=normalize_native_payload(a)
+        if native is not None:
+            item.update(native_payload=native,pepper_review=fp,synthetic_media=True,synthetic_disclosure=native['synthetic_disclosure'])
         seen.add(fp)
         normalized.append(item)
     return normalized
