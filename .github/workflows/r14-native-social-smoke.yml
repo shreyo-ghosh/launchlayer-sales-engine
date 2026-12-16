@@ -1,0 +1,83 @@
+name: Native social live smoke (no publishing)
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/r14-native-social-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: analytics-verify
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Assume existing invoke-only analytics role
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: arn:aws:iam::197517025619:role/launchlayer-friday-analytics-verify
+          aws-region: ap-south-1
+          allowed-account-ids: '197517025619'
+          role-duration-seconds: 900
+      - name: Observe native campaign ledger and refresh read-only analytics
+        env:
+          AWS_MAX_ATTEMPTS: '1'
+          AWS_PAGER: ''
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, tempfile
+          from pathlib import Path
+
+          def invoke(action, directory):
+              output=Path(directory)/"result.json"
+              meta=json.loads(subprocess.check_output([
+                  "aws","lambda","invoke","--function-name","launchlayer-friday-next",
+                  "--cli-binary-format","raw-in-base64-out","--payload",
+                  json.dumps({"action":action}),str(output)
+              ], stderr=subprocess.DEVNULL))
+              if meta.get("FunctionError") or meta.get("StatusCode")!=200:
+                  raise ValueError("Lambda invocation failed")
+              result=json.loads(output.read_text())
+              if not isinstance(result,dict):raise ValueError("invalid response")
+              return result
+
+          with tempfile.TemporaryDirectory() as directory:
+              campaign=invoke("r14_operational_status",directory)
+              if campaign.get("publication_authorized") is not False or campaign.get("operational_acceptance") is not False:
+                  raise SystemExit("Unexpected operational response; fail closed.")
+              days=[]
+              for row in campaign.get("days",[]):
+                  hawkeye=row.get("hawkeye") or {}
+                  scheduler=row.get("scheduler") or {}
+                  days.append({"day":row.get("day"),"scheduler":scheduler.get("state"),
+                               "ticks":scheduler.get("ticks"),"missed_or_unobserved":scheduler.get("missed_or_unobserved"),
+                               "campaign":hawkeye.get("state"),"counts":hawkeye.get("counts",{}),
+                               "budget_fresh":hawkeye.get("budget_fresh"),
+                               "legacy_disabled":hawkeye.get("legacy_disabled"),
+                               "provider_readback_verified":False})
+              analytics=invoke("analytics_live_collect",directory)
+              sources=analytics.get("sources") or {}
+              status={"analytics":analytics.get("status"),
+                      "instagram":sources.get("instagram","UNVERIFIED"),
+                      "youtube":sources.get("youtube","UNVERIFIED"),
+                      "campaign_observations":days,
+                      "s3_live_read_verified":False,
+                      "write_permissions_verified":False,
+                      "public_post_verified":False}
+              print(json.dumps(status))
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
+                  f.write("### Native social live smoke — no publishing\n\n")
+                  f.write("```json\n"+json.dumps(status,indent=2)+"\n```\n")
+                  f.write("This observes existing ledger and live analytics statuses only. A stored receipt is not fresh provider readback. S3 reads and publishing write scopes remain separate checks. No public media created.\n")
+              if analytics.get("status")!="COLLECTED" or any(sources.get(ch) not in ("ok","partial") for ch in ("instagram","youtube")):
+                  raise SystemExit("Live analytics check not confirmed; inspect statuses. Rate limiting is not a provider failure.")
+              if not days or not any(d["campaign"]=="OBSERVED" for d in days):
+                  print("::warning::No staged campaign observation available in FRIDAY; publishing acceptance remains unverified.")
+          PY
