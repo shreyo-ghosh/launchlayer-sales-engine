@@ -565,6 +565,11 @@ def handler(event,context):
             return native_campaign_status(table,now)
         except Exception as exc:
             return {"status":"UNAVAILABLE","reason":type(exc).__name__,"publication_authorized":False}
+    if action=="hawkeye_stage_approved_reserve" and set(event)=={"action","day"}:
+        try:
+            return stage_approved_reserve(table,event["day"],now)
+        except Exception as exc:
+            return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
     if action=="hawkeye_stage_native_campaign":
         if set(event)!={"action","day","assets","assets_sha256"}:
             return {"status":"REJECTED"}
@@ -672,6 +677,36 @@ def stage_native_campaign(table,day,now,assets,assets_sha256):
     table.put_item(Item={"pk":NATIVE_CAMPAIGN_KEY,"data":raw,"expires":int(max(times).timestamp())+TTL},
                    ConditionExpression="attribute_not_exists(pk)")
     return {"status":"STAGED","count":len(rows),"assets_sha256":data["assets_sha256"],"publication_authorized":False}
+
+def stage_approved_reserve(table,day,now):
+    """Promote existing exact reviewed future assets without rewriting approvals."""
+    result={"publication_authorized":False}
+    current=table.get_item(Key={"pk":NATIVE_CAMPAIGN_KEY},ConsistentRead=True).get("Item",{})
+    if current:
+        observed=native_campaign_status(table,now)
+        return {**result,"status":"ALREADY_STAGED","counts":observed["counts"],"assets_sha256":observed["campaign_sha256"]}
+    row=table.get_item(Key={"pk":APPROVED_ASSETS_KEY},ConsistentRead=True).get("Item",{})
+    if not row:
+        return {**result,"status":"NO_APPROVED_NATIVE_ASSETS"}
+    data=json.loads(row["data"])
+    if data.get("schema")!=1 or not isinstance(data.get("assets"),list):
+        raise ValueError("invalid reserve")
+    if not any(isinstance(a,dict) and "native_payload" in a for a in data["assets"]):
+        return {**result,"status":"NO_APPROVED_NATIVE_ASSETS"}
+    normalized=validate_approved_assets(data["assets"])
+    if data.get("kind")!="approved_assets" or data.get("assets_sha256")!=digest(normalized):
+        raise ValueError("reserve integrity failed")
+    native=[a for a in normalized if "native_payload" in a]
+    future=[a for a in native if datetime.fromisoformat(a["native_payload"]["publish_at"])>now]
+    if not future:
+        return {**result,"status":"NO_FUTURE_APPROVED_NATIVE_ASSETS","elapsed":len(native)}
+    if not native_budget_ok(table,now):
+        return {**result,"status":"BLOCKED","reason":"fresh verified budget required"}
+    # The existing staging function enforces uniqueness, exact review bindings
+    # and conditional creation. Delivery verifies S3 bytes before provider writes.
+    staged=stage_native_campaign(table,day,now,future,digest(future))
+    return {**staged,"elapsed":len(native)-len(future)}
+
 
 def native_campaign_assets(table,now):
     row=table.get_item(Key={"pk":NATIVE_CAMPAIGN_KEY},ConsistentRead=True).get("Item",{})
@@ -1157,7 +1192,12 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
         except (ValueError,TypeError):
             assets=[]
 
-    # Native campaign queue is separate from FRIDAY's replaceable reserve ledger.
+    # Promote approved future slots to the immutable campaign before delivery.
+    # Failed promotion never permits a timed native reserve fallback.
+    try:
+        stage_approved_reserve(table,day,now)
+    except Exception as exc:
+        print(json.dumps({"action":"native_reserve_staging","status":"BLOCKED","reason":type(exc).__name__}))
     try:
         campaign=native_campaign_assets(table,now)
     except Exception:
@@ -1207,7 +1247,7 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
         candidates=campaign if campaign is not None and channel in ("Instagram","YouTube") else assets
         for asset in candidates:
             if asset.get("channel")!=channel:continue
-            if asset.get("native_payload") and not native_due(asset,now):continue
+            if asset.get("native_payload") and (campaign is None or not native_due(asset,now)):continue
             fp=asset.get("fingerprint","")
             if fp and (fp in used_assets.get(channel,()) or (table.get_item(Key={"pk":f"nickfury#autonomy#published-fp-v1#{fp}"},ConsistentRead=True).get("Item") or {"status":"RELEASED"}).get("status")!="RELEASED"):
                 continue

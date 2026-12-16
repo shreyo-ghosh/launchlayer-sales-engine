@@ -25,3 +25,7 @@ The generated hawkeye-native-candidates.json is private. It contains no approval
 Staging never publishes immediately. It refuses elapsed slots, a conflicting active campaign, wrong account and invalid review bindings. Check the returned STAGED receipt and reconcile provider IDs after the scheduled window. An elapsed slot or an unconfirmed Instagram container requires explicit operator reconciliation rather than catch-up. The current candidate supports one bounded campaign at a time; replacing an old ledger needs an explicit reviewed reconciliation procedure.
 
 The CLI requires existing owner AWS access and boto3; no access key should be supplied to chat. Storage/request usage is not guaranteed zero; honor the existing INR 300 budget. No new service subscription.
+
+## Automated approved-reserve promotion
+
+Once independently reviewed exact native assets are present in the existing authenticated approved-assets reserve, Hawkeye promotes future entries into the immutable campaign at its normal tick or via budget recovery. No owner-side staging command or new IAM grant is required for promotion. Recovery runs after successful main CD and daily. A missing reserve is a real blocker, not success. Elapsed slots are excluded without retiming or changing fingerprints. Existing campaigns are not replaced. The existing delivery path validates private S3 object versions and bytes before any provider write. Production acceptance still requires staged assets and platform receipts/readback; this automation does not generate or approve media.
