@@ -41,6 +41,13 @@ export function captions(words, duration) {
     }
     cue.end = b;
   }
+  // Match the schema-2 renderer's plain SRT contract. Never silently rewrite speech.
+  check(cues.length <= 600, 'too many caption cues for renderer');
+  for (const {lines} of cues) {
+    for (const line of lines) {
+      check(!/[{}\\<>\x00-\x1f]/u.test(line), 'caption requires manual plain-text review');
+    }
+  }
   return cues.map(({start, end, lines}, i) =>
     [i + 1, stamp(start) + ' --> ' + stamp(end), ...lines, '', ''].join('\n')).join('');
 }
@@ -96,6 +103,7 @@ export function generate(audio, model, output, language, infer = recognize) {
   const digest = sha(audio);
   const { words, duration } = infer(audio, model, language);
   const srt = captions(words, duration);
+  check(Buffer.byteLength(srt, 'utf8') <= 128000, 'caption exceeds renderer size limit');
   check(sha(audio) === digest, 'voiceover changed');
   fs.mkdirSync(output, {mode:0o700});
   const target = path.join(output, 'captions.srt');

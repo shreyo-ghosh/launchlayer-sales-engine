@@ -29,6 +29,13 @@ test('reject invalid, overlapping, sub-millisecond and out-of-range timestamps',
   assert.throws(() => captions([[0,1,'a\nb']],1), /word/);
 });
 
+test('renderer-incompatible markup and controls require review, not silent rewriting', () => {
+  for (const word of ['{pod}', '<port>', 'C:\\path', 'a\tb'])
+    assert.throws(() => captions([[0,1,word]],1), /manual plain-text review/);
+  const words = Array.from({length:601}, (_,i) => [i*1.4,i*1.4+.2,' AWS']);
+  assert.throws(() => captions(words, 900), /too many caption cues/);
+});
+
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),'caption-test-'));
   t.after(() => fs.rmSync(root,{recursive:true,force:true}));

@@ -21,8 +21,11 @@ Invalid timing, silence with no recognized words and individual words over
 
 Only consume captions.srt with a completed captions.json. Match its voiceover
 entry to ready.json and recompute both SHA256 hashes before use. Keep the
-sidecar separate from ready.json. The existing renderer does not burn in
-these captions. Review timing and technical terms against the recording.
+sidecar separate from ready.json. Once the schema-2 caption renderer is
+available, stage its required captions entry only after checking both hashes.
+Renderer-incompatible markup, control characters, over 600 cues or an SRT
+above 128000 bytes require review rather than silent transcription edits.
+Review timing and technical terms against the recording.
 An edited SRT invalidates its recorded digest. No publication is authorized.
 
 Run the regression fixtures with node test_transcribe_voice.mjs.
