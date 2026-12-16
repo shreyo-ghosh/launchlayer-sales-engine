@@ -2096,6 +2096,31 @@ def analytics_youtube(secret,read,now):
         metrics["avg_viewed_pct"]=analytics_float(row.get("averageViewPercentage")) if row else None
         gained,lost=analytics_int(row.get("subscribersGained",0)),analytics_int(row.get("subscribersLost",0))
         metrics["subscribers_net_28d"]=gained-lost if gained is not None and lost is not None else None
+    # Current upload counters are distinct from the delayed Analytics API report.
+    recent_ids=list(dict.fromkeys(
+        cd["videoId"] for item in (page.get("items") or [])[:10]
+        if isinstance((cd:=item.get("contentDetails") or {}),dict)
+        and isinstance(cd.get("videoId"),str) and re.fullmatch(r"[A-Za-z0-9_-]{11}",cd["videoId"])
+    ))[:6]
+    recent=[]
+    if recent_ids:
+        try:
+            videos=data("videos",{"part":"snippet,statistics,status","id":",".join(recent_ids)}).get("items",[])
+            by_id={v["id"]:v for v in videos if v.get("id") in recent_ids
+                   and (v.get("snippet") or {}).get("channelId")==YT_CHANNEL
+                   and (v.get("status") or {}).get("privacyStatus")=="public"}
+            for ident in recent_ids:
+                v=by_id.get(ident)
+                if not v:continue
+                sn=v.get("snippet") or {};counts=v.get("statistics") or {}
+                published=analytics_time(sn.get("publishedAt"))
+                recent.append({"id":ident,"title":analytics_text(sn.get("title")),
+                               "published":published.isoformat() if published else None,
+                               "url":"https://www.youtube.com/watch?v="+ident,
+                               "metrics":{"views":analytics_int(counts.get("viewCount")),"likes":analytics_int(counts.get("likeCount")),
+                                          "comments":analytics_int(counts.get("commentCount"))},
+                               "scope":"lifetime_public_counters","observed_at":now.isoformat()})
+        except (urllib.error.URLError,ValueError,KeyError,TypeError,OSError):notes.append("Current recent-upload counters unavailable.")
     rows=[]
     if isinstance(top,list):
         ids=[r.get("video") for r in top if isinstance(r.get("video"),str) and re.fullmatch(r"[A-Za-z0-9_-]{11}",r["video"])][:5]
@@ -2117,7 +2142,7 @@ def analytics_youtube(secret,read,now):
     notes.append("Click-through rate and Shorts 'stayed to watch' are not exposed by the YouTube Analytics API; see YouTube Studio.")
     metrics["ctr_pct"]=None;metrics["stayed_to_watch_pct"]=None
     return {"status":"partial" if failed else "ok","source":"youtube_data_api"+("" if len(failed)==len(reports) else "+youtube_analytics_api"),
-            "metrics":metrics,"top":rows,"notes":notes,"window":{"analytics_end_date":end.isoformat()}}
+            "metrics":metrics,"top":rows,"recent":recent,"notes":notes,"window":{"analytics_end_date":end.isoformat()}}
 
 def analytics_ig_value(entry):
     if isinstance(entry.get("total_value"),dict):return analytics_int(entry["total_value"].get("value"))
@@ -2189,7 +2214,7 @@ def analytics_instagram(secret,read,now):
     metrics["ssr_reach"],metrics["ssr_saves"],metrics["ssr_shares"]=(reach,saves,shares) if basis else (None,None,None)
     partial=any(acct[k] is None for k in ("reach","views","saves","shares"))
     return {"status":"partial" if partial else "ok","source":"instagram_graph_api","metrics":metrics,
-            "top":sorted(posts,key=lambda p:-(p["metrics"]["reach"] or p["metrics"]["views"] or 0))[:5],"notes":notes}
+            "top":sorted(posts,key=lambda p:-(p["metrics"]["reach"] or p["metrics"]["views"] or 0))[:5],"recent":[{**p,"scope":"lifetime_media_counters","observed_at":now.isoformat()} for p in posts],"notes":notes}
 
 def analytics_linkedin(secret,read,now):
     raw=secret(ANALYTICS_PARAMS["linkedin"])
@@ -2266,6 +2291,7 @@ def analytics_guard(name,fn):
     try:
         result=fn()
         return {"status":result["status"],"source":result["source"],"metrics":result["metrics"],"top":result.get("top",[])[:5],
+                "recent":result.get("recent",[])[:6],
                 "notes":[str(n)[:200] for n in result.get("notes",[])][:6],"window":result.get("window"),"reason":None,"http_status":None}
     except AnalyticsNotConnected as exc:
         return {"status":"not_connected","reason":str(exc)[:60],"http_status":None}
@@ -2299,7 +2325,7 @@ def analytics_merge(previous,fresh,now):
         new["attempted_at"]=now.isoformat()
         if new["status"] in ("ok","partial"):new["data_fetched_at"]=now.isoformat()
         elif old.get("data_fetched_at"):
-            for k in ("source","metrics","top","notes","window","data_fetched_at"):new[k]=old.get(k)
+            for k in ("source","metrics","top","recent","notes","window","data_fetched_at"):new[k]=old.get(k)
         out[name]=new
     return out
 
@@ -2335,6 +2361,7 @@ def analytics_card(rec,now,label,hint=None):
     show_hint=attempt in ("not_connected","disabled","error") or status=="stale"
     return {"label":label,"status":status,"last_attempt":attempt,"source":rec.get("source") if at else None,"fetched_at":rec.get("data_fetched_at"),
             "attempted_at":rec.get("attempted_at"),"age_minutes":age,"metrics":(rec.get("metrics") or {}) if at else {},"top":(rec.get("top") or []) if at else [],
+            "recent":(rec.get("recent") or []) if at else [],"window":(rec.get("window") or {}) if at else {},
             "notes":(rec.get("notes") or []) if at else [],"reason":rec.get("reason"),"http_status":rec.get("http_status"),
             "hint":(ANALYTICS_HINTS["disabled"] if attempt=="disabled" else hint) if show_hint else None}
 

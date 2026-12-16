@@ -94,9 +94,11 @@ def youtube_router(analytics_code=None, channel=chat.YT_CHANNEL):
             return {"items": [{"id": channel, "statistics": {"subscriberCount": "1200", "viewCount": "90000", "videoCount": "40"},
                                "contentDetails": {"relatedPlaylists": {"uploads": "UUOafZATka7QRig0GFKX9n6w"}}}]}
         if url.startswith(chat.YT_API + "playlistItems"):
-            return {"items": [{"contentDetails": {"videoPublishedAt": iso(d)}} for d in (2, 10, 40, 80, 200)]}
+            return {"items": [{"contentDetails": {"videoPublishedAt": iso(d), "videoId": ident}} for d,ident in zip((2, 10, 40, 80, 200),("abcdefghijk","bcdefghijkl","cdefghijklm","defghijklmn","efghijklmno"))]}
         if url.startswith(chat.YT_API + "videos"):
-            return {"items": [{"id": "abcdefghijk", "snippet": {"channelId": chat.YT_CHANNEL, "title": "AWS cost teardown https://x.y"}}]}
+            return {"items": [{"id": "abcdefghijk", "snippet": {"channelId": chat.YT_CHANNEL, "title": "AWS cost teardown https://x.y", "publishedAt": iso(2)},
+                               "status": {"privacyStatus":"public"}, "statistics":{"viewCount":"425","likeCount":"9"}},
+                              {"id": "bcdefghijkl", "snippet":{"channelId":chat.YT_CHANNEL}, "status":{"privacyStatus":"private"}, "statistics":{"viewCount":"99"}}]}
         if url.startswith(chat.YT_REPORTS):
             if analytics_code:
                 raise http_error(url, analytics_code)
@@ -195,6 +197,9 @@ class CollectorNormalizationTests(unittest.TestCase):
         self.assertIsNone(m["ctr_pct"])
         self.assertEqual(r["top"][0]["title"], "AWS cost teardown [redacted]")
         self.assertEqual(r["top"][0]["watch_hours_28d"], 150.0)
+        self.assertEqual(len(r["recent"]), 1)
+        self.assertEqual(r["recent"][0]["metrics"], {"views":425,"likes":9,"comments":None})
+        self.assertEqual(r["recent"][0]["scope"], "lifetime_public_counters")
 
     def test_youtube_without_analytics_scope_is_partial_not_fabricated(self):
         r = chat.analytics_youtube(secret_store(ALL_SECRETS), youtube_router(analytics_code=403), NOW)
@@ -351,6 +356,8 @@ class StorageViewAndRateLimitTests(unittest.TestCase):
         self.assertNotIn(SECRET, json.dumps(view))
         self.assertNotIn("_history_point", view)
         self.assertEqual(view["platforms"]["YouTube"]["status"], "ok")
+        self.assertEqual(view["platforms"]["YouTube"]["recent"][0]["metrics"]["views"],425)
+        self.assertEqual(view["platforms"]["Instagram"]["recent"][0]["scope"],"lifetime_media_counters")
         self.assertEqual(view["platforms"]["LinkedIn"]["publishing"]["published_30d"], 1)
         kpi = {k["id"]: k for k in view["kpis"]}
         self.assertEqual(kpi["audience"]["value"], 1200 + 2500 + 640)
