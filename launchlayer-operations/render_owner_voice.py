@@ -48,23 +48,63 @@ def probe(path,kind):
     if not math.isfinite(seconds) or not 0<seconds<=900:raise ValueError("invalid duration")
     return seconds
 
+def caption_timing(value):
+    m=re.fullmatch(r"(\d{2}):([0-5]\d):([0-5]\d),(\d{3})",value)
+    if not m:raise ValueError("invalid caption timestamp")
+    h,minute,sec,ms=map(int,m.groups())
+    return ((h*60+minute)*60+sec)*1000+ms
+
+def checked_captions(path):
+    """Accept bounded, plain SRT cues; no formatting or filter directives."""
+    if path.stat().st_size>128000:raise ValueError("caption file too large")
+    content=path.read_bytes().decode("utf-8-sig").replace("\r\n","\n").strip()
+    blocks=re.split(r"\n[ \t]*\n",content)
+    if not 1<=len(blocks)<=600:raise ValueError("invalid caption count")
+    last=0
+    for index,block in enumerate(blocks,1):
+        lines=block.split("\n")
+        if not 3<=len(lines)<=4 or lines[0]!=str(index):
+            raise ValueError("invalid SRT cue")
+        pair=lines[1].split(" --> ")
+        if len(pair)!=2:raise ValueError("invalid caption interval")
+        start,end=map(caption_timing,pair)
+        if not last<=start<end<=900000:raise ValueError("overlapping or invalid caption interval")
+        for line in lines[2:]:
+            if not 1<=len(line.strip())<=42 or len(line)>42 or any(c in line for c in "{}\\<>") or any(ord(c)<32 for c in line):
+                raise ValueError("plain readable caption lines required")
+        last=end
+    return content+"\n",last
+
+def render_captioned(args,dest):
+    # Fixed relative subtitle path in the private job directory avoids interpolation
+    # of untrusted filenames or Windows drive-letter escaping in a filter graph.
+    try:
+        subprocess.run(args,cwd=str(dest),capture_output=True,check=True,timeout=900)
+    except (OSError,subprocess.SubprocessError) as exc:
+        raise ValueError("caption render failed: "+type(exc).__name__) from None
+
 def load_ready(root):
     ready=local_file(root,"ready.json",{".json"})
     if ready.stat().st_size>16000:raise ValueError("manifest too large")
     d=json.loads(ready.read_text(encoding="utf-8"))
     required={"schema","profile","script_sha256","voiceover","footage"}
-    if not isinstance(d,dict) or set(d)!=required or type(d["schema"]) is not int or d["schema"]!=1 or d["profile"] not in thor.PROFILES or not isinstance(d["script_sha256"],str) or not HEX.fullmatch(d["script_sha256"]):
+    if not isinstance(d,dict) or type(d.get("schema")) is not int or d["schema"] not in (1,2):
+        raise ValueError("invalid ready manifest")
+    if d["schema"]==2:required.add("captions")
+    if set(d)!=required or d["profile"] not in thor.PROFILES or not isinstance(d["script_sha256"],str) or not HEX.fullmatch(d["script_sha256"]):
         raise ValueError("invalid ready manifest")
     voice=verified_input(root,d["voiceover"],{".wav",".m4a",".mp3",".flac"})
     footage=verified_input(root,d["footage"],{".mp4"})
-    return d,voice,footage
+    captions=verified_input(root,d["captions"],{".srt"}) if d["schema"]==2 else None
+    if captions:checked_captions(captions)
+    return d,voice,footage,captions
 
 def process_once(inbox,output):
     inbox=Path(inbox).resolve(strict=True);output=Path(output).resolve(strict=True)
     if not inbox.is_dir() or not output.is_dir() or inbox==output or inbox in output.parents or output in inbox.parents:
         raise ValueError("separate private input and output directories required")
     if not (inbox/"ready.json").exists():return {"state":"WAITING_VOICEOVER","publication_authorized":False}
-    d,voice,footage=load_ready(inbox)
+    d,voice,footage,captions=load_ready(inbox)
     job_id=digest(d);dest=output/job_id
     try:dest.mkdir(mode=0o700)
     except FileExistsError:
@@ -76,6 +116,7 @@ def process_once(inbox,output):
     initial={"job_id":job_id,"script_sha256":d["script_sha256"],"profile":d["profile"],
              "voiceover_sha256":d["voiceover"]["sha256"],"footage_sha256":d["footage"]["sha256"],
              "state":"RENDERING_OR_UNCERTAIN","publication_authorized":False}
+    if captions:initial["caption_input_sha256"]=d["captions"]["sha256"]
     save(initial)
     try:
         seconds=probe(voice,"audio");visual=probe(footage,"video")
@@ -86,18 +127,25 @@ def process_once(inbox,output):
         target=dest/"video.mp4"
         # Preserve whole frame; no fabricated footage, looping, crop or synthesized narration.
         filters=f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=25"
-        thor.run(["ffmpeg","-nostdin","-v","error","-xerror","-protocol_whitelist","file,pipe","-i",str(footage),
+        if captions:
+            content,last_ms=checked_captions(captions)
+            if last_ms>round(seconds*1000):raise ValueError("caption extends past narration")
+            (dest/"captions.srt").write_bytes(content.encode("utf-8"))
+            filters+=",subtitles=captions.srt:force_style='FontName=Arial,FontSize=16,Alignment=2,MarginV=48,Outline=2,Shadow=0'"
+        command=["ffmpeg","-nostdin","-v","error","-xerror","-protocol_whitelist","file,pipe","-i",str(footage),
                   "-protocol_whitelist","file,pipe","-i",str(voice),"-map","0:v:0","-map","1:a:0",
                   "-vf",filters,"-af","loudnorm=I=-14:TP=-2.5:LRA=11","-t",str(seconds),
                   "-c:v","libx264","-threads","2","-preset","veryfast","-pix_fmt","yuv420p",
-                  "-c:a","aac","-ar","48000","-ac","2","-b:a","192k","-movflags","+faststart",str(target)],900)
-        if thor.sha(voice)!=d["voiceover"]["sha256"] or thor.sha(footage)!=d["footage"]["sha256"]:
+                  "-c:a","aac","-ar","48000","-ac","2","-b:a","192k","-movflags","+faststart",str(target)]
+        if captions:render_captioned(command,dest)
+        else:thor.run(command,900)
+        if thor.sha(voice)!=d["voiceover"]["sha256"] or thor.sha(footage)!=d["footage"]["sha256"] or (captions and thor.sha(captions)!=d["captions"]["sha256"]):
             raise ValueError("input changed during rendering")
         packet=thor.inspect(target,d["profile"])
         result={**initial,"state":"RENDERED_REVIEW_REQUIRED" if packet["machine_pass"] else "REVISE",
                 "media_sha256":packet["media_sha256"],"technical_review":packet,
                 "speaker_identity_verified":False,"script_review_verified":False,
-                "captions_verified":False,"publication_authorized":False}
+                "captions_burned_in":bool(captions),"captions_verified":False,"publication_authorized":False}
         save(result);return result
     except Exception as exc:
         result={**initial,"state":"FAILED_REVIEW_REQUIRED","reason":type(exc).__name__}

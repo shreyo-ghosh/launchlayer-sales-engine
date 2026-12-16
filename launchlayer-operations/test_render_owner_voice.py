@@ -17,6 +17,30 @@ class OwnerVoiceTests(unittest.TestCase):
         (inbox/"ready.json").write_text(json.dumps(d))
         return inbox,out,d
 
+    def caption_fixture(self,inbox,d,content="1\n00:00:01,000 --> 00:00:03,000\nCheck the service endpoint.\n"):
+        p=inbox/"owner.srt";p.write_text(content,encoding="utf-8")
+        d.update(schema=2,captions={"file":p.name,"sha256":r.thor.sha(p)})
+        (inbox/"ready.json").write_text(json.dumps(d))
+        return p
+
+    def test_invalid_caption_cues_rejected_before_claim(self):
+        for content in ("1\n00:00:03,000 --> 00:00:01,000\nReversed",
+                        "1\n00:00:01,000 --> 00:00:03,000\n"+"X"*43,
+                        "1\n00:00:01,000 --> 00:00:03,000\n{bad markup}"):
+            with tempfile.TemporaryDirectory() as tmp:
+                inbox,out,d=self.fixture(tmp);self.caption_fixture(inbox,d,content)
+                with self.assertRaises(ValueError):r.process_once(inbox,out)
+                self.assertEqual(list(out.iterdir()),[])
+
+    def test_caption_past_narration_fails_without_render(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inbox,out,d=self.fixture(tmp)
+            self.caption_fixture(inbox,d,"1\n00:00:01,000 --> 00:00:21,000\nCheck the endpoint.")
+            with patch.object(r,"probe",side_effect=[20,22]),patch.object(r,"render_captioned") as ff:
+                result=r.process_once(inbox,out)
+                self.assertEqual(result["state"],"FAILED_REVIEW_REQUIRED")
+                ff.assert_not_called()
+
     def test_wait_and_bad_digest_no_claim(self):
         with tempfile.TemporaryDirectory() as tmp:
             inbox,out,d=self.fixture(tmp)
@@ -68,8 +92,12 @@ class OwnerVoiceTests(unittest.TestCase):
             r.thor.run(["ffmpeg","-y","-v","error","-f","lavfi","-i","color=c=blue:s=360x640:r=25","-t","16.5","-c:v","libx264","-threads","2",str(visual)])
             d["voiceover"]["sha256"]=r.thor.sha(voice);d["footage"]["sha256"]=r.thor.sha(visual)
             (inbox/"ready.json").write_text(json.dumps(d))
+            self.caption_fixture(inbox,d)
             result=r.process_once(inbox,out)
             self.assertIn(result["state"],("RENDERED_REVIEW_REQUIRED","REVISE"),result)
+            self.assertTrue(result["captions_burned_in"])
+            self.assertFalse(result["captions_verified"])
+            self.assertEqual(result["caption_input_sha256"],d["captions"]["sha256"])
             self.assertEqual(result["media_sha256"],r.thor.sha(out/result["job_id"]/"video.mp4"))
             self.assertTrue(result["technical_review"]["facts"]["decode_verified"])
             self.assertFalse(result["publication_authorized"])
