@@ -2291,6 +2291,7 @@ def analytics_guard(name,fn):
     try:
         result=fn()
         return {"status":result["status"],"source":result["source"],"metrics":result["metrics"],"top":result.get("top",[])[:5],
+                "recent":result.get("recent",[])[:6],
                 "notes":[str(n)[:200] for n in result.get("notes",[])][:6],"window":result.get("window"),"reason":None,"http_status":None}
     except AnalyticsNotConnected as exc:
         return {"status":"not_connected","reason":str(exc)[:60],"http_status":None}
