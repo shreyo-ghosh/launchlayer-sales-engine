@@ -1,0 +1,7 @@
+# R14 operational evidence and Pepper continuation
+
+Uses the existing daily FRIDAY analytics GitHub workflow and its existing invoke-only AWS role. No new schedule or provider publishing path. Hawkeye records only sanitized daily campaign counts following its existing auto-publish tick. FRIDAY reads that projection and Nick Fury plan observations for today and yesterday. Missing evidence is unknown, stored receipt counts are not fresh provider readback, and neither projection is operational acceptance.
+
+The R12 private research/draft lane continues beyond 20 December under existing analytics enablement, owner scoping, once-per-day claims, fixed cohorts and bounded provider calls. Historical R12 campaign scoring and registration retain their original dates. Progress switches to a rolling seven-day observation window. Private outputs include fingerprint-bound voiceover cue sheets; these are short draft cues, not full long-form scripts or technical acceptance. Automated lab execution, exact independent review, renderer trigger and publication remain separate gates. No paid inference added.
+
+The existing daily workflow emits a sanitized status summary. It is not a replacement for live receipt reconciliation, credential health, or IAM drift readback. Do not bypass existing kill switches, publication approvals or budget controls. No additional AWS permissions or Terraform baseline changes are required by the candidate.

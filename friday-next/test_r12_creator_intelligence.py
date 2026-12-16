@@ -53,7 +53,7 @@ class CreatorTests(unittest.TestCase):
     def test_disabled_and_inactive_never_call_provider(self):
         t=Table()
         self.assertEqual(chat.r12_creator_operation(t,OWNER,NOW,lambda:(False,None,None))["state"],"DISABLED")
-        past=datetime(2026,12,21,12,tzinfo=chat.IST)
+        past=datetime(2026,12,13,12,tzinfo=chat.IST)
         self.assertEqual(chat.r12_creator_operation(t,OWNER,past,lambda:self.fail("no runtime call"))["state"],"INACTIVE")
         self.assertFalse(t.items)
     def test_exact_action(self):

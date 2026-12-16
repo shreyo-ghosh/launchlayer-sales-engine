@@ -2556,7 +2556,7 @@ def r12_editorial_advice(peers,now):
 def r12_daily_snapshot(table,key,now,record=None):
     """First observed fresh provider counters each day; no rolling-window subtraction."""
     day=now.astimezone(IST).date().isoformat()
-    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE"}
+    if day<"2026-12-14":return {"state":"INACTIVE"}
     pk=key+"#r12-daily-snapshot#"+day
     prior=table.get_item(Key={"pk":pk},ConsistentRead=True).get("Item")
     if prior:return json.loads(prior["data"])
@@ -2582,11 +2582,13 @@ def r12_daily_snapshot(table,key,now,record=None):
 def r12_progress(table,key,now):
     """Compare first and latest actual campaign snapshots by platform, never 28-day totals."""
     day=now.astimezone(IST).date().isoformat()
-    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE"}
+    if day<"2026-12-14":return {"state":"INACTIVE"}
     if key!=os.environ.get("ANALYTICS_OWNER"):return {"state":"NOT_CONFIGURED"}
     rows=[]
+    # Preserve original sprint measurements; after it ends use a rolling seven-day window.
+    window_start=max(datetime.fromisoformat("2026-12-14"),datetime.fromisoformat(day)-timedelta(days=6))
     for offset in range(7):
-        d=(datetime.fromisoformat("2026-12-14")+timedelta(days=offset)).date().isoformat()
+        d=(window_start+timedelta(days=offset)).date().isoformat()
         if d>day:break
         item=table.get_item(Key={"pk":key+"#r12-daily-snapshot#"+d},ConsistentRead=True).get("Item")
         if item:
@@ -2601,9 +2603,9 @@ def r12_progress(table,key,now):
             if at and at.astimezone(IST).date().isoformat()==row["day"] and type(value) is int and 0<=value<=10**15:
                 points.append(p)
         first=points[0] if points else None;last=points[-1] if points else None
-        result[ch]={"baseline":first,"latest":last,"observations":len(points),"target":target,
+        result[ch]={"baseline":first,"latest":last,"observations":len(points),"target":target if day<="2026-12-20" else None,
                     "net_change":last["value"]-first["value"] if len(points)>=2 else None,
-                    "scope":"Account-wide net change since first available observation, not campaign attribution."}
+                    "scope":"Account-wide net change within the observed window, not campaign attribution."}
     return {"state":"OBSERVED" if rows else "NO_BASELINE","channels":result,"publish_authorized":False,
             "scope":"No backfilled baseline; daily observations only. Short/Reel views and comments need campaign-linked post evidence."}
 
@@ -2671,7 +2673,7 @@ def r12_feedback(plan,day):
 def r12_daily_command(table,key,view,now):
     """One evidence-linked growth brief; never dispatch, post, or represent human review as completed."""
     day=now.astimezone(IST).date().isoformat()
-    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE"}
+    if day<"2026-12-14":return {"state":"INACTIVE"}
     if key!=os.environ.get("ANALYTICS_OWNER"):return {"state":"NOT_CONFIGURED"}
     research=view.get("creator_intelligence") or {}
     advice=research.get("editorial_advice") or {}
@@ -2795,6 +2797,29 @@ def r12_production_pack(topic):
             "publish_authorized":False}
 
 
+def r14_voiceover_draft(pack,day):
+    """Private recording cue sheet, based only on reviewed repository templates.
+
+    Exact lab output, final narration and independent technical review remain required.
+    No synthetic demonstration is represented as actual execution.
+    """
+    if not pack:
+        return None
+    sections=[{"section":"Opening","voiceover":pack["hook"],"visual_cue":pack["shots"][0]}]
+    for i,line in enumerate(pack["narration"]):
+        sections.append({"section":f"Explanation {i+1}","voiceover":line,
+                         "visual_cue":pack["shots"][min(i+1,len(pack["shots"])-1)]})
+    sections.append({"section":"Verification","voiceover":"Follow the evidence through the demonstration. Verify the corrected result before calling the issue resolved.",
+                     "visual_cue":pack["shots"][-1]})
+    out={"schema":1,"day":day,"episode":pack["episode"],"title":pack["title"],
+         "state":"DRAFT_REQUIRES_TECHNICAL_REVIEW","sections":sections,
+         "lab":pack["lab"],"required_evidence":pack["acceptance"],
+         "delivery":{"faceless":True,"voice":"owner","visuals":"original diagrams and actual lab captures"},
+         "scope":"Short cue sheet, not a complete long-form script or a verified demonstration.",
+         "publish_authorized":False}
+    return dict(out,script_sha256=fingerprint(out))
+
+
 def r12_lane_build(command,progress,now):
     day=now.astimezone(IST).date().isoformat()
     stages=[]
@@ -2817,6 +2842,7 @@ def r12_lane_build(command,progress,now):
     stage("strategy","COMPLETE" if backed else "PILOT_ONLY",strategy,("research","measurement"))
     pack=r12_production_pack(topic)
     if pack:
+        pack={**pack,"voiceover_draft":r14_voiceover_draft(pack,day)}
         stage("production","COMPLETE",pack,("strategy",))
         stage("technical","REVIEW_REQUIRED",{"lab":pack["lab"],"lab_kind":pack["lab_kind"],
               "acceptance":pack["acceptance"],
@@ -2834,7 +2860,8 @@ def r12_lane_build(command,progress,now):
            "publish_authorized":False},("technical",))
     blockers=[s["stage"] for s in stages if s["state"] in ("BLOCKED","REVIEW_REQUIRED","PILOT_ONLY")]
     stage("pepper","COMPLETE",{"blockers":blockers+["final_media","publication_approval"],
-          "next_owner_action":"Verify the selected lab on the recording machine, record, then submit exact final media." if pack else "Prepare and verify a lab for the selected topic.",
+          "next_owner_action":"Record voiceover only after the exact script and lab evidence pass technical review." if pack else "Await a supported lab and technical review.",
+          "automation_blocker":"Automatic lab execution, full script generation and voiceover-triggered rendering are not yet verified.",
           "scope":"Executive summary generated; no human review or external execution inferred."},tuple(s["stage"] for s in stages))
     return {"schema":1,"day":day,"state":"DRAFTS_READY" if pack else "BLOCKED_PRODUCTION","stages":stages,
             "final_media":"UNVERIFIED","publication_authorized":False,"send_authorized":False,
@@ -2860,7 +2887,7 @@ def r12_lane_valid(result,day):
 
 def r12_lane_cached(table,key,now):
     day=now.astimezone(IST).date().isoformat()
-    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE"}
+    if day<"2026-12-14":return {"state":"INACTIVE"}
     if key!=os.environ.get("ANALYTICS_OWNER"):return {"state":"NOT_CONFIGURED"}
     row=table.get_item(Key={"pk":key+"#r12-content-execution#"+day},ConsistentRead=True).get("Item")
     if not row:return {"state":"NOT_RUN"}
@@ -2874,7 +2901,7 @@ def r12_lane_cached(table,key,now):
 
 def r12_lane_execute(table,key,now):
     day=now.astimezone(IST).date().isoformat()
-    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE"}
+    if day<"2026-12-14":return {"state":"INACTIVE"}
     if key!=os.environ.get("ANALYTICS_OWNER"):return {"state":"NOT_CONFIGURED"}
     research=r12_creator_cached(table,key,now)
     if research.get("state") not in ("OBSERVED","PARTIAL"):return {"state":"WAITING_RESEARCH"}
@@ -3016,7 +3043,7 @@ def r12_small_peers_collect(secret,read,now):
 
 def r12_small_peers_cached(table,key,now):
     day=now.astimezone(IST).date().isoformat()
-    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE"}
+    if day<"2026-12-14":return {"state":"INACTIVE"}
     if key!=os.environ.get("ANALYTICS_OWNER"):return {"state":"NOT_CONFIGURED"}
     row=table.get_item(Key={"pk":key+"#r12-small-peers#"+day},ConsistentRead=True).get("Item")
     return json.loads(row["data"]) if row else {"state":"NOT_RUN"}
@@ -3176,7 +3203,7 @@ def r12_campaign_view(table,key,now):
 
 def r12_creator_cached(table,key,now):
     day=now.astimezone(IST).date().isoformat()
-    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE","publish_authorized":False}
+    if day<"2026-12-14":return {"state":"INACTIVE","publish_authorized":False}
     if key!=os.environ.get("ANALYTICS_OWNER"):return {"state":"NOT_CONFIGURED","publish_authorized":False}
     row=table.get_item(Key={"pk":key+"#r12-creator-intelligence#"+day},ConsistentRead=True).get("Item")
     if not row:return {"state":"NOT_COLLECTED","publish_authorized":False}
@@ -3200,7 +3227,7 @@ def r12_creator_scheduled(table,now,runtime=None):
 def r12_creator_operation(table,key,now,runtime=None):
     """Shared owner/scheduled daily reservation; no automatic retries."""
     day=now.astimezone(IST).date().isoformat()
-    if not "2026-12-14"<=day<="2026-12-20":return {"state":"INACTIVE","publish_authorized":False}
+    if day<"2026-12-14":return {"state":"INACTIVE","publish_authorized":False}
     pk=key+"#r12-creator-intelligence#"+day
     prior=table.get_item(Key={"pk":pk},ConsistentRead=True).get("Item")
     if prior:return json.loads(prior["data"])
@@ -3416,8 +3443,53 @@ def analytics_scheduled(table,now,runtime=None):
     except Exception as exc:
         return {"status":"FAILED","reason":type(exc).__name__}
 
+def r14_operational_status(table,now):
+    """Sanitized read-only evidence through the existing analytics invoke role.
+
+    No provider requests, secrets, user data, publication actions or retries.
+    Yesterday and today are kept distinct; absence is not a successful run.
+    """
+    days=[]
+    for offset in (1,0):
+        day=(now.astimezone(IST).date()-timedelta(days=offset)).isoformat()
+        row={"day":day,"scheduler":{"state":"UNOBSERVED"},"hawkeye":{"state":"UNOBSERVED"}}
+        try:
+            plan=plan_read(table,day)
+            obs=(plan or {}).get("schedule_observation") or {}
+            if obs.get("day")==day and obs.get("schema")==1 and isinstance(obs.get("observed"),dict) and isinstance(obs.get("missed_or_unobserved"),list):
+                row["scheduler"]={"state":"OBSERVED","ticks":len(obs["observed"]),
+                                  "missed_or_unobserved":len(obs["missed_or_unobserved"]),
+                                  "expected":obs.get("expected_count"),"last_observed_at":obs.get("last_observed_at"),
+                                  "worker_completion_verified":False}
+        except Exception:
+            row["scheduler"]={"state":"UNAVAILABLE"}
+        try:
+            raw=table.get_item(Key={"pk":"nickfury#delivery#"+day+"#r14-native-observation"},ConsistentRead=True).get("Item",{})
+            data=json.loads(raw["data"]) if raw else {}
+            at=analytics_time(data.get("observed_at"))
+            if data.get("schema")==1 and data.get("day")==day and at and at<=now and at.astimezone(IST).date().isoformat()==day:
+                allowed=("FUTURE","DUE_UNCONFIRMED","MISSED_OR_UNCONFIRMED","RECEIPT_RECORDED","RECONCILIATION_REQUIRED")
+                counts=data.get("counts",{})
+                if not isinstance(counts,dict) or any(k not in allowed or type(v) is not int or not 0<=v<=40 for k,v in counts.items()):
+                    raise ValueError("invalid campaign observation")
+                row["hawkeye"]={"state":data.get("campaign_state"),"observed_at":at.isoformat(),
+                                "counts":counts,"budget_fresh":data.get("budget_fresh") is True,
+                                "legacy_disabled":data.get("legacy_disabled") is True,
+                                "provider_readback_verified":False}
+        except Exception:
+            row["hawkeye"]={"state":"UNAVAILABLE"}
+        days.append(row)
+    return {"status":"OBSERVED" if any(d["scheduler"]["state"]=="OBSERVED" or d["hawkeye"]["state"]=="OBSERVED" for d in days) else "UNOBSERVED",
+            "days":days,"publication_authorized":False,"operational_acceptance":False}
+
+
 def handler(event, context):
     import boto3
+    if event=={"action":"r14_operational_status"}:
+        try:
+            return r14_operational_status(boto3.resource("dynamodb").Table(os.environ["CHAT_TABLE"]),datetime.now(IST))
+        except Exception:
+            return {"status":"UNAVAILABLE","operational_acceptance":False,"publication_authorized":False}
     # IAM-only smoke preview: no HTTP entry point can use this action.
     if event=={"action":"friday_executive_preview"}:
         try:

@@ -610,6 +610,7 @@ def handler(event,context):
                                       if isinstance(v,dict)}}))
         try:
             observation=native_campaign_status(table,now)
+            record_native_observation(table,now,observation,disabled)
             if observation.get("status")=="OBSERVED":
                 print(json.dumps({"action":"native_campaign_observation","counts":observation["counts"],
                                   "budget_fresh":observation["budget_fresh"]}))
@@ -726,6 +727,18 @@ def native_campaign_status(table,now):
                       "provider_readback_verified":False})
     return {"status":"OBSERVED","campaign_sha256":data["assets_sha256"],"slots":slots,"counts":counts,
             "budget_fresh":native_budget_ok(table,now),"publication_authorized":False}
+
+
+def record_native_observation(table,now,observation,legacy_disabled):
+    """Keep one sanitized daily observation using existing delivery-key permissions."""
+    day=now.astimezone(IST).date().isoformat()
+    data={"schema":1,"day":day,"observed_at":now.isoformat(),
+          "campaign_state":observation["status"],"counts":observation.get("counts",{}),
+          "budget_fresh":observation.get("budget_fresh") is True,
+          "legacy_disabled":legacy_disabled is True,"provider_readback_verified":False}
+    table.put_item(Item={"pk":"nickfury#delivery#"+day+"#r14-native-observation",
+                         "data":json.dumps(data),"expires":int(now.timestamp())+TTL})
+    return data
 
 
 def native_due(asset,now):
