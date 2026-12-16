@@ -1,8 +1,9 @@
 name: Native social live smoke (no publishing)
 on:
-  push:
+  workflow_run:
+    workflows: ['Avengers CI/CD']
+    types: [completed]
     branches: [main]
-    paths: ['.github/workflows/r14-native-social-smoke.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,14 +12,31 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select only diagnostic changes or explicit dispatch
+        id: selected
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" == "workflow_dispatch" ]] || git diff --name-only HEAD^1 HEAD | grep -Fxq '.github/workflows/r14-native-social-smoke.yml'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Assume existing invoke-only analytics role
+        if: steps.selected.outputs.run == 'true'
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
         with:
           role-to-assume: arn:aws:iam::197517025619:role/launchlayer-friday-analytics-verify
@@ -26,6 +44,7 @@ jobs:
           allowed-account-ids: '197517025619'
           role-duration-seconds: 900
       - name: Observe native campaign ledger and refresh read-only analytics
+        if: steps.selected.outputs.run == 'true'
         env:
           AWS_MAX_ATTEMPTS: '1'
           AWS_PAGER: ''
@@ -68,6 +87,7 @@ jobs:
                       "instagram":sources.get("instagram","UNVERIFIED"),
                       "youtube":sources.get("youtube","UNVERIFIED"),
                       "campaign_observations":days,
+                      "direct_readiness":campaign.get("direct_readiness",{"campaign":"UNVERIFIED","budget":"UNVERIFIED"}),
                       "s3_live_read_verified":False,
                       "write_permissions_verified":False,
                       "public_post_verified":False}
