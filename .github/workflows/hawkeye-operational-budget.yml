@@ -1,0 +1,70 @@
+name: Hawkeye controlled budget recovery
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/hawkeye-operational-budget.yml']
+  schedule:
+    - cron: '15 0 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hawkeye-budget-recovery
+  cancel-in-progress: false
+jobs:
+  recover:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: arn:aws:iam::197517025619:role/launchlayer-avengers-github-cd
+          aws-region: ap-south-1
+          allowed-account-ids: '197517025619'
+          role-duration-seconds: 900
+      - name: Record real AWS budget evidence through Hawkeye
+        env:
+          AWS_PAGER: ''
+        run: |
+          python3 - <<'PY'
+          import json, subprocess, tempfile
+          from datetime import datetime, timezone, timedelta
+          from decimal import Decimal
+          from pathlib import Path
+          def aws(*args):
+              return json.loads(subprocess.check_output(["aws", *args, "--output", "json", "--no-cli-pager"]))
+          budget=aws("budgets","describe-budget","--account-id","197517025619","--budget-name","launchlayer-sales-dev-monthly")["Budget"]
+          limit=budget["BudgetLimit"]
+          actual=budget["CalculatedSpend"]["ActualSpend"]
+          forecast=budget["CalculatedSpend"].get("ForecastedSpend")
+          values=[limit,actual]+([forecast] if forecast else [])
+          if any(v["Unit"]!="USD" for v in values):
+              raise SystemExit("Unexpected budget currency")
+          cap=Decimal(limit["Amount"])
+          spent=Decimal(actual["Amount"])
+          predicted=Decimal(forecast["Amount"]) if forecast else None
+          if not all(v.is_finite() and v>=0 for v in [cap,spent]+([predicted] if predicted is not None else [])) or cap<=0 or cap>Decimal("2.50"):
+              raise SystemExit("Invalid budget values or cap")
+          ok=spent<cap and (predicted is None or predicted<=cap)
+          now=datetime.now(timezone(timedelta(hours=5,minutes=30)))
+          day=now.date().isoformat()
+          def invoke(payload):
+              with tempfile.TemporaryDirectory() as d:
+                  out=Path(d)/"response.json"
+                  meta=aws("lambda","invoke","--function-name","launchlayer-hawkeye","--cli-binary-format","raw-in-base64-out","--payload",json.dumps(payload),str(out))
+                  if meta.get("FunctionError") or meta.get("StatusCode")!=200:
+                      raise SystemExit("Hawkeye invocation failed")
+                  return json.loads(out.read_text())
+          result=invoke({"action":"hawkeye_record_budget","day":day,"budget_ok":ok,"source":"AWS Budgets DescribeBudget","spend_note":f"USD actual={spent}; limit={cap}; forecast={predicted}","observed_at":now.isoformat()})
+          if result.get("status")!="RECORDED" or result.get("budget_ok") is not ok:
+              raise SystemExit("Budget evidence not recorded")
+          print(json.dumps({"budget_recorded":True,"budget_ok":ok}))
+          status=invoke({"action":"hawkeye_native_campaign_status","day":day})
+          print(json.dumps({"campaign_status":status.get("status"),"budget_fresh":status.get("budget_fresh")}))
+          if not ok:
+              raise SystemExit("AWS budget gate blocked")
+          PY
