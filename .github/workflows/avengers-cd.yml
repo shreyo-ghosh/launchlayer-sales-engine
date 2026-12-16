@@ -95,7 +95,12 @@ jobs:
       - run: python thor/auditor.py --release "${{ github.sha }}"
   release:
     needs: [ci, thor]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.expected_release_sha == github.sha && (inputs.operation == 'verify' || vars.AVENGERS_CD_PAUSED != 'true')
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.expected_release_sha == github.sha &&
+        (inputs.operation == 'verify' || vars.AVENGERS_CD_PAUSED != 'true')) ||
+       (github.event_name == 'push' && vars.AVENGERS_CD_AUTO_DEPLOY == 'true' &&
+        vars.AVENGERS_CD_PAUSED != 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -119,7 +124,7 @@ jobs:
           role-duration-seconds: 900
       - name: Verify and release changed code only
         env:
-          OPERATION: ${{ inputs.operation }}
+          OPERATION: ${{ github.event_name == 'push' && 'deploy' || inputs.operation }}
           FUNCTION: ${{ inputs.function_name }}
           BACKUP_SHA: ${{ inputs.backup_sha256 }}
           BACKUP_VERSION: ${{ inputs.backup_version }}
@@ -132,13 +137,16 @@ jobs:
           elif [[ -n "$FUNCTION$BACKUP_SHA$BACKUP_VERSION$EXPECTED_SHA" ]]; then
             echo "STOP: rollback inputs are rollback-only"; exit 1
           fi
+          if [[ "$OPERATION" == deploy ]]; then
+            python bootstrap/avengers_cd.py --operation verify
+          fi
           python bootstrap/avengers_cd.py "${args[@]}"
 
       - name: Thor verifies actual deployed packages
-        if: inputs.operation == 'deploy'
+        if: github.event_name == 'push' || inputs.operation == 'deploy'
         run: python thor/verify_deployed.py --release "${{ github.sha }}" --output /tmp/thor-deployment.json
       - name: Retain sanitized deployment evidence
-        if: inputs.operation == 'deploy'
+        if: github.event_name == 'push' || inputs.operation == 'deploy'
         uses: actions/upload-artifact@v4
         with:
           name: thor-deployment-${{ github.sha }}

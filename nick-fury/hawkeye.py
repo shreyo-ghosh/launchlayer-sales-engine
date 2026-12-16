@@ -560,6 +560,11 @@ def handler(event,context):
         return {"status":"REJECTED"}
     action=event.get("action")
     table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
+    if action=="hawkeye_native_campaign_status" and set(event)=={"action","day"}:
+        try:
+            return native_campaign_status(table,now)
+        except Exception as exc:
+            return {"status":"UNAVAILABLE","reason":type(exc).__name__,"publication_authorized":False}
     if action=="hawkeye_stage_native_campaign":
         if set(event)!={"action","day","assets","assets_sha256"}:
             return {"status":"REJECTED"}
@@ -600,7 +605,16 @@ def handler(event,context):
         except Exception:
             disabled=False
         res=auto_publish(table,boto3.client("ssm"),event["day"],now,legacy_disabled=disabled)
-        print(json.dumps({"status":res.get("status"),"action":action,"published":res.get("published",0)}))
+        print(json.dumps({"status":res.get("status"),"action":action,"published":res.get("published",0),
+                          "channels":{ch:v.get("status") for ch,v in res.get("channels",{}).items()
+                                      if isinstance(v,dict)}}))
+        try:
+            observation=native_campaign_status(table,now)
+            if observation.get("status")=="OBSERVED":
+                print(json.dumps({"action":"native_campaign_observation","counts":observation["counts"],
+                                  "budget_fresh":observation["budget_fresh"]}))
+        except Exception as exc:
+            print(json.dumps({"action":"native_campaign_observation","status":"UNAVAILABLE","reason":type(exc).__name__}))
         return res
     if action not in ("hawkeye_preflight","hawkeye_publish_linkedin","hawkeye_reconcile") or set(event)!=({"action","day","draft_fingerprint"} if action=="hawkeye_publish_linkedin" else {"action","day"}):
         return {"status":"REJECTED"}
@@ -670,6 +684,49 @@ def native_campaign_assets(table,now):
     if min(days)<=now.astimezone(IST).date()<=max(days):
         return assets
     return None
+
+def native_campaign_status(table,now):
+    """Read-only per-fingerprint ledger reconciliation, including elapsed slots.
+
+    A stored provider ID is not fresh provider readback. No calls to publish,
+    replace campaigns, release locks or rewrite fingerprints are made here.
+    """
+    row=table.get_item(Key={"pk":NATIVE_CAMPAIGN_KEY},ConsistentRead=True).get("Item",{})
+    if not row:
+        return {"status":"NOT_STAGED","publication_authorized":False}
+    data=json.loads(row["data"])
+    assets=validate_approved_assets(data["assets"])
+    if data.get("schema")!=1 or digest(assets)!=data.get("assets_sha256") or not 1<=len(assets)<=40:
+        raise ValueError("campaign integrity failed")
+    slots=[]; counts={}
+    for a in assets:
+        fp=a["fingerprint"]; channel=a["channel"]
+        due=datetime.fromisoformat(a["native_payload"]["publish_at"])
+        receipt=table.get_item(Key={"pk":f"nickfury#autonomy#published-fp-v1#{fp}"},
+                               ConsistentRead=True).get("Item",{})
+        raw_status=receipt.get("status")
+        provider_id=receipt.get("provider_post_id")
+        if receipt and receipt.get("channel")!=channel:
+            state="RECONCILIATION_REQUIRED"
+        elif raw_status=="PUBLISHED" and isinstance(provider_id,str) and provider_id:
+            state="RECEIPT_RECORDED"
+        elif raw_status in ("RESERVED","SUBMITTED","UNCERTAIN","CONTAINER_PENDING","PUBLISHED"):
+            state="RECONCILIATION_REQUIRED"
+        elif raw_status not in (None,"RELEASED"):
+            state="RECONCILIATION_REQUIRED"
+        elif now<due:
+            state="FUTURE"
+        elif native_due(a,now):
+            state="DUE_UNCONFIRMED"
+        else:
+            state="MISSED_OR_UNCONFIRMED"
+        counts[state]=counts.get(state,0)+1
+        slots.append({"channel":channel,"fingerprint":fp,"publish_at":due.isoformat(),
+                      "state":state,"provider_receipt":state=="RECEIPT_RECORDED",
+                      "provider_readback_verified":False})
+    return {"status":"OBSERVED","campaign_sha256":data["assets_sha256"],"slots":slots,"counts":counts,
+            "budget_fresh":native_budget_ok(table,now),"publication_authorized":False}
+
 
 def native_due(asset,now):
     at=datetime.fromisoformat(asset["native_payload"]["publish_at"])
@@ -1094,15 +1151,24 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
         return {"status":"BLOCKED","reason":"native campaign ledger invalid","published":0,"channels":{}}
     # Reconcile pending LinkedIn delivery first; uncertain channels stay isolated.
     li_row=table.get_item(Key={"pk":delivery_key(day)},ConsistentRead=True).get("Item") or {}
+    linkedin_reconciliation_failed=False
     if li_row.get("status")=="SUBMITTED":
-        api=publora_api or provider(ssm)
-        reconcile(table,day,now,api)
+        try:
+            api=publora_api or provider(ssm)
+            reconcile(table,day,now,api)
+        except Exception:
+            # An unavailable legacy LinkedIn integration must not halt native channels.
+            linkedin_reconciliation_failed=True
 
     used_assets,_=load_used_assets(table,now)
     results={};published=0
+    if linkedin_reconciliation_failed:
+        results["LinkedIn"]={"status":"RECONCILIATION_REQUIRED"}
     http_fn=http_request or _official_http
     sleep=sleep or time.sleep
     for channel in ("LinkedIn","Instagram","YouTube"):
+        if channel=="LinkedIn" and linkedin_reconciliation_failed:
+            continue
         ch_cfg=config.get("social",{}).get("channels",{}).get(channel,{})
         if ch_cfg.get("paused") is True:
             results[channel]={"status":"PAUSED"};continue

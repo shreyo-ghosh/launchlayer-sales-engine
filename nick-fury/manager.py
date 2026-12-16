@@ -1026,6 +1026,31 @@ def pepper_runtime_report(table,plan,now):
             "next_dependency":dep,"growth_campaign":pepper_growth_campaign(plan,now)}
 
 
+def schedule_observation(previous, now):
+    """Observe the existing EventBridge cadence; never replay a missing slot.
+
+    A tick proves manager observation, not worker completion or publication.
+    Keep a bounded per-day ledger within the existing CAS-protected plan.
+    """
+    local = now.astimezone(IST)
+    day = local.date().isoformat()
+    expected = sorted([f"{minute//60:02d}:{minute%60:02d}"
+                       for minute in range(390, 1201, 30)] + ["07:15"])
+    old = previous if isinstance(previous, dict) and previous.get("day") == day else {}
+    observed = {k: v for k, v in old.get("observed", {}).items()
+                if k in expected and isinstance(v, str)}
+    for slot in expected:
+        due = datetime.fromisoformat(day + "T" + slot + ":00+05:30")
+        if timedelta(0) <= local - due < timedelta(minutes=5):
+            observed.setdefault(slot, stamp(local))
+    missed = [slot for slot in expected if slot not in observed and
+              local - datetime.fromisoformat(day + "T" + slot + ":00+05:30") >= timedelta(minutes=5)]
+    return {"schema": 1, "day": day, "observed": observed,
+            "missed_or_unobserved": missed, "expected_count": len(expected),
+            "last_observed_at": max([stamp(local)] + list(observed.values())),
+            "recovery": "RECONCILE_ONLY", "completion_verified": False}
+
+
 def tick(table,legacy,now):
     day=now.astimezone(IST).date().isoformat()
     key=key_for(day)
@@ -1033,6 +1058,7 @@ def tick(table,legacy,now):
     revision=int(row.get("rev",0))
     plan=json.loads(row["data"]) if row.get("data") else make_plan(now,load_snapshot(legacy))
     plan=advance(plan,now,revision_reader(plan,table))
+    plan["schedule_observation"]=schedule_observation(plan.get("schedule_observation"),now)
     rev=plan.get("editorial_revision")
     if rev:
         tasks={t["stage"]:t for t in plan["tasks"]}
@@ -1055,7 +1081,8 @@ def tick(table,legacy,now):
         if exc.response["Error"]["Code"]=="ConditionalCheckFailedException":
             return {"status":"CONCURRENT_TICK","day":day}
         raise
-    return {"status":"MANAGED","day":day,**plan["summary"]}
+    return {"status":"MANAGED","day":day,**plan["summary"],
+            "missed_or_unobserved_ticks":len(plan["schedule_observation"]["missed_or_unobserved"])}
 
 def api_reply(code,data):
     return {"statusCode":code,"headers":{"Content-Type":"application/json","Cache-Control":"no-store",
