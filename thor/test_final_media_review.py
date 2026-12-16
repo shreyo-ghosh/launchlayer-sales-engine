@@ -41,6 +41,15 @@ class MediaReviewTests(unittest.TestCase):
         self.assertEqual(m.assess(self.packet,r)["score"],97)
         self.assertEqual(m.assess(self.packet,r)["state"],"REVISE")
 
+    def test_high_aggregate_cannot_hide_weak_thumbnail_or_visuals(self):
+        for dimension,value in (("title_thumbnail_alignment",8),("visual_quality",13)):
+            r=review(self.packet);r["scores"][dimension]=value
+            result=m.assess(self.packet,r)
+            self.assertGreaterEqual(result["score"],95)
+            self.assertEqual(result["state"],"REVISE")
+            self.assertEqual(result["creative_floor_unmet"],[dimension])
+            self.assertFalse(result["publication_authorized"])
+
     def test_mismatched_file_and_missing_evidence_rejected(self):
         for edit in (lambda r:r.update(media_sha256="b"*64),
                      lambda r:r.update(full_playback_reviewed=False),

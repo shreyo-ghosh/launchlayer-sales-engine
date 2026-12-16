@@ -58,6 +58,8 @@ jobs:
           command -v ffprobe
           command -v espeak-ng
       - run: python -m unittest discover -s launchlayer-operations -v
+      - name: Require offline transcription caption contract tests
+        run: node --test launchlayer-operations/test_transcribe_voice.mjs
       - name: Require actual narrated media acceptance
         run: python -m unittest discover -s launchlayer-operations -p test_render_narrated.py -v
       - name: Require THOR actual MP4 and final-review acceptance tests

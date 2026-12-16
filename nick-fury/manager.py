@@ -585,6 +585,42 @@ def social_day(table,day):
         except Exception:checks.append({"slot":slot,"state":"UNAVAILABLE","channels":{}})
     return {"day":day,"checkpoints":checks,"observed":sum(c["state"]=="OBSERVED" for c in checks),"expected":4}
 
+def pepper_editorial_decision(channel, trajectory):
+    """Use one recent 24h baseline, selected independently of performance."""
+    metric = {"Instagram": "saved", "YouTube": "comments", "LinkedIn": "comments"}[channel]
+    decision = {"action": "COLLECT_EVIDENCE", "metric": metric,
+                "next_step": f"Capture native views and {metric} at 24–30 hours after publication.",
+                "evidence": None}
+    for check in reversed(trajectory):
+        candidates = []
+        for post in check["posts"]:
+            growth = post["growth"]
+            if (growth and growth["checkpoint_hours"] == 24
+                    and isinstance(post["id"], str) and post["id"].strip()):
+                candidates.append(post)
+        if not candidates:
+            continue
+        post = min(candidates, key=lambda p: (p["growth"]["age_hours"], p["id"]))
+        growth = post["growth"]
+        views, count = growth["views"], post["metrics"].get(metric)
+        decision["evidence"] = {"post_id": post["id"], "format": growth["format"],
+                                "observed_at": check["observed_at"], "age_hours": growth["age_hours"],
+                                "views": views, metric: count}
+        if not views or count is None:
+            return decision
+        if count == 0:
+            step = ("Ask viewers to save the diagnostic checklist." if metric == "saved" else
+                    "Ask which error viewers encountered during the lab.")
+        elif metric == "saved":
+            step = "Test a save prompt that names the exact troubleshooting step to revisit."
+        else:
+            return {**decision, "action": "REVIEW_COMMENTS",
+                    "next_step": "Check for recurring learner questions before drafting a follow-up lab."}
+        return {**decision, "action": "TEST_CTA", "next_step": step,
+                "measurement": f"Confirm matching format and hold topic and opening fixed. Compare {metric} per view at 24–30 hours on this channel as directional evidence only."}
+    return decision
+
+
 def social_strategy_evidence(table,day):
     prev=(datetime.fromisoformat(day)-timedelta(days=1)).date().isoformat()
     data=social_day(table,prev)
@@ -592,7 +628,7 @@ def social_strategy_evidence(table,day):
     # Per-channel use latest observed checkpoint; record coverage of all four.
     # Keep the actual same-slot 24h comparison and latest metrics separate.
     for ch in SOCIAL_CHANNELS:
-        available=[c for c in data["checkpoints"] if c.get("channels",{}).get(ch,{}).get("state") in ("OBSERVED","PARTIAL")]
+        available=[c for c in data["checkpoints"] if c["state"]=="OBSERVED" and c.get("channels",{}).get(ch,{}).get("state") in ("OBSERVED","PARTIAL")]
         if not available:
             summary["channels"][ch]={"state":"UNAVAILABLE","observed_checkpoints":0};continue
         latest=available[-1];source=latest["channels"][ch]
@@ -608,6 +644,7 @@ def social_strategy_evidence(table,day):
                 "account":measured["account"],"posts":[{"id":p["id"],"metrics":p["metrics"],"growth":growth_observation(ch,p,check["observed_at"])} for p in measured["posts"] if p["id"] in tracked]})
         # No raw captions in model data.
         summary["channels"][ch]={"state":source["state"],"observed_checkpoints":len(available),"trajectory":trajectory,
+            "editorial_decision":pepper_editorial_decision(ch, trajectory),
             "latest_slot":latest["slot"],"observed_at":latest["observed_at"],"account":source["account"],
             "posts":[{k:p[k] for k in ("id","format","published","metrics")} for p in source["posts"][:5]],
             "comparison_slot":comparable[-1]["slot"] if comparable else None,"comparison":comparison}
@@ -786,6 +823,19 @@ def validate_pepper_assets(assets):
         seen.add(fp)
         normalized.append(item)
     return normalized
+
+def pepper_editorial_report(plan, now):
+    day = (now.astimezone(IST).date() - timedelta(days=1)).isoformat()
+    social = plan.get("previous_day_social") or {}
+    channels = social.get("channels", {}) if social.get("day") == day else {}
+    decisions = {}
+    for channel in SOCIAL_CHANNELS:
+        row = channels.get(channel, {})
+        decision = row.get("editorial_decision") if row.get("state") in ("OBSERVED", "PARTIAL") else None
+        decisions[channel] = decision or pepper_editorial_decision(channel, [])
+    return {"day": day, "channels": decisions, "publication_authorized": False,
+            "scope": "Advisory only. A single post cannot establish retention, causality or a winning variant."}
+
 
 def pepper_growth_campaign(plan, now):
     """Time-boxed R12 advisory overlay; existing sales workflow is unchanged."""
@@ -1023,6 +1073,7 @@ def pepper_runtime_report(table,plan,now):
             "approved_asset_count":len(approved_assets) if ledger_verified else None,
             "reservation_candidates":{ch:decisions[ch]["fingerprint"] for ch in PEPPER_CHANNELS if decisions[ch].get("action")=="PROPOSE_RESERVATION"},
             "scope":"Work requests only; no dispatch, reservation, content approval or public submission.",
+            "editorial":pepper_editorial_report(plan,now),
             "next_dependency":dep,"growth_campaign":pepper_growth_campaign(plan,now)}
 
 
