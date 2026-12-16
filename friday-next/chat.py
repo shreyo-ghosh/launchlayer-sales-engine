@@ -741,7 +741,7 @@ def native_crm_status(table,key):
             "scope":"Native CRM records; imported records are not evidence of actual cash received."}
 
 # R5: additive owner-scoped commercial registry. Separate from CRM v1 and consent.
-R5_ACTIONS=("r5_business_view","r5_leads_preview","r5_leads_commit","r5_proposal_preview","r5_thor_view","r5_refresh_preview","r5_refresh_commit","r5_lead_promote_preview","r5_lead_promote_commit","r5_receipt_preview","r5_receipt_commit","r5_growth_view","r5_growth_snapshot_preview","r5_growth_snapshot_commit","r5_content_pack_create","r5_asset_approve_commit","r5_analytics_view","r5_analytics_refresh","r12_creator_refresh","r12_post_register")
+R5_ACTIONS=("r5_business_view","r5_leads_preview","r5_leads_commit","r5_proposal_preview","r5_thor_view","r5_refresh_preview","r5_refresh_commit","r5_lead_promote_preview","r5_lead_promote_commit","r5_receipt_preview","r5_receipt_commit","r5_growth_view","r5_growth_snapshot_preview","r5_growth_snapshot_commit","r5_content_pack_create","r5_asset_approve_commit","r5_analytics_view","r5_analytics_refresh","r12_creator_refresh","r12_post_register","r14_local_job_pull")
 R5_LEAD_LIMIT=200
 def r5_lead_load(table,key):
     row=table.get_item(Key={"pk":key+"#business-leads-v1"},ConsistentRead=True).get("Item")
@@ -1032,6 +1032,11 @@ def r5_thor_view(table,key,now):
 
 def r5_business_operation(table,key,body,now):
     action=body["action"]
+    if action=="r14_local_job_pull":
+        if body!={"action":action}:raise ValueError("exact local job request")
+        if key!=os.environ.get("ANALYTICS_OWNER") or os.environ.get("ANALYTICS_LIVE_ENABLED")!="true":
+            return reply(403,{"error":"Local production owner not configured or unauthorized"})
+        return reply(200,r14_local_job(table,key,now))
     if action in ("r5_analytics_view","r5_analytics_refresh"):
         if body!={"action":action}:raise ValueError("exact analytics request")
         return reply(200,analytics_operation(table,key,action,now))
@@ -2945,6 +2950,29 @@ def r12_lane_execute(table,key,now):
     return result
 
 
+def r14_local_job(table,key,now):
+    """Export one digest-bound private draft; never issue remote shell commands or approvals."""
+    if key!=os.environ.get("ANALYTICS_OWNER") or os.environ.get("ANALYTICS_LIVE_ENABLED")!="true":
+        return {"state":"NOT_CONFIGURED","publication_authorized":False}
+    result=r12_lane_cached(table,key,now)
+    day=now.astimezone(IST).date().isoformat()
+    if result.get("state")!="DRAFTS_READY" or not r12_lane_valid(result,day):
+        return {"state":"WAITING_DRAFT","publication_authorized":False}
+    stage=result["stages"][3]
+    pack=stage["evidence"]["output"]
+    cue=pack.get("voiceover_draft") or {}
+    if pack.get("episode") not in ("ep01","ep02","ep03","ep04","ep05") or cue.get("episode")!=pack["episode"]:
+        return {"state":"WAITING_DRAFT","publication_authorized":False}
+    if cue.get("script_sha256")!=fingerprint({k:v for k,v in cue.items() if k!="script_sha256"}):
+        return {"state":"EVIDENCE_REJECTED","publication_authorized":False}
+    # Export only fixed template fields, not user data, provider responses or credentials.
+    template={k:pack[k] for k in ("episode","title","thumbnail","hook","diagram","shots","narration","acceptance","lab_kind")}
+    job={"schema":1,"day":day,"task":"DRAFT_RECORDING_PACK","template":template,
+         "source_stage_sha256":stage["evidence_sha256"],"cue_sha256":cue["script_sha256"],
+         "publication_authorized":False}
+    return {"state":"DRAFT_AVAILABLE","job":job,"job_sha256":fingerprint(job),"publication_authorized":False}
+
+
 def r12_lane_scheduled(table,now):
     if os.environ.get("ANALYTICS_LIVE_ENABLED")!="true":return {"status":"DISABLED"}
     owner=os.environ.get("ANALYTICS_OWNER","")
@@ -3443,6 +3471,54 @@ def analytics_scheduled(table,now,runtime=None):
     except Exception as exc:
         return {"status":"FAILED","reason":type(exc).__name__}
 
+def r14_direct_campaign_readiness(table,now):
+    """Direct scoped ledger read independent of whether Hawkeye has ticked.
+
+    This only checks staged ledger integrity and budget observation freshness;
+    it does not verify S3, provider write scopes, approval identity or delivery.
+    No receipt/autonomy keys, provider calls, secrets, writes or new IAM grants.
+    """
+    out={"campaign":"UNOBSERVED","budget":"UNOBSERVED","channels":{},
+         "s3_live_read_verified":False,"write_permissions_verified":False,
+         "publication_authorized":False}
+    try:
+        row=table.get_item(Key={"pk":"nickfury#delivery#native-campaign-v1"},ConsistentRead=True).get("Item",{})
+        if not row:
+            out["campaign"]="NOT_STAGED"
+        else:
+            data=json.loads(row["data"])
+            assets=data["assets"]
+            if data.get("schema")!=1 or not isinstance(assets,list) or not 1<=len(assets)<=40 or fingerprint(assets)!=data.get("assets_sha256"):
+                raise ValueError("campaign integrity")
+            counts={}
+            seen=set()
+            for asset in assets:
+                channel=asset["channel"];fp=asset["fingerprint"];payload=asset["native_payload"]
+                if (channel not in ("Instagram","YouTube") or asset.get("kind")!="video" or not isinstance(fp,str)
+                    or fp in seen or fingerprint({"channel":channel,"kind":"video","native_payload":payload})!=fp):
+                    raise ValueError("asset integrity")
+                seen.add(fp)
+                at=analytics_time(payload.get("publish_at"))
+                if not at:raise ValueError("invalid slot")
+                slot="future" if at>now else "due_window" if now-at<timedelta(minutes=30) else "elapsed"
+                c=counts.setdefault(channel,{"future":0,"due_window":0,"elapsed":0})
+                c[slot]+=1
+            out["campaign"]="LEDGER_PRESENT";out["channels"]=counts
+    except Exception:
+        out["campaign"]="UNAVAILABLE_OR_INVALID"
+    try:
+        row=table.get_item(Key={"pk":"nickfury#delivery#budget-v1"},ConsistentRead=True).get("Item",{})
+        if not row:out["budget"]="MISSING"
+        else:
+            data=json.loads(row["data"]);at=analytics_time(data.get("observed_at"))
+            if data.get("schema")!=1 or data.get("kind")!="budget_check" or type(data.get("budget_ok")) is not bool or not at or at>now:
+                out["budget"]="INVALID"
+            elif now-at>timedelta(hours=24):out["budget"]="STALE"
+            else:out["budget"]="FRESH_RECORDED_OK" if data["budget_ok"] else "FRESH_RECORDED_BLOCK"
+    except Exception:out["budget"]="UNAVAILABLE"
+    return out
+
+
 def r14_operational_status(table,now):
     """Sanitized read-only evidence through the existing analytics invoke role.
 
@@ -3480,7 +3556,8 @@ def r14_operational_status(table,now):
             row["hawkeye"]={"state":"UNAVAILABLE"}
         days.append(row)
     return {"status":"OBSERVED" if any(d["scheduler"]["state"]=="OBSERVED" or d["hawkeye"]["state"]=="OBSERVED" for d in days) else "UNOBSERVED",
-            "days":days,"publication_authorized":False,"operational_acceptance":False}
+            "days":days,"direct_readiness":r14_direct_campaign_readiness(table,now),
+            "publication_authorized":False,"operational_acceptance":False}
 
 
 def handler(event, context):
