@@ -20,6 +20,26 @@ jobs:
           role-to-assume: arn:aws:iam::197517025619:role/launchlayer-friday-analytics-verify
           aws-region: ap-south-1
           role-duration-seconds: 900
+      - name: Read R14 operational evidence (no provider writes)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          AWS_MAX_ATTEMPTS=1 aws lambda invoke --function-name launchlayer-friday-next --cli-binary-format raw-in-base64-out \
+            --payload '{"action":"r14_operational_status"}' /tmp/r14-operations.json >/tmp/r14-invoke.json
+          python3 - <<'PY'
+          import json
+          invoke=json.load(open("/tmp/r14-invoke.json"))
+          r=json.load(open("/tmp/r14-operations.json"))
+          if invoke.get("FunctionError") or r.get("status") not in ("OBSERVED","UNOBSERVED"):
+              raise SystemExit("R14 operational evidence unavailable; verify runtime release and scoped ledger access")
+          print(json.dumps(r))
+          with open("/tmp/r14-summary.md","w") as f:
+              f.write("### R14 operational evidence (not acceptance)\\n\\n")
+              for d in r.get("days",[]):
+                  f.write(f"- {d['day']}: scheduler {d['scheduler']['state']}; Hawkeye {d['hawkeye']['state']}\\n")
+          if r["status"]!="OBSERVED":
+              print("::warning::No R14 operational observation recorded; investigate missing ticks/activation")
+          PY
       - name: Run the collector and check source statuses (no values printed)
         run: |
           set -euo pipefail
@@ -51,8 +71,8 @@ jobs:
             exit 0
           fi
           day=$(TZ=Asia/Kolkata date +%F)
-          if [[ "$day" < "2026-12-14" || "$day" > "2026-12-20" ]]; then
-            echo "R12 research window inactive."
+          if [[ "$day" < "2026-12-14" ]]; then
+            echo "Research not yet active."
             exit 0
           fi
           aws lambda invoke --function-name launchlayer-friday-next --cli-binary-format raw-in-base64-out \
@@ -73,7 +93,7 @@ jobs:
             exit 0
           fi
           day=$(TZ=Asia/Kolkata date +%F)
-          if [[ "$day" < "2026-12-14" || "$day" > "2026-12-20" ]]; then exit 0; fi
+          if [[ "$day" < "2026-12-14" ]]; then exit 0; fi
           aws lambda invoke --function-name launchlayer-friday-next --cli-binary-format raw-in-base64-out \
             --payload '{"action":"r12_small_peer_collect_daily"}' /tmp/r12-peers.json >/dev/null
           python3 - <<'PY'
@@ -91,8 +111,8 @@ jobs:
             exit 0
           fi
           day=$(TZ=Asia/Kolkata date +%F)
-          if [[ "$day" < "2026-12-14" || "$day" > "2026-12-20" ]]; then
-            echo "R12 execution window inactive."
+          if [[ "$day" < "2026-12-14" ]]; then
+            echo "Content lane not yet active."
             exit 0
           fi
           run_drafts() {
@@ -116,4 +136,6 @@ jobs:
           PY
       - name: Job summary
         if: always()
-        run: cat /tmp/summary.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+        run: |
+          cat /tmp/r14-summary.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          cat /tmp/summary.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
