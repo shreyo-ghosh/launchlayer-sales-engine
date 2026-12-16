@@ -99,4 +99,47 @@ class NativeCampaignTests(unittest.TestCase):
         s3.get_object.side_effect=lambda **kw:{"Body":io.BytesIO(b"x"*len(VIDEO)),"ContentLength":len(VIDEO)}
         with self.assertRaises(ValueError):h.hydrate_native_asset(asset(),s3)
 
+class ApprovedReserveStagingTests(unittest.TestCase):
+    def reserve(self,table,assets):
+        rows=h.validate_approved_assets(assets)
+        table.put_item({"pk":h.APPROVED_ASSETS_KEY,"data":json.dumps({"schema":1,"kind":"approved_assets","assets":rows,"assets_sha256":h.digest(rows)})})
+    def budget(self,table,at=NOW):
+        table.put_item({"pk":h.BUDGET_CHECK_KEY,"data":json.dumps({"schema":1,"kind":"budget_check","budget_ok":True,"observed_at":at.isoformat()})})
+    def test_empty_reserve_never_stages(self):
+        table=Table()
+        self.assertEqual(h.stage_approved_reserve(table,"2026-12-16",NOW)["status"],"NO_APPROVED_NATIVE_ASSETS")
+        self.assertNotIn(h.NATIVE_CAMPAIGN_KEY,table.rows)
+    def test_stage_future_exact_once_and_skip_elapsed(self):
+        table=Table(); self.budget(table)
+        future=[asset(at=NOW+timedelta(days=1)),asset("Instagram",at=NOW+timedelta(days=1))]
+        self.reserve(table,[asset(),*future])
+        out=h.stage_approved_reserve(table,"2026-12-16",NOW)
+        self.assertEqual((out["status"],out["count"],out["elapsed"]),("STAGED",2,1))
+        self.assertEqual(h.native_campaign_assets(table,NOW+timedelta(days=1)),h.validate_approved_assets(future))
+        original=table.rows[h.NATIVE_CAMPAIGN_KEY].copy()
+        self.assertEqual(h.stage_approved_reserve(table,"2026-12-16",NOW)["status"],"ALREADY_STAGED")
+        self.assertEqual(table.rows[h.NATIVE_CAMPAIGN_KEY],original)
+    def test_missing_budget_and_elapsed_are_not_staged(self):
+        table=Table();self.reserve(table,[asset(at=NOW+timedelta(days=1))])
+        self.assertEqual(h.stage_approved_reserve(table,"2026-12-16",NOW)["status"],"BLOCKED")
+        self.budget(table,NOW-timedelta(hours=25))
+        self.assertEqual(h.stage_approved_reserve(table,"2026-12-16",NOW)["status"],"BLOCKED")
+        self.reserve(table,[asset()])
+        self.assertEqual(h.stage_approved_reserve(table,"2026-12-16",NOW)["status"],"NO_FUTURE_APPROVED_NATIVE_ASSETS")
+        self.assertNotIn(h.NATIVE_CAMPAIGN_KEY,table.rows)
+    def test_invalid_digest_and_missing_review_are_not_staged(self):
+        table=Table();self.budget(table)
+        self.reserve(table,[asset(at=NOW+timedelta(days=1))])
+        row=table.rows[h.APPROVED_ASSETS_KEY];data=json.loads(row["data"])
+        data["assets_sha256"]="0"*64;row["data"]=json.dumps(data)
+        with self.assertRaises(ValueError):h.stage_approved_reserve(table,"2026-12-16",NOW)
+        data["assets"][0].pop("pepper_review");row["data"]=json.dumps(data)
+        with self.assertRaises(ValueError):h.stage_approved_reserve(table,"2026-12-16",NOW)
+        self.assertNotIn(h.NATIVE_CAMPAIGN_KEY,table.rows)
+    def test_duplicate_future_channel_day_is_rejected(self):
+        table=Table();self.budget(table)
+        self.reserve(table,[asset(at=NOW+timedelta(days=1)),asset(at=NOW+timedelta(days=1,hours=-1))])
+        with self.assertRaises(ValueError):h.stage_approved_reserve(table,"2026-12-16",NOW)
+        self.assertNotIn(h.NATIVE_CAMPAIGN_KEY,table.rows)
+
 if __name__=="__main__":unittest.main()

@@ -1,8 +1,9 @@
 name: Hawkeye controlled budget recovery
 on:
-  push:
+  workflow_run:
+    workflows: ['Avengers CI/CD']
+    types: [completed]
     branches: [main]
-    paths: ['.github/workflows/hawkeye-operational-budget.yml']
   schedule:
     - cron: '15 0 * * *'
   workflow_dispatch:
@@ -13,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   recover:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -67,4 +68,12 @@ jobs:
           print(json.dumps({"campaign_status":status.get("status"),"budget_fresh":status.get("budget_fresh")}))
           if not ok:
               raise SystemExit("AWS budget gate blocked")
+          staged=invoke({"action":"hawkeye_stage_approved_reserve","day":day})
+          print(json.dumps({"reserve_staging":staged.get("status"),"count":staged.get("count"),"elapsed":staged.get("elapsed")}))
+          if staged.get("status") not in ("STAGED","ALREADY_STAGED"):
+              raise SystemExit("Campaign staging not confirmed: "+str(staged.get("status")))
+          status=invoke({"action":"hawkeye_native_campaign_status","day":day})
+          print(json.dumps({"campaign_status":status.get("status"),"counts":status.get("counts"),"budget_fresh":status.get("budget_fresh")}))
+          if status.get("status")!="OBSERVED" or status.get("budget_fresh") is not True:
+              raise SystemExit("Staged campaign observation not confirmed")
           PY
