@@ -30,7 +30,7 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT" == "workflow_dispatch" ]] || git diff --name-only HEAD^1 HEAD | grep -Fxq '.github/workflows/r14-native-social-smoke.yml'; then
+          if [[ "$EVENT" == "workflow_dispatch" || "$EVENT" == "workflow_run" ]]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -98,6 +98,9 @@ jobs:
                   f.write("This observes existing ledger and live analytics statuses only. A stored receipt is not fresh provider readback. S3 reads and publishing write scopes remain separate checks. No public media created.\n")
               if analytics.get("status")!="COLLECTED" or any(sources.get(ch) not in ("ok","partial") for ch in ("instagram","youtube")):
                   raise SystemExit("Live analytics check not confirmed; inspect statuses. Rate limiting is not a provider failure.")
+              readiness=status["direct_readiness"]
+              if readiness.get("campaign")=="NOT_STAGED" or readiness.get("budget")=="MISSING":
+                  raise SystemExit("Publishing readiness blocked: campaign not staged or budget evidence missing.")
               if not days or not any(d["campaign"]=="OBSERVED" for d in days):
-                  print("::warning::No staged campaign observation available in FRIDAY; publishing acceptance remains unverified.")
+                  raise SystemExit("No staged campaign observation available; publishing readiness failed.")
           PY
