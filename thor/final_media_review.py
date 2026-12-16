@@ -115,11 +115,15 @@ def assess(packet,review):
                 raise ValueError("timestamped evidence required")
             if key=="opening" and at>3:raise ValueError("opening evidence must cover first three seconds")
     total=sum(scores.values())
-    eligible=packet["machine_pass"] and total>=95 and sum(opening.values())>=18 and not any(checks.values())
+    # A high aggregate must not conceal weak packaging or visual execution.
+    # These are reviewer-supplied scores, not automatic creative approval.
+    creative_floor={"visual_quality":14,"title_thumbnail_alignment":9}
+    unmet=[key for key,minimum in creative_floor.items() if scores[key]<minimum]
+    eligible=packet["machine_pass"] and total>=95 and sum(opening.values())>=18 and not any(checks.values()) and not unmet
     return {"schema":1,"media_sha256":packet["media_sha256"],"profile":packet["profile"],
             "machine":packet,"review":review,"score":total,"opening_score":sum(opening.values()),
             "state":"REVIEW_PACKET_READY" if eligible else "REVISE",
-            "rubric_pass":eligible,"reviewer_identity_verified":False,
+            "rubric_pass":eligible,"creative_floor":creative_floor,"creative_floor_unmet":unmet,"reviewer_identity_verified":False,
             "publication_authorized":False,
             "scope":"Reviewer-supplied evidence, not authenticated independent approval. Existing THOR, technical, rights and exact owner approval gates still apply."}
 
