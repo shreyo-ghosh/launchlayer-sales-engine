@@ -15,6 +15,7 @@ CHANNEL="UCOafZATka7QRig0GFKX9n6w"
 IG_ACTOR="17841476097716229"
 BOOK="https://calendly.com/launchlayer-techh/30min"
 YT_BASE="https://www.googleapis.com/youtube/v3/"
+YT_REPORTS="https://youtubeanalytics.googleapis.com/v2/reports?"
 IG_BASE="https://graph.instagram.com/v25.0/"
 IG_FB_BASE="https://graph.facebook.com/v25.0/"
 
@@ -23,7 +24,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 def request(url,token=None,form=None):
-    if not (url.startswith(YT_BASE) or url.startswith(IG_BASE) or url.startswith(IG_FB_BASE) or url=="https://oauth2.googleapis.com/token"):
+    if not (url.startswith(YT_BASE) or url.startswith(YT_REPORTS) or url.startswith(IG_BASE) or url.startswith(IG_FB_BASE) or url=="https://oauth2.googleapis.com/token"):
         raise ValueError("unapproved URL")
     if form is not None and url!="https://oauth2.googleapis.com/token":
         raise ValueError("read-only engagement")
@@ -228,6 +229,51 @@ def metric(value):
     if isinstance(value,str) and re.fullmatch(r"[0-9]{1,15}",value):return int(value)
     return None
 
+def report_number(value, maximum=10**15):
+    return value if type(value) in (int,float) and 0<=value<=maximum else None
+
+def youtube_video_detail(post,now,token,read):
+    """Delayed, date-scoped reports, not exact-age checkpoint counters."""
+    from zoneinfo import ZoneInfo
+    tz=ZoneInfo("America/Los_Angeles")
+    end=now.astimezone(tz).date()-timedelta(days=2)
+    start=max(end-timedelta(days=27),datetime.fromisoformat(post["published"]).astimezone(tz).date())
+    detail={"source":"youtube_analytics_api","state":"PENDING","start_date":start.isoformat(),"requested_end_date":end.isoformat(),"metrics":{},"retention":[]}
+    if start>end:return detail
+    base={"ids":"channel==MINE","startDate":start.isoformat(),"endDate":end.isoformat(),"filters":"video=="+post["id"]}
+    def rows(dim,metrics):
+        response=read(YT_REPORTS+urlencode({**base,"dimensions":dim,"metrics":metrics}),token)
+        names=[x["name"] for x in response["columnHeaders"]]
+        if len(names)!=len(set(names)):raise ValueError("duplicate header")
+        return [dict(zip(names,r)) for r in response.get("rows",[]) if len(r)==len(names)]
+    try:
+        result=rows("creatorContentType","views,engagedViews,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,shares,subscribersGained,subscribersLost")
+        if len(result)==1:
+            row=result[0]
+            if row.get("creatorContentType") in ("SHORTS","VIDEO_ON_DEMAND","LIVE_STREAM"):
+                post["format"]=row["creatorContentType"]
+            mapping={"analytics_views":"views","engaged_views":"engagedViews","watch_minutes":"estimatedMinutesWatched","average_view_duration":"averageViewDuration","average_percentage_viewed":"averageViewPercentage","analytics_shares":"shares","subscribers_gained":"subscribersGained","subscribers_lost":"subscribersLost"}
+            detail["metrics"]={k:report_number(row.get(v)) for k,v in mapping.items()}
+            if any(v is not None for v in detail["metrics"].values()):detail["state"]="OBSERVED"
+    except Exception as exc:
+        detail.update(state="UNAVAILABLE",reason=type(exc).__name__)
+    try:
+        points=[]
+        for row in rows("elapsedVideoTimeRatio","audienceWatchRatio,relativeRetentionPerformance")[:100]:
+            ratio=report_number(row.get("elapsedVideoTimeRatio"),1)
+            watch=report_number(row.get("audienceWatchRatio"),100)
+            if ratio is not None and watch is not None:
+                points.append({"position":ratio,"watch_ratio":watch,"relative":report_number(row.get("relativeRetentionPerformance"),1)})
+        for target in (.01,.05,.10,.25,.50,.75,.95):
+            if points:
+                point=min(points,key=lambda p:abs(p["position"]-target))
+                if abs(point["position"]-target)<=.011 and point not in detail["retention"]:
+                    detail["retention"].append(point)
+        if detail["retention"]:detail["state"]="OBSERVED"
+    except Exception:
+        pass
+    return detail
+
 def metrics_youtube(ssm,now,read=request):
     config=json.loads(secure(ssm,"/launchlayer/youtube/oauth"))
     form={k:config[k] for k in ("client_id","client_secret","refresh_token")}
@@ -253,8 +299,14 @@ def metrics_youtube(ssm,now,read=request):
             rows.append({"id":item["id"],"title":item["snippet"]["title"][:160],
                          "published":item["snippet"]["publishedAt"],"format":"VIDEO_UNCLASSIFIED",
                          "metrics":{k:metric(s.get(v)) for k,v in (("views","viewCount"),("likes","likeCount"),("comments","commentCount"))}})
-    return {"state":"PARTIAL" if page.get("nextPageToken") else "OBSERVED","account":account,"posts":rows,
-            "scope":"Channel cumulative counters; latest ten upload entries, public processed videos only; no retention or watch time."}
+    def enrich(post):
+        try:post["detail"]=youtube_video_detail(post,now,token,read)
+        except Exception as exc:post["detail"]={"source":"youtube_analytics_api","state":"UNAVAILABLE","reason":type(exc).__name__}
+        return post
+    with ThreadPoolExecutor(max_workers=5) as pool:rows=list(pool.map(enrich,rows))
+    partial=bool(page.get("nextPageToken")) or any(p["detail"]["state"]!="OBSERVED" for p in rows)
+    return {"state":"PARTIAL" if partial else "OBSERVED","account":account,"posts":rows,
+            "scope":"Latest ten public processed uploads; live counters and separately dated delayed analytics."}
 
 def metrics_instagram(ssm,now,read=request):
     token,base,graph=ig_secure(ssm)
@@ -268,7 +320,7 @@ def metrics_instagram(ssm,now,read=request):
         counters={"likes":metric(item.get("like_count")),"comments":metric(item.get("comments_count"))}
         # Query supported insights individually: one unsupported metric does not
         # discard the rest. No substitute for absent counts.
-        for name in ("reach","saved","shares","views"):
+        for name in ("reach","saved","shares","views","ig_reels_avg_watch_time","ig_reels_video_view_total_time"):
             counters[name]=None
             try:
                 result=get(ident+"/insights",{"metric":name})
@@ -276,7 +328,12 @@ def metrics_instagram(ssm,now,read=request):
                 if len(matches)==1 and len(matches[0].get("values",[]))==1:
                     counters[name]=metric(matches[0]["values"][0].get("value"))
             except Exception:pass
-        return {"id":ident,"title":re.sub(r"(?i)https?://\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}","[redacted]",str(item.get("caption") or ""))[:160],
+        detail={"source":"instagram_media_insights","state":"PENDING","metrics":{},"retention":[]}
+        for native,normalized in (("ig_reels_avg_watch_time","average_view_duration"),("ig_reels_video_view_total_time","watch_seconds")):
+            value=counters.pop(native,None)
+            if value is not None:detail["metrics"][normalized]=value/1000
+        if detail["metrics"]:detail["state"]="OBSERVED"
+        return {"id":ident,"detail":detail,"title":re.sub(r"(?i)https?://\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}","[redacted]",str(item.get("caption") or ""))[:160],
                 "published":item.get("timestamp"),"format":item.get("media_product_type") or item.get("media_type") or "UNKNOWN","metrics":counters}
     with ThreadPoolExecutor(max_workers=5) as pool:rows=[x for x in pool.map(one,page["data"][:5]) if x]
     partial=partial or len(rows)!=len(page["data"]) or any(v is None for x in rows for v in x["metrics"].values())
