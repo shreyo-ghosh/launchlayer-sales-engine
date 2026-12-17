@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Mapping
 from botocore.exceptions import ClientError
@@ -544,6 +545,42 @@ def social_compare(previous,current,channel):
     if not account and not posts:return None
     return {"hours":round(elapsed,2),"account_delta":account,"matched_posts":posts,"scope":"Same checkpoint, same account and same post IDs; signed counter changes, not unique reach or causal effects."}
 
+def video_detail(post):
+    """Typed evidence only; never pass provider captions or error strings to models."""
+    raw=post.get("detail")
+    if not isinstance(raw,dict) or raw.get("source") not in ("youtube_analytics_api","instagram_media_insights"):return {}
+    def number(v,cap=10**15):
+        return v if type(v) in (int,float) and 0<=v<=cap else None
+    out={"source":raw["source"],"state":raw.get("state") if raw.get("state") in ("OBSERVED","PENDING","UNAVAILABLE") else "UNAVAILABLE"}
+    for k in ("start_date","requested_end_date"):
+        v=raw.get(k)
+        if isinstance(v,str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}",v):out[k]=v
+    metrics=raw.get("metrics",{})
+    if not isinstance(metrics,dict):metrics={}
+    out["metrics"]={k:number(metrics.get(k)) for k in ("analytics_views","engaged_views","watch_minutes","watch_seconds","average_view_duration","average_percentage_viewed","analytics_shares","subscribers_gained","subscribers_lost")}
+    out["retention"]=[]
+    curve=raw.get("retention",[])
+    if isinstance(curve,list):
+        for p in curve[:7]:
+            if not isinstance(p,dict):continue
+            x=number(p.get("position"),1); y=number(p.get("watch_ratio"),100)
+            if x is not None and y is not None:out["retention"].append({"position":x,"watch_ratio":y,"relative":number(p.get("relative"),1)})
+    return out
+
+def video_topic(title):
+    """Conservative title-derived topic hypothesis; not an approved experiment ID."""
+    if not isinstance(title,str):return None
+    patterns=(("Kubernetes",r"\b(kubernetes|k8s|crashloopbackoff|kubectl|eks)\b"),
+              ("Terraform",r"\b(terraform|opentofu)\b"),
+              ("FinOps",r"\b(finops|cloud cost|aws bill|cost explorer|nat gateway)\b"),
+              ("CI/CD",r"\b(ci/cd|jenkins|github actions|pipeline|rollback)\b"),
+              ("observability",r"\b(observability|prometheus|grafana|cloudwatch)\b"),
+              ("DevOps",r"\b(docker|container|devops)\b"),
+              ("AWS",r"\b(aws|ec2|s3|lambda)\b"),
+              ("SRE",r"\b(sre|slo|incident|reliability)\b"))
+    matches=[topic for topic,pattern in patterns if re.search(pattern,title,re.I)]
+    return matches[0] if len(matches)==1 else None
+
 def growth_observation(channel, post, observed_at):
     """Comparable-age observation; never infer missing retention from views."""
     try:
@@ -559,12 +596,14 @@ def growth_observation(channel, post, observed_at):
     # Daily collector cannot guarantee an exact one-hour snapshot.
     checkpoint = next((w for w in windows if w <= hours <= w + (1 if w == 1 else 6)), None)
     metrics = social_counts(post.get("metrics"))
+    detail=video_detail(post); dm=detail.get("metrics",{})
     return {"channel": channel, "format": post.get("format"), "published_at": post["published"],
             "observed_at": observed_at, "age_hours": round(hours, 2), "checkpoint_hours": checkpoint,
             "source": "native_social_metrics_v1", "views": metrics.get("views"),
             "shares": metrics.get("shares"), "saves": metrics.get("saved"),
-            "feed_exposure": None, "engaged_views": None, "stayed_to_watch": None,
-            "swiped_away": None, "average_percentage_viewed": None, "average_view_duration": None,
+            "feed_exposure": None, "engaged_views": dm.get("engaged_views"), "stayed_to_watch": None,
+            "swiped_away": None, "average_percentage_viewed": dm.get("average_percentage_viewed"), "average_view_duration": dm.get("average_view_duration"),
+            "detail":detail, "topic":video_topic(post.get("title")),
             "next_action": "REQUEST_AUTHORIZED_RETENTION_EVIDENCE" if channel in ("YouTube", "Instagram") else "REVIEW_AVAILABLE_METRICS"}
 
 
@@ -621,16 +660,76 @@ def pepper_editorial_decision(channel, trajectory):
     return decision
 
 
+def video_feedback(table,day):
+    """Seven-day hash-verified observations; same-platform, same-format age cohorts."""
+    observations={"YouTube":{}, "Instagram":{}}
+    for offset in range(1,8):
+        date=(datetime.fromisoformat(day)-timedelta(days=offset)).date().isoformat()
+        for slot in ANALYTICS_SLOTS:
+            try:
+                report=analytics_observation(table,date,slot).get("report",{})
+                for channel,records in observations.items():
+                    src=report.get("channels",{}).get(channel,{})
+                    if src.get("state") not in ("OBSERVED","PARTIAL"):continue
+                    for p in src.get("posts",[])[:10]:
+                        ident=p.get("id")
+                        if not isinstance(ident,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",ident):continue
+                        g=growth_observation(channel,p,report.get("observed_at"))
+                        if not g:continue
+                        r=records.setdefault(ident,{"id":ident,"checkpoints":{},"detail":{},"topic":None,"format":None})
+                        if g["topic"]:r["topic"]=g["topic"]
+                        if g["format"] in ("SHORTS","VIDEO_ON_DEMAND","LIVE_STREAM","REELS"):r["format"]=g["format"]
+                        w=g["checkpoint_hours"]
+                        if w in (24,48,72):
+                            key=str(w); old=r["checkpoints"].get(key)
+                            if old is None or g["age_hours"]<old["age_hours"]:
+                                r["checkpoints"][key]={"age_hours":g["age_hours"],"observed_at":g["observed_at"],"views":g["views"],"saves":g["saves"],"shares":g["shares"],"report_sha256":digest(report)}
+                        detail=g["detail"]
+                        if detail.get("state")=="OBSERVED" and g["observed_at"]>r.get("detail_observed_at",""):
+                            r["detail"]=detail;r["detail_observed_at"]=g["observed_at"]
+            except (KeyError,ValueError,TypeError,AttributeError):continue
+    out={}
+    for channel,records in observations.items():
+        cohorts={}
+        for r in records.values():
+            if not r["format"]:continue
+            for window,point in r["checkpoints"].items():
+                if type(point["views"]) is int:cohorts.setdefault((r["format"],window),[]).append((r,point))
+        comparisons=[]
+        for (kind,window),items in sorted(cohorts.items()):
+            if len(items)<2:continue
+            ranked=sorted(items,key=lambda x:(-x[1]["views"],x[0]["id"]))
+            winner,point=ranked[0]
+            if point["views"]<=ranked[1][1]["views"]:continue
+            comparisons.append({"format":kind,"checkpoint_hours":int(window),"sample_size":len(items),"leading_video_id":winner["id"],"topic_hypothesis":winner["topic"],"views":point["views"],"comparison_views":ranked[1][1]["views"],"report_sha256":point["report_sha256"]})
+        selected=sorted(records.values(),key=lambda r:(r.get("detail_observed_at",""),max((p["observed_at"] for p in r["checkpoints"].values()),default="")),reverse=True)[:8]
+        experiments=[]
+        for r in selected:
+            detail=r["detail"];curve=detail.get("retention",[])
+            early=next((p for p in curve if .04<=p["position"]<=.06),None)
+            middle=next((p for p in curve if .49<=p["position"]<=.51),None)
+            if early and early["watch_ratio"]<.7:
+                variable="Opening hook";action="Show actual failure or terminal evidence immediately; remove introductory filler."
+            elif early and middle and early["watch_ratio"]-middle["watch_ratio"]>.25:
+                variable="Pacing";action="Shorten explanation blocks and interleave visible diagnostic steps."
+            elif channel=="Instagram" and detail.get("metrics",{}).get("average_view_duration") is not None:
+                variable="Pacing";action="Test a shorter explanation and compare average watch duration at comparable lengths."
+            else:continue
+            experiments.append({"video_id":r["id"],"format":r["format"],"topic_hypothesis":r["topic"],"variable":variable,"action":action,"observed_at":r["detail_observed_at"],"detail":detail})
+        out[channel]={"schema":"video_feedback_v1","state":"OBSERVED" if any(r["detail"] or r["checkpoints"] for r in selected) else "UNAVAILABLE","lookback_days":7,"videos":selected[:5],"comparisons":comparisons[:6],"creative_experiments":experiments[:3],"limitations":"Directional comparisons; title-derived topic hypotheses; delayed retention separate from live checkpoints; missed checkpoints unknown.","publication_authorized":False}
+    return out
+
 def social_strategy_evidence(table,day):
     prev=(datetime.fromisoformat(day)-timedelta(days=1)).date().isoformat()
     data=social_day(table,prev)
     summary={"day":prev,"observed":data["observed"],"expected":4,"channels":{}}
+    feedback=video_feedback(table,day)
     # Per-channel use latest observed checkpoint; record coverage of all four.
     # Keep the actual same-slot 24h comparison and latest metrics separate.
     for ch in SOCIAL_CHANNELS:
         available=[c for c in data["checkpoints"] if c["state"]=="OBSERVED" and c.get("channels",{}).get(ch,{}).get("state") in ("OBSERVED","PARTIAL")]
         if not available:
-            summary["channels"][ch]={"state":"UNAVAILABLE","observed_checkpoints":0};continue
+            summary["channels"][ch]={"state":"UNAVAILABLE","observed_checkpoints":0,"video_feedback":feedback.get(ch,{})};continue
         latest=available[-1];source=latest["channels"][ch]
         comparable=[c for c in available if c["channels"][ch].get("comparison")]
         comparison=comparable[-1]["channels"][ch]["comparison"] if comparable else None
@@ -644,7 +743,7 @@ def social_strategy_evidence(table,day):
                 "account":measured["account"],"posts":[{"id":p["id"],"metrics":p["metrics"],"growth":growth_observation(ch,p,check["observed_at"])} for p in measured["posts"] if p["id"] in tracked]})
         # No raw captions in model data.
         summary["channels"][ch]={"state":source["state"],"observed_checkpoints":len(available),"trajectory":trajectory,
-            "editorial_decision":pepper_editorial_decision(ch, trajectory),
+            "editorial_decision":pepper_editorial_decision(ch, trajectory),"video_feedback":feedback.get(ch,{}),
             "latest_slot":latest["slot"],"observed_at":latest["observed_at"],"account":source["account"],
             "posts":[{k:p[k] for k in ("id","format","published","metrics")} for p in source["posts"][:5]],
             "comparison_slot":comparable[-1]["slot"] if comparable else None,"comparison":comparison}
@@ -833,7 +932,7 @@ def pepper_editorial_report(plan, now):
         row = channels.get(channel, {})
         decision = row.get("editorial_decision") if row.get("state") in ("OBSERVED", "PARTIAL") else None
         decisions[channel] = decision or pepper_editorial_decision(channel, [])
-    return {"day": day, "channels": decisions, "publication_authorized": False,
+    return {"day": day, "channels": decisions, "video_feedback":{ch:channels.get(ch,{}).get("video_feedback",{}) for ch in ("YouTube","Instagram")}, "publication_authorized": False,
             "scope": "Advisory only. A single post cannot establish retention, causality or a winning variant."}
 
 
