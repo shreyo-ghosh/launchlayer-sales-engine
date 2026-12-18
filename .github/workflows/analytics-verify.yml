@@ -40,6 +40,43 @@ jobs:
           if r["status"]!="OBSERVED":
               print("::warning::No R14 operational observation recorded; investigate missing ticks/activation")
           PY
+      - name: Verify R15 receipt-linked video feedback (read-only, status and coverage)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          AWS_MAX_ATTEMPTS=1 aws lambda invoke --function-name launchlayer-friday-next --cli-binary-format raw-in-base64-out \
+            --payload '{"action":"friday_executive_preview"}' /tmp/r15-preview.json >/tmp/r15-invoke.json
+          python3 - <<'PY'
+          import json
+          invocation=json.load(open("/tmp/r15-invoke.json"))
+          if invocation.get("FunctionError"):
+              raise SystemExit("FRIDAY preview invocation failed")
+          p=json.load(open("/tmp/r15-preview.json"))
+          f=p.get("video_feedback") or {}
+          channels={}
+          for channel,c in (f.get("channels") or {}).items():
+              videos=c.get("videos",[])
+              channels[channel]={"state":c.get("state"),"video_count":len(videos),
+                  "detailed_video_count":sum(bool(v.get("analytics")) for v in videos),
+                  "receipt_attributed_count":sum(v.get("attributed") is True for v in videos),
+                  "measured":{w:sum(w in v.get("checkpoints",{}) for v in videos) for w in ("24","48","72")},
+                  "missed":{w:sum(v.get("checkpoint_status",{}).get(w)=="MISSED" for v in videos) for w in ("24","48","72")},
+                  "creative_experiments":len(c.get("next_experiments",[])),
+                  "matched_experiment_outcomes":len(c.get("experiment_outcomes",[]))}
+          report={"state":f.get("state","RUNTIME_NOT_DEPLOYED"),"day":f.get("day"),"channels":channels,
+              "business_acceptance":"UNVERIFIED"}
+          print(json.dumps(report))
+          with open("/tmp/r15-summary.md","w") as out:
+              out.write("### R15 video feedback coverage (not business acceptance)\n\n")
+              out.write("Recorded through: "+str(report["day"])+"; state: "+report["state"]+"\n\n")
+              for channel,c in channels.items():
+                  out.write("- "+channel+": "+json.dumps(c)+"\n")
+          if report["state"]!="OBSERVED" or not any(c["detailed_video_count"] for c in channels.values()):
+              raise SystemExit("No detailed native video observation yet; verify Captain America capture and OAuth scope")
+          if not any(c["matched_experiment_outcomes"] for c in channels.values()):
+              print("::warning::No measured receipt-linked experiment outcome yet; wait for eligible 24/48/72h observations")
+          PY
+          cat /tmp/r15-summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: Run the collector and check source statuses (no values printed)
         run: |
           set -euo pipefail
