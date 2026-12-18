@@ -463,6 +463,7 @@ def editorial_calendar(now):
             "scope":"Planning only. No slots reserved, content approved, or posts scheduled."}
 
 ANALYTICS_SLOTS=("0700","1100","1500","1930")
+VIDEO_ANALYTICS_SLOTS=ANALYTICS_SLOTS+("2000",)
 
 def dispatch_buyers(table, now, client_factory):
     """Public research only. Black Widow claims each day before reading sources."""
@@ -487,7 +488,7 @@ def dispatch_analytics(table, now, client_factory):
     function = os.environ.get("CAPTAIN_AMERICA_FUNCTION")
     local = now.astimezone(IST)
     slot = local.replace(minute=30 if local.minute >= 30 else 0).strftime("%H%M")
-    if not function or slot not in ANALYTICS_SLOTS:
+    if not function or slot not in VIDEO_ANALYTICS_SLOTS:
         return {}
     day = local.date().isoformat()
     outcome = {"analytics_slot": slot}
@@ -618,7 +619,7 @@ def social_day(table,day):
             channels={}
             for ch in SOCIAL_CHANNELS:
                 src=report.get("channels",{}).get(ch,{})
-                posts=[{"id":p["id"],"title":str(p.get("title",""))[:120],"format":p.get("format"),"published":p.get("published"),"metrics":social_counts(p.get("metrics"))} for p in src.get("posts",[])[:10]]
+                posts=[{"id":p["id"],"title":str(p.get("title",""))[:120],"format":p.get("format"),"published":p.get("published"),"metrics":social_counts(p.get("metrics")),"detail":video_detail(p)} for p in src.get("posts",[])[:10]]
                 channels[ch]={"state":src.get("state","NOT_OBSERVED"),"account":social_counts(src.get("account")),"posts":posts,"growth_observations":[g for p in posts if (g:=growth_observation(ch,p,report.get("observed_at"))) is not None],"comparison":social_compare(prior,current,ch),"reason":src.get("reason")}
             checks.append({"slot":slot,"state":current["state"],"observed_at":report.get("observed_at"),"channels":channels})
         except Exception:checks.append({"slot":slot,"state":"UNAVAILABLE","channels":{}})
@@ -663,9 +664,24 @@ def pepper_editorial_decision(channel, trajectory):
 def video_feedback(table,day):
     """Seven-day hash-verified observations; same-platform, same-format age cohorts."""
     observations={"YouTube":{}, "Instagram":{}}
+    receipts={}
     for offset in range(1,8):
         date=(datetime.fromisoformat(day)-timedelta(days=offset)).date().isoformat()
-        for slot in ANALYTICS_SLOTS:
+        try:
+            row=table.get_item(Key={"pk":"nickfury#delivery#"+date+"#r14-native-observation"},ConsistentRead=True).get("Item",{})
+            value=json.loads(row.get("data","{}")); items=value.get("receipts",[])
+            if value.get("day")!=date or value.get("producer")!="Hawkeye" or not isinstance(items,list) or len(items)>40 or digest(items)!=value.get("receipts_sha256"):continue
+            for entry in items:
+                ch=entry["channel"]; ident=entry["provider_post_id"]; fp=entry["fingerprint"]
+                if ch not in observations or not isinstance(ident,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",ident) or not isinstance(fp,str) or not re.fullmatch(r"[0-9a-f]{64}",fp):continue
+                key=(ch,ident)
+                existing=receipts.get(key)
+                if key not in receipts:receipts[key]=entry
+                elif existing!=entry:receipts[key]=None
+        except (KeyError,ValueError,TypeError,AttributeError):continue
+    for offset in range(1,8):
+        date=(datetime.fromisoformat(day)-timedelta(days=offset)).date().isoformat()
+        for slot in VIDEO_ANALYTICS_SLOTS:
             try:
                 report=analytics_observation(table,date,slot).get("report",{})
                 for channel,records in observations.items():
@@ -676,9 +692,12 @@ def video_feedback(table,day):
                         if not isinstance(ident,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",ident):continue
                         g=growth_observation(channel,p,report.get("observed_at"))
                         if not g:continue
-                        r=records.setdefault(ident,{"id":ident,"checkpoints":{},"detail":{},"topic":None,"format":None})
-                        if g["topic"]:r["topic"]=g["topic"]
-                        if g["format"] in ("SHORTS","VIDEO_ON_DEMAND","LIVE_STREAM","REELS"):r["format"]=g["format"]
+                        r=records.setdefault(ident,{"id":ident,"checkpoints":{},"detail":{},"topic":None,"format":None,"published_at":g["published_at"],"latest_observed_at":g["observed_at"]})
+                        if g["observed_at"]>r["latest_observed_at"]:r["latest_observed_at"]=g["observed_at"]
+                        if g["topic"] and g["observed_at"]>=r.get("topic_observed_at",""):
+                            r["topic"]=g["topic"];r["topic_observed_at"]=g["observed_at"]
+                        if g["format"] in ("SHORTS","VIDEO_ON_DEMAND","LIVE_STREAM","REELS") and g["observed_at"]>=r.get("format_observed_at",""):
+                            r["format"]=g["format"];r["format_observed_at"]=g["observed_at"]
                         w=g["checkpoint_hours"]
                         if w in (24,48,72):
                             key=str(w); old=r["checkpoints"].get(key)
@@ -692,6 +711,18 @@ def video_feedback(table,day):
     for channel,records in observations.items():
         cohorts={}
         for r in records.values():
+            # Provider observation plus an exact Hawkeye receipt is attribution,
+            # never an inference from title or the scheduled time.
+            receipt=receipts.get((channel,r["id"]))
+            if receipt:
+                r["asset_fingerprint"]=receipt["fingerprint"]
+                e=receipt.get("experiment")
+                if isinstance(e,dict) and set(e)=={"brief_sha256","topic","variable","baseline_video_id"} and isinstance(e["brief_sha256"],str) and re.fullmatch(r"[0-9a-f]{64}",e["brief_sha256"]) and isinstance(e["topic"],str) and re.fullmatch(r"[A-Za-z0-9 /_-]{1,60}",e["topic"]) and e["variable"] in ("Opening hook","Pacing","Format","CTA") and (e["baseline_video_id"] is None or isinstance(e["baseline_video_id"],str)):
+                    r["experiment"]=e;r["topic"]=e["topic"]
+            try:
+                age=(datetime.fromisoformat(r["latest_observed_at"])-datetime.fromisoformat(r["published_at"])).total_seconds()/3600
+                r["checkpoint_status"]={str(w):("MEASURED" if str(w) in r["checkpoints"] else "MISSED" if age>w+6 else "AWAITING_OBSERVATION") for w in (24,48,72)}
+            except (ValueError,TypeError):r["checkpoint_status"]={}
             if not r["format"]:continue
             for window,point in r["checkpoints"].items():
                 if type(point["views"]) is int:cohorts.setdefault((r["format"],window),[]).append((r,point))
@@ -700,8 +731,10 @@ def video_feedback(table,day):
             if len(items)<2:continue
             ranked=sorted(items,key=lambda x:(-x[1]["views"],x[0]["id"]))
             winner,point=ranked[0]
-            if point["views"]<=ranked[1][1]["views"]:continue
-            comparisons.append({"format":kind,"checkpoint_hours":int(window),"sample_size":len(items),"leading_video_id":winner["id"],"topic_hypothesis":winner["topic"],"views":point["views"],"comparison_views":ranked[1][1]["views"],"report_sha256":point["report_sha256"]})
+            peers=[(r,p) for r,p in ranked[1:] if abs(p["age_hours"]-point["age_hours"])<=2]
+            if not peers or point["views"]<=peers[0][1]["views"]:continue
+            peer,base=peers[0]
+            comparisons.append({"format":kind,"checkpoint_hours":int(window),"sample_size":1+len(peers),"leading_video_id":winner["id"],"topic_hypothesis":winner["topic"],"views":point["views"],"comparison_video_id":peer["id"],"comparison_views":base["views"],"age_hours":point["age_hours"],"comparison_age_hours":base["age_hours"],"report_sha256":point["report_sha256"],"comparison_report_sha256":base["report_sha256"]})
         selected=sorted(records.values(),key=lambda r:(r.get("detail_observed_at",""),max((p["observed_at"] for p in r["checkpoints"].values()),default="")),reverse=True)[:8]
         experiments=[]
         for r in selected:
@@ -716,7 +749,18 @@ def video_feedback(table,day):
                 variable="Pacing";action="Test a shorter explanation and compare average watch duration at comparable lengths."
             else:continue
             experiments.append({"video_id":r["id"],"format":r["format"],"topic_hypothesis":r["topic"],"variable":variable,"action":action,"observed_at":r["detail_observed_at"],"detail":detail})
-        out[channel]={"schema":"video_feedback_v1","state":"OBSERVED" if any(r["detail"] or r["checkpoints"] for r in selected) else "UNAVAILABLE","lookback_days":7,"videos":selected[:5],"comparisons":comparisons[:6],"creative_experiments":experiments[:3],"limitations":"Directional comparisons; title-derived topic hypotheses; delayed retention separate from live checkpoints; missed checkpoints unknown.","publication_authorized":False}
+        outcomes=[]
+        for r in selected:
+            experiment=r.get("experiment",{})
+            baseline=records.get(experiment.get("baseline_video_id")) if experiment else None
+            if not baseline or baseline["id"]==r["id"] or not r["format"] or baseline["format"]!=r["format"]:continue
+            # Matched, independently measured windows only. Signed change is
+            # directional evidence, not proof the creative change caused it.
+            for window,point in r["checkpoints"].items():
+                prior=baseline["checkpoints"].get(window)
+                if not prior or abs(point["age_hours"]-prior["age_hours"])>2 or type(point["views"]) is not int or type(prior["views"]) is not int:continue
+                outcomes.append({"video_id":r["id"],"asset_fingerprint":r["asset_fingerprint"],"experiment_sha256":digest(experiment),"variable":experiment["variable"],"baseline_video_id":baseline["id"],"format":r["format"],"checkpoint_hours":int(window),"views":point["views"],"baseline_views":prior["views"],"views_change":point["views"]-prior["views"],"age_hours":point["age_hours"],"baseline_age_hours":prior["age_hours"],"report_sha256":point["report_sha256"],"baseline_report_sha256":prior["report_sha256"]})
+        out[channel]={"schema":"video_feedback_v1","state":"OBSERVED" if any(r["detail"] or r["checkpoints"] for r in selected) else "UNAVAILABLE","lookback_days":7,"videos":selected[:5],"comparisons":comparisons[:6],"creative_experiments":experiments[:3],"experiment_outcomes":outcomes[:12],"limitations":"Directional same-format comparisons within two hours of age; exact approved experiment when Hawkeye receipt matched, otherwise title-derived topic hypotheses; delayed retention separate; missed checkpoints unknown.","publication_authorized":False}
     return out
 
 def social_strategy_evidence(table,day):
@@ -849,8 +893,22 @@ def normalize_native_payload(asset):
         return None
     if asset.get("channel") not in ("Instagram","YouTube") or asset.get("kind")!="video":
         raise ValueError("native payload requires a video channel")
-    if not isinstance(n,dict) or set(n)!={"schema","publish_at","video","cover","title","copy","tags","synthetic_disclosure"} or n["schema"]!=1:
+    fields={"schema","publish_at","video","cover","title","copy","tags","synthetic_disclosure"}
+    if not isinstance(n,dict) or n.get("schema") not in (1,2) or set(n)!=(fields if n["schema"]==1 else fields|{"experiment"}):
         raise ValueError("invalid native payload schema")
+    if n["schema"]==2:
+        e=n["experiment"]
+        if (not isinstance(e,dict) or set(e)!={"brief_sha256","topic","variable","baseline_video_id"} or not valid_hash(e["brief_sha256"])
+            or not isinstance(e["topic"],str) or not re.fullmatch(r"[A-Za-z0-9 /_-]{1,60}",e["topic"])
+            or e["variable"] not in ("Opening hook","Pacing","Format","CTA")
+            or (e["baseline_video_id"] is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",str(e["baseline_video_id"])))):
+            raise ValueError("invalid fingerprint-bound experiment")
+        review=asset.get("thor_experiment_review")
+        if (not isinstance(review,dict) or set(review)!={"fingerprint","experiment_sha256","reviewer","stage","conforms","evidence"}
+            or review["fingerprint"]!=asset["fingerprint"] or review["experiment_sha256"]!=digest(e)
+            or review["reviewer"]!="THOR" or review["stage"]!="FINAL_MEDIA" or review["conforms"] is not True
+            or not isinstance(review["evidence"],str) or not 12<=len(review["evidence"].strip())<=500):
+            raise ValueError("independent final-media experiment review required")
     try:
         at=datetime.fromisoformat(n["publish_at"])
     except (ValueError,TypeError):
@@ -919,6 +977,7 @@ def validate_pepper_assets(assets):
         native=normalize_native_payload(a)
         if native is not None:
             item.update(native_payload=native,pepper_review=fp,synthetic_media=True,synthetic_disclosure=native['synthetic_disclosure'])
+            if native["schema"]==2:item["thor_experiment_review"]=a["thor_experiment_review"]
         seen.add(fp)
         normalized.append(item)
     return normalized
@@ -1586,3 +1645,4 @@ def handler(event,context):
                 result["captain_auto_dispatch"]="FAILED"
     print(json.dumps(result))
     return result
+

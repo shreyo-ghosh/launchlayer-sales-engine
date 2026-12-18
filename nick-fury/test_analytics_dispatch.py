@@ -22,14 +22,14 @@ class AnalyticsDispatchTests(unittest.TestCase):
 
     def test_delayed_ist_ticks(self):
         for time, slot in [("07:15", "0700"), ("11:01", "1100"),
-                           ("15:29:59", "1500"), ("19:31", "1930")]:
+                           ("15:29:59", "1500"), ("19:31", "1930"), ("20:00", "2000")]:
             self.assertEqual(self.dispatch(time), {"analytics_slot": slot, "analytics_dispatch": "ACCEPTED"})
             args = self.factory.return_value.invoke.call_args.kwargs
             self.assertEqual(json.loads(args["Payload"]), {
                 "action": "captain_america_analytics", "day": "2026-12-14", "slot": slot})
-        for time in ["06:59", "07:30", "11:30", "15:30", "19:29", "20:00"]:
+        for time in ["06:59", "07:30", "11:30", "15:30", "19:29", "20:30"]:
             self.assertEqual(self.dispatch(time), {})
-        self.assertEqual(self.table.get_item.call_count, 4)
+        self.assertEqual(self.table.get_item.call_count, 5)
 
     def test_recovery_only_when_no_claim(self):
         self.table.get_item.side_effect = [RuntimeError(), {}, {"Item": {"status": "RUNNING"}}]
@@ -87,3 +87,4 @@ class AnalyticsDispatchTests(unittest.TestCase):
             self.assertEqual(result["analytics_dispatch"], "ACCEPTED")
             self.factory.return_value.invoke.assert_called_once()
             rev.assert_called_once()
+

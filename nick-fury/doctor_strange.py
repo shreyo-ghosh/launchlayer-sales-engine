@@ -157,7 +157,7 @@ def social_history(plan,now):
         source=value.get("channels",{}).get(channel,{})
         feedback=source.get("video_feedback",{})
         if feedback.get("schema")=="video_feedback_v1" and feedback.get("state")=="OBSERVED":
-            out.append({"kind":"pepper_video_feedback","day":day,"channel":channel,"comparisons":feedback.get("comparisons",[])[:6],"creative_experiments":feedback.get("creative_experiments",[])[:3],"limitations":feedback.get("limitations")})
+            out.append({"kind":"pepper_video_feedback","day":day,"channel":channel,"comparisons":feedback.get("comparisons",[])[:6],"creative_experiments":feedback.get("creative_experiments",[])[:3],"experiment_outcomes":feedback.get("experiment_outcomes",[])[:6],"limitations":feedback.get("limitations")})
     return out
 
 def bounded_text(value,limit):
@@ -226,7 +226,7 @@ def brief_from(research,now,reasoner,history=()):
         "experiment":{"variable":choice["experiment_variable"],"hypothesis":bounded_text(choice["experiment_hypothesis"],350),
                       "comparison":"Compare only comparable channel, format and observation windows; no causal claim"},
         "measurement":{"primary":"Qualified inquiries linked to the campaign","secondary":["Discovery calls booked","Attributed proposals","Attributed closed-won revenue"],
-                       "windows_hours":[24,48,72,168],"baseline":None,"available_observations":len(history),
+                       "windows_hours":[24,72,168],"video_windows_hours":[24,48,72],"baseline":None,"available_observations":len(history),
                        "used_observations":[history[i] for i in used]},
         "limitations":["Audience, problem and offer are hypotheses, not verified buyer requirements",
                        "Community interest is not proof of purchase intent",
@@ -304,3 +304,4 @@ def handler(event,context):
     result=run(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),event["day"],datetime.now(IST),reasoner=lambda signals,history:model_strategy(client,signals,history))
     print(json.dumps(result))
     return result
+

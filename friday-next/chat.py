@@ -185,12 +185,44 @@ def observed_vision(plan):
             "matured_observations":len(report["metrics"]) if isinstance(report.get("metrics"),list) else None,
             "qualified_leads":None,"cash_received":None}
 
+def video_feedback_status(plan,day):
+    """Read the manager's bounded, previously captured provider evidence."""
+    expected=(datetime.fromisoformat(day)-timedelta(days=1)).date().isoformat()
+    src=(plan or {}).get("previous_day_social") or {}
+    if src.get("day")!=expected:return {"state":"UNOBSERVED","channels":{}}
+    out={}
+    for ch in ("YouTube","Instagram"):
+        row=(src.get("channels",{}).get(ch) or {}).get("video_feedback") or {}
+        if row.get("schema")!="video_feedback_v1" or row.get("state")!="OBSERVED":
+            out[ch]={"state":"UNOBSERVED"};continue
+        videos=[]
+        for v in row.get("videos",[])[:5]:
+            if not isinstance(v,dict):continue
+            ident=v.get("id")
+            if not isinstance(ident,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",ident):continue
+            checkpoints={}
+            for k,p in (v.get("checkpoints") or {}).items():
+                if k not in ("24","48","72") or not isinstance(p,dict):continue
+                checkpoints[k]={"age_hours":p.get("age_hours"),"views":count(p.get("views")),"shares":count(p.get("shares")),"saves":count(p.get("saves"))}
+            d=v.get("detail") or {}
+            videos.append({"id":ident,"format":bounded(v.get("format"),30),"topic":bounded(v.get("topic"),60),"checkpoints":checkpoints,
+                "checkpoint_status":{k:st for k,st in (v.get("checkpoint_status") or {}).items() if k in ("24","48","72") and st in ("MEASURED","MISSED","AWAITING_OBSERVATION")},
+                "analytics":{k:value for k,value in (d.get("metrics") or {}).items() if k in ("engaged_views","average_view_duration","average_percentage_viewed","watch_minutes","watch_seconds") and type(value) in (int,float) and 0<=value<=10**15},
+                "analytics_requested_end_date":bounded(d.get("requested_end_date"),10),
+                "attributed":isinstance(v.get("asset_fingerprint"),str)})
+        out[ch]={"state":"OBSERVED","videos":videos,
+            "next_experiments":[{"variable":bounded(e.get("variable"),30),"action":bounded(e.get("action"),200),"video_id":bounded(e.get("video_id"),100)} for e in row.get("creative_experiments",[])[:3] if isinstance(e,dict)],
+            "experiment_outcomes":[{k:e.get(k) for k in ("video_id","baseline_video_id","variable","checkpoint_hours","views","baseline_views","views_change","age_hours","baseline_age_hours")} for e in row.get("experiment_outcomes",[])[:6] if isinstance(e,dict)]}
+    return {"state":"OBSERVED" if any(x["state"]=="OBSERVED" for x in out.values()) else "UNOBSERVED","day":expected,"channels":out,"scope":"Recorded evidence, not live provider readback. Missing is unknown; comparisons are directional."}
+
+
 def executive_snapshot(table,now):
     day=now.astimezone(IST).date().isoformat()
     out={"day":day,"status":"NOT_RUN","observed_at":now.isoformat(),"agents":[],"workflow":None,"vision":None,
          "engagement":None,"distribution":None,"campaign":None,"review":None,
          "research":None,"drafts":None,"scope":"Ledger observations only; no live provider or infrastructure health checks. No external execution."}
     today=plan_read(table,day)
+    out["video_feedback"]=video_feedback_status(today,day)
     if today:
         out["status"]="OBSERVED"
         tasks=today["tasks"]
@@ -250,6 +282,18 @@ def executive_answer(message,report):
     text=re.sub(r"^friday[, ]+","",text)
     brief=bool(re.fullmatch(r"(?:give me (?:a |the )?|show (?:me )?(?:the )?)?(?:daily briefing|executive briefing|business briefing|agent status|workflow status|team status|what is blocked|what is pending|what are the blockers)",text))
     sales=bool(re.fullmatch(r"(?:what (?:are|is) (?:my|our|the) |show (?:me )?(?:my |our |the )?|give me (?:my |our |the )?)(?:current |latest )?(?:sales(?: figures| numbers| revenue)?|revenue(?: figures| numbers)?)",text))
+    if re.fullmatch(r"(?:show (?:me )?(?:the )?)?(?:video feedback|video performance|content experiments|retention feedback)",text):
+        v=report.get("video_feedback") or {}
+        if v.get("state")!="OBSERVED":return "No accepted video performance feedback is available yet. Missing observations are unknown, not zero."
+        lines=["Video feedback through "+v["day"]+" (recorded native observations; not live):"]
+        for channel,item in v["channels"].items():
+            lines.append(channel+" — "+item["state"])
+            for p in item.get("videos",[]):
+                cp=", ".join(k+"h: "+str(q["views"])+" views (actual age "+str(q["age_hours"])+"h)" for k,q in p["checkpoints"].items())
+                lines.append(p["id"]+" "+(p["topic"] or "unclassified")+((": "+cp) if cp else ": no measured age checkpoint"))
+            for e in item.get("next_experiments",[]):lines.append("Test "+str(e["variable"])+": "+str(e["action"]))
+            for e in item.get("experiment_outcomes",[]):lines.append(str(e["checkpoint_hours"])+"h experiment "+str(e["variable"])+": "+str(e["views_change"])+" signed view change versus "+str(e["baseline_video_id"]))
+        return "\n".join(lines)+"\n"+v["scope"]
     if not brief and not sales:return None
     lines=[]
     if brief:

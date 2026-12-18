@@ -35,8 +35,22 @@ def normalize_native_payload(asset):
         return None
     if asset.get("channel") not in ("Instagram","YouTube") or asset.get("kind")!="video":
         raise ValueError("native payload requires a video channel")
-    if not isinstance(n,dict) or set(n)!={"schema","publish_at","video","cover","title","copy","tags","synthetic_disclosure"} or n["schema"]!=1:
+    fields={"schema","publish_at","video","cover","title","copy","tags","synthetic_disclosure"}
+    if not isinstance(n,dict) or n.get("schema") not in (1,2) or set(n)!=(fields if n["schema"]==1 else fields|{"experiment"}):
         raise ValueError("invalid native payload schema")
+    if n["schema"]==2:
+        e=n["experiment"]
+        if (not isinstance(e,dict) or set(e)!={"brief_sha256","topic","variable","baseline_video_id"} or not valid_fp(e["brief_sha256"])
+            or not isinstance(e["topic"],str) or not re.fullmatch(r"[A-Za-z0-9 /_-]{1,60}",e["topic"])
+            or e["variable"] not in ("Opening hook","Pacing","Format","CTA")
+            or (e["baseline_video_id"] is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",str(e["baseline_video_id"])))):
+            raise ValueError("invalid fingerprint-bound experiment")
+        review=asset.get("thor_experiment_review")
+        if (not isinstance(review,dict) or set(review)!={"fingerprint","experiment_sha256","reviewer","stage","conforms","evidence"}
+            or review["fingerprint"]!=asset["fingerprint"] or review["experiment_sha256"]!=digest(e)
+            or review["reviewer"]!="THOR" or review["stage"]!="FINAL_MEDIA" or review["conforms"] is not True
+            or not isinstance(review["evidence"],str) or not 12<=len(review["evidence"].strip())<=500):
+            raise ValueError("independent final-media experiment review required")
     try:
         at=datetime.fromisoformat(n["publish_at"])
     except (ValueError,TypeError):
@@ -106,6 +120,7 @@ def validate_approved_assets(assets):
         native=normalize_native_payload(asset)
         if native is not None:
             item.update(native_payload=native,pepper_review=fp,synthetic_media=True,synthetic_disclosure=native['synthetic_disclosure'])
+            if native["schema"]==2:item["thor_experiment_review"]=asset["thor_experiment_review"]
         seen.add(fp)
         normalized.append(item)
     return normalized
@@ -759,7 +774,8 @@ def native_campaign_status(table,now):
         counts[state]=counts.get(state,0)+1
         slots.append({"channel":channel,"fingerprint":fp,"publish_at":due.isoformat(),
                       "state":state,"provider_receipt":state=="RECEIPT_RECORDED",
-                      "provider_readback_verified":False})
+                      "provider_readback_verified":False,
+                      **({"provider_post_id":provider_id,"experiment":a["native_payload"].get("experiment")} if state=="RECEIPT_RECORDED" else {})})
     return {"status":"OBSERVED","campaign_sha256":data["assets_sha256"],"slots":slots,"counts":counts,
             "budget_fresh":native_budget_ok(table,now),"publication_authorized":False}
 
@@ -771,6 +787,15 @@ def record_native_observation(table,now,observation,legacy_disabled):
           "campaign_state":observation["status"],"counts":observation.get("counts",{}),
           "budget_fresh":observation.get("budget_fresh") is True,
           "legacy_disabled":legacy_disabled is True,"provider_readback_verified":False}
+    # Exact campaign/receipt identity only. This is not provider readback.
+    receipts=[]
+    for slot in observation.get("slots",[])[:40]:
+        if slot.get("state")!="RECEIPT_RECORDED" or slot.get("channel") not in ("YouTube","Instagram") or not valid_fp(slot.get("fingerprint")):continue
+        ident=slot.get("provider_post_id")
+        if not isinstance(ident,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",ident):continue
+        receipts.append({"channel":slot["channel"],"provider_post_id":ident,"fingerprint":slot["fingerprint"],"publish_at":slot["publish_at"],"experiment":slot.get("experiment")})
+    if receipts:
+        data.update(producer="Hawkeye",receipts=receipts,receipts_sha256=digest(receipts))
     table.put_item(Item={"pk":"nickfury#delivery#"+day+"#r14-native-observation",
                          "data":json.dumps(data),"expires":int(now.timestamp())+TTL})
     return data
@@ -1363,3 +1388,4 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
             results[channel]={"status":"UNCERTAIN","reason":type(exc).__name__}
     _autonomy_spend(table,now)
     return {"status":"EXECUTED","day":day,"published":published,"channels":results}
+
