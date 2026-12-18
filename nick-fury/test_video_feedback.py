@@ -16,11 +16,12 @@ class VideoFeedbackTests(unittest.TestCase):
                 names=["elapsedVideoTimeRatio","audienceWatchRatio","relativeRetentionPerformance"]
                 rows=[[.05,.55,.4],[.5,.25,.2]]
             else:
-                names=["creatorContentType","views","engagedViews","averageViewDuration","averageViewPercentage"]
-                rows=[["SHORTS",90,30,12.5,45.0]]
+                self.assertNotIn("dimensions=",url)
+                names=["views","engagedViews","averageViewDuration","averageViewPercentage"]
+                rows=[[90,30,12.5,45.0]]
             return {"columnHeaders":[{"name":x} for x in names],"rows":rows}
         detail=c.youtube_video_detail(post,NOW,"fake",read)
-        self.assertEqual(post["format"],"SHORTS")
+        self.assertEqual(post["format"],"VIDEO_UNCLASSIFIED")
         self.assertEqual(detail["metrics"]["engaged_views"],30)
         self.assertEqual(detail["retention"][0]["watch_ratio"],.55)
         self.assertNotIn("metrics",post)
@@ -46,7 +47,8 @@ class VideoFeedbackTests(unittest.TestCase):
         self.assertEqual(f["creative_experiments"][0]["variable"],"Opening hook")
         self.assertEqual(f["videos"][0]["checkpoints"]["24"]["age_hours"],24)
         history=d.social_history({"previous_day_social":summary},NOW+timedelta(days=1))
-        self.assertEqual(history[0]["kind"],"pepper_video_feedback")
+        self.assertEqual(history[0]["kind"],"native_social_checkpoint_summary")
+        self.assertTrue(any(x["kind"]=="pepper_video_feedback" for x in history))
         brief={k:"example" for k in ("selected_signal","audience","offer","campaign_objective","problem_hypothesis","creative_direction","cta","channels","experiment","limitations")}
         brief["measurement"]={"used_observations":history}
         self.assertIn("audience_performance_evidence",s.prompt_for(brief))
@@ -56,3 +58,4 @@ class VideoFeedbackTests(unittest.TestCase):
     def test_ambiguous_labels_and_invalid_metrics(self):
         self.assertIsNone(m.video_topic("AWS and Kubernetes"))
         self.assertIsNone(m.video_detail({"detail":{"source":"youtube_analytics_api","metrics":{"engaged_views":True}}})["metrics"]["engaged_views"])
+

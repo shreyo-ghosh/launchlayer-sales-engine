@@ -242,16 +242,14 @@ def youtube_video_detail(post,now,token,read):
     if start>end:return detail
     base={"ids":"channel==MINE","startDate":start.isoformat(),"endDate":end.isoformat(),"filters":"video=="+post["id"]}
     def rows(dim,metrics):
-        response=read(YT_REPORTS+urlencode({**base,"dimensions":dim,"metrics":metrics}),token)
+        response=read(YT_REPORTS+urlencode({**base,**({"dimensions":dim} if dim else {}),"metrics":metrics}),token)
         names=[x["name"] for x in response["columnHeaders"]]
         if len(names)!=len(set(names)):raise ValueError("duplicate header")
         return [dict(zip(names,r)) for r in response.get("rows",[]) if len(r)==len(names)]
     try:
-        result=rows("creatorContentType","views,engagedViews,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,shares,subscribersGained,subscribersLost")
+        result=rows(None,"views,engagedViews,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,shares,subscribersGained,subscribersLost")
         if len(result)==1:
             row=result[0]
-            if row.get("creatorContentType") in ("SHORTS","VIDEO_ON_DEMAND","LIVE_STREAM"):
-                post["format"]=row["creatorContentType"]
             mapping={"analytics_views":"views","engaged_views":"engagedViews","watch_minutes":"estimatedMinutesWatched","average_view_duration":"averageViewDuration","average_percentage_viewed":"averageViewPercentage","analytics_shares":"shares","subscribers_gained":"subscribersGained","subscribers_lost":"subscribersLost"}
             detail["metrics"]={k:report_number(row.get(v)) for k,v in mapping.items()}
             if any(v is not None for v in detail["metrics"].values()):detail["state"]="OBSERVED"
@@ -299,6 +297,24 @@ def metrics_youtube(ssm,now,read=request):
             rows.append({"id":item["id"],"title":item["snippet"]["title"][:160],
                          "published":item["snippet"]["publishedAt"],"format":"VIDEO_UNCLASSIFIED",
                          "metrics":{k:metric(s.get(v)) for k,v in (("views","viewCount"),("likes","likeCount"),("comments","commentCount"))}})
+    # Format classification is a separate supported top-videos report. Never
+    # infer that a vertical or short-duration video is a YouTube Short.
+    if rows:
+        try:
+            from zoneinfo import ZoneInfo
+            end=now.astimezone(ZoneInfo("America/Los_Angeles")).date()-timedelta(days=2)
+            response=read(YT_REPORTS+urlencode({"ids":"channel==MINE","startDate":(end-timedelta(days=27)).isoformat(),"endDate":end.isoformat(),"dimensions":"video,creatorContentType","metrics":"views","sort":"-views","maxResults":200}),token)
+            names=[x["name"] for x in response["columnHeaders"]]
+            classified={}
+            for row in response.get("rows",[])[:200]:
+                if len(row)!=len(names):continue
+                r=dict(zip(names,row)); typ=r.get("creatorContentType")
+                if r.get("video") in ids and typ in ("SHORTS","VIDEO_ON_DEMAND","LIVE_STREAM"):
+                    classified.setdefault(r["video"],set()).add(typ)
+            for post in rows:
+                types=classified.get(post["id"],set())
+                if len(types)==1:post["format"]=next(iter(types))
+        except Exception:pass
     def enrich(post):
         try:post["detail"]=youtube_video_detail(post,now,token,read)
         except Exception as exc:post["detail"]={"source":"youtube_analytics_api","state":"UNAVAILABLE","reason":type(exc).__name__}
@@ -749,3 +765,4 @@ def auto_respond(table,ssm,day,now,*,collectors=None,poster=None,dm_sender=None,
             _autonomy_log_ca(table,now,idempotency_key=idemp,channel=ch,action="reply_uncertain",target_hash=ref,status="UNCERTAIN",detail=type(exc).__name__)
     _autonomy_spend_ca(table,now,bedrock_in=ai_in,bedrock_out=ai_out)
     return {"status":"EXECUTED","day":day,"coverage":coverage,"replies_sent":replies_sent,"dms_sent":dms_sent,"escalated":escalated,"skipped":skipped,"uncertain":uncertain}
+
