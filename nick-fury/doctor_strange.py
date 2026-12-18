@@ -150,12 +150,14 @@ def social_history(plan,now):
     out=[]
     for channel in CHANNELS:
         source=value.get("channels",{}).get(channel,{})
+        # Preserve existing summary ordering for downstream consumers.
+        if source.get("state") in ("OBSERVED","PARTIAL") and 1<=source.get("observed_checkpoints",0)<=4:
+            out.append({"kind":"native_social_checkpoint_summary","day":day,"channel":channel,**{k:v for k,v in source.items() if k!="video_feedback"}})
+    for channel in CHANNELS:
+        source=value.get("channels",{}).get(channel,{})
         feedback=source.get("video_feedback",{})
         if feedback.get("schema")=="video_feedback_v1" and feedback.get("state")=="OBSERVED":
             out.append({"kind":"pepper_video_feedback","day":day,"channel":channel,"comparisons":feedback.get("comparisons",[])[:6],"creative_experiments":feedback.get("creative_experiments",[])[:3],"limitations":feedback.get("limitations")})
-        if source.get("state") not in ("OBSERVED","PARTIAL") or not 1<=source.get("observed_checkpoints",0)<=4:continue
-        # Source is manager-validated, same-slot comparison, or baseline only.
-        out.append({"kind":"native_social_checkpoint_summary","day":day,"channel":channel,**{k:v for k,v in source.items() if k!="video_feedback"}})
     return out
 
 def bounded_text(value,limit):
