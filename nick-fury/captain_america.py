@@ -223,7 +223,7 @@ def run(table,day,now,collectors,clock=lambda:datetime.now(IST)):
 
 # Independent native metrics checkpoints, within the existing specialist
 # engagement-result IAM scope. No comments, uploads, replies or model calls.
-ANALYTICS_SLOTS=("0700","1100","1500","1930")
+ANALYTICS_SLOTS=("0700","1100","1500","1930","2000")
 def metric(value):
     if type(value) is int and 0<=value<=10**15:return value
     if isinstance(value,str) and re.fullmatch(r"[0-9]{1,15}",value):return int(value)

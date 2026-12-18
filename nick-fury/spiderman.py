@@ -335,7 +335,13 @@ def flow_handoff(table,day,now):
         inputs["source_urls"]=brief["source_urls"]
         inputs["experiment"]=brief["experiment"]
         inputs["audience_performance_evidence"]=[x for x in brief.get("measurement",{}).get("used_observations",[]) if x.get("kind")=="pepper_video_feedback"][:2]
+        # Exact experiment identity is carried to the candidate manifest.
+        experiments={}
+        for channel in ("Instagram","YouTube"):
+            baselines=[e for h in inputs["audience_performance_evidence"] if h.get("channel")==channel for e in h.get("creative_experiments",[]) if e.get("variable")==brief["experiment"]["variable"]]
+            experiments[channel]={"brief_sha256":digest(brief),"topic":inputs["topic"],"variable":brief["experiment"]["variable"],"baseline_video_id":baselines[0]["video_id"] if baselines else None}
         packet={
+            "experiments":experiments,
             "assignment_id":day+":flow",
             "provider":"Google Flow consumer UI",
             "project_name":"Launch layer",

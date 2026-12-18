@@ -96,6 +96,11 @@ def prepare(pack,s3):
                "copy":item["youtube"]["description"] if channel=="YouTube" else item["instagram"]["caption"],
                "tags":item["youtube"]["tags"] if channel=="YouTube" else [],
                "synthetic_disclosure":DISCLOSURE}
+            experiment=item.get("experiments",{}).get(channel)
+            if experiment is not None:
+                if not isinstance(experiment,dict) or set(experiment)!={"brief_sha256","topic","variable","baseline_video_id"}:
+                    raise ValueError("invalid experiment contract")
+                p.update(schema=2,experiment=experiment)
             binding={"channel":channel,"kind":"video","native_payload":p}
             assets.append({**binding,"fingerprint":digest(binding)})
     return {"schema":1,"assets":assets,"status":"PENDING_INDEPENDENT_REVIEWS"}
@@ -119,7 +124,15 @@ def approved(candidate,reviews):
         scores=opening.get("scores",{})
         if opening.get("fingerprint")!=fp or opening.get("reviewer")!="THOR" or opening.get("stage")!="FINAL_MEDIA" or opening.get("critical_defects") is not False or set(scores)!={"specificity","curiosity","visible_proof","truthfulness","audience_fit"} or any(type(x) is not int or not 0<=x<=4 for x in scores.values()) or sum(scores.values())<18:
             raise ValueError("THOR opening review required")
-        assets.append({**a,**{k:r[k] for k in ("technical_review","owner_approval","pepper_review","thor_final_review","rights_clear","thor_score","thor_opening_review")}})
+        validated={**a,**{k:r[k] for k in ("technical_review","owner_approval","pepper_review","thor_final_review","rights_clear","thor_score","thor_opening_review")}}
+        if a["native_payload"].get("schema")==2:
+            er=r.get("thor_experiment_review",{})
+            if (er.get("fingerprint")!=fp or er.get("experiment_sha256")!=digest(a["native_payload"]["experiment"])
+                or er.get("reviewer")!="THOR" or er.get("stage")!="FINAL_MEDIA" or er.get("conforms") is not True
+                or not isinstance(er.get("evidence"),str) or not 12<=len(er["evidence"].strip())<=500):
+                raise ValueError("independent final-media experiment review required")
+            validated["thor_experiment_review"]=er
+        assets.append(validated)
     return assets
 
 def main():
@@ -156,3 +169,4 @@ def main():
 
 if __name__=="__main__":
     main()
+

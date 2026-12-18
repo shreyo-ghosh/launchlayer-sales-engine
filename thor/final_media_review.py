@@ -119,11 +119,23 @@ def assess(packet,review):
     # These are reviewer-supplied scores, not automatic creative approval.
     creative_floor={"visual_quality":14,"title_thumbnail_alignment":9}
     unmet=[key for key,minimum in creative_floor.items() if scores[key]<minimum]
-    eligible=packet["machine_pass"] and total>=95 and sum(opening.values())>=18 and not any(checks.values()) and not unmet
+    experiment=review.get("experiment")
+    conformance=None
+    if experiment is not None:
+        if not isinstance(experiment,dict) or set(experiment)!={"brief_sha256","topic","variable","baseline_video_id"} or experiment["variable"] not in ("Opening hook","Pacing","Format","CTA"):
+            raise ValueError("invalid experiment contract")
+        evidence=review.get("experiment_evidence")
+        if not isinstance(evidence,dict) or set(evidence)!={"conforms","at_seconds","note"} or type(evidence["conforms"]) is not bool:
+            raise ValueError("experiment conformance needs an explicit independent playback assessment")
+        at=evidence["at_seconds"]; note=evidence["note"]
+        if type(at) not in (int,float) or not math.isfinite(at) or not 0<=at<=duration or (experiment["variable"]=="Opening hook" and at>3) or not isinstance(note,str) or not 12<=len(note.strip())<=500:
+            raise ValueError("timestamped experiment evidence required")
+        conformance={"experiment_sha256":hashlib.sha256(json.dumps(experiment,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest(),"media_sha256":packet["media_sha256"],"conforms":evidence["conforms"],"evidence":evidence}
+    eligible=packet["machine_pass"] and total>=95 and sum(opening.values())>=18 and not any(checks.values()) and not unmet and (conformance is None or conformance["conforms"])
     return {"schema":1,"media_sha256":packet["media_sha256"],"profile":packet["profile"],
             "machine":packet,"review":review,"score":total,"opening_score":sum(opening.values()),
             "state":"REVIEW_PACKET_READY" if eligible else "REVISE",
-            "rubric_pass":eligible,"creative_floor":creative_floor,"creative_floor_unmet":unmet,"reviewer_identity_verified":False,
+            "rubric_pass":eligible,"creative_floor":creative_floor,"creative_floor_unmet":unmet,"reviewer_identity_verified":False,"experiment_conformance":conformance,
             "publication_authorized":False,
             "scope":"Reviewer-supplied evidence, not authenticated independent approval. Existing THOR, technical, rights and exact owner approval gates still apply."}
 
@@ -145,3 +157,4 @@ def main():
 
 
 if __name__=="__main__":raise SystemExit(main())
+
