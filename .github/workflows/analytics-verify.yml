@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '30 1 * * *'   # 07:00 IST
   workflow_dispatch:
+  # A reviewed change to this check gets one immediate cached-ledger read.
+  # Provider collection remains on its existing schedule/manual invocation.
+  push:
+    branches: [main]
+    paths: ['.github/workflows/analytics-verify.yml']
 permissions:
   contents: read
   id-token: write
@@ -54,17 +59,27 @@ jobs:
           p=json.load(open("/tmp/r15-preview.json"))
           f=p.get("video_feedback") or {}
           channels={}
+          full_windows=0
           for channel,c in (f.get("channels") or {}).items():
               videos=c.get("videos",[])
+              outcomes=c.get("experiment_outcomes",[])
+              by_experiment={}
+              for o in outcomes:
+                  key=(o.get("video_id"),o.get("baseline_video_id"),o.get("variable"))
+                  if all(isinstance(k,str) and k for k in key) and o.get("checkpoint_hours") in (24,48,72) and type(o.get("views_change")) is int:
+                      by_experiment.setdefault(key,set()).add(o["checkpoint_hours"])
+              complete=sum(windows=={24,48,72} for windows in by_experiment.values())
+              full_windows+=complete
               channels[channel]={"state":c.get("state"),"video_count":len(videos),
                   "detailed_video_count":sum(bool(v.get("analytics")) for v in videos),
                   "receipt_attributed_count":sum(v.get("attributed") is True for v in videos),
                   "measured":{w:sum(w in v.get("checkpoints",{}) for v in videos) for w in ("24","48","72")},
                   "missed":{w:sum(v.get("checkpoint_status",{}).get(w)=="MISSED" for v in videos) for w in ("24","48","72")},
                   "creative_experiments":len(c.get("next_experiments",[])),
-                  "matched_experiment_outcomes":len(c.get("experiment_outcomes",[]))}
+                  "matched_experiment_outcomes":len(outcomes),"complete_24_48_72_experiments":complete}
           report={"state":f.get("state","RUNTIME_NOT_DEPLOYED"),"day":f.get("day"),"channels":channels,
-              "business_acceptance":"UNVERIFIED"}
+              "full_window_evidence":"OBSERVED" if full_windows else "PENDING",
+              "business_acceptance":"REVIEW_REQUIRED" if full_windows else "UNVERIFIED"}
           print(json.dumps(report))
           with open("/tmp/r15-summary.md","w") as out:
               out.write("### R15 video feedback coverage (not business acceptance)\n\n")
@@ -76,8 +91,8 @@ jobs:
           if not any(c["matched_experiment_outcomes"] for c in channels.values()):
               print("::warning::No measured receipt-linked experiment outcome yet; wait for eligible 24/48/72h observations")
           PY
-          cat /tmp/r15-summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: Run the collector and check source statuses (no values printed)
+        if: github.event_name != 'push'
         run: |
           set -euo pipefail
           aws lambda invoke --function-name launchlayer-friday-next --cli-binary-format raw-in-base64-out \
@@ -101,6 +116,7 @@ jobs:
               sys.exit("source errors: " + ", ".join(bad))
           PY
       - name: Collect bounded R12 creator evidence (status only)
+        if: github.event_name != 'push'
         run: |
           set -euo pipefail
           if ! python3 -c 'import json,sys; sys.exit(json.load(open("/tmp/out.json")).get("r12_runtime_schema") != "r12-growth-v3")'; then
@@ -123,6 +139,7 @@ jobs:
               sys.exit("R12 creator research not observed; verify deployment, owner configuration and quota.")
           PY
       - name: Sample smaller public creators (status only)
+        if: github.event_name != 'push'
         run: |
           set -euo pipefail
           if ! python3 -c 'import json,sys; sys.exit(json.load(open("/tmp/out.json")).get("r12_runtime_schema") != "r12-growth-v3")'; then
@@ -141,6 +158,7 @@ jobs:
               print("::warning::Optional smaller-peer evidence unavailable; do not retry or infer a winner.")
           PY
       - name: Execute R12 private content lane (status only)
+        if: github.event_name != 'push'
         run: |
           set -euo pipefail
           if ! python3 -c 'import json,sys; sys.exit(json.load(open("/tmp/out.json")).get("r12_runtime_schema") != "r12-growth-v3")'; then
@@ -175,4 +193,5 @@ jobs:
         if: always()
         run: |
           cat /tmp/r14-summary.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          cat /tmp/r15-summary.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
           cat /tmp/summary.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
