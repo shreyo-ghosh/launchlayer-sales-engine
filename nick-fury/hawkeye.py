@@ -580,6 +580,11 @@ def handler(event,context):
             return native_campaign_status(table,now)
         except Exception as exc:
             return {"status":"UNAVAILABLE","reason":type(exc).__name__,"publication_authorized":False}
+    if action=="hawkeye_ingest_reviewed_native" and set(event)=={"action","day","assets","assets_sha256"}:
+        try:
+            return ingest_reviewed_native(table,event["day"],now,event["assets"],event["assets_sha256"],boto3.client("s3"))
+        except Exception as exc:
+            return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
     if action=="hawkeye_stage_approved_reserve" and set(event)=={"action","day"}:
         try:
             return stage_approved_reserve(table,event["day"],now)
@@ -661,6 +666,7 @@ def handler(event,context):
 
 
 NATIVE_CAMPAIGN_KEY="nickfury#delivery#native-campaign-v1"
+NATIVE_INTAKE_KEY="nickfury#delivery#native-reviewed-intake-v1"
 NATIVE_BUCKET="launchlayer-sales-dev-197517025619-ap-south-1"
 NATIVE_ACCOUNT="197517025619"
 NATIVE_PREFIX="hawkeye-campaign/"
@@ -693,6 +699,88 @@ def stage_native_campaign(table,day,now,assets,assets_sha256):
                    ConditionExpression="attribute_not_exists(pk)")
     return {"status":"STAGED","count":len(rows),"assets_sha256":data["assets_sha256"],"publication_authorized":False}
 
+def load_reviewed_native_intake(table):
+    row=table.get_item(Key={"pk":NATIVE_INTAKE_KEY},ConsistentRead=True).get("Item",{})
+    if not row:
+        return row,[]
+    data=json.loads(row["data"])
+    if data.get("schema")!=1 or data.get("kind")!="reviewed_native_intake" or not isinstance(data.get("assets"),list):
+        raise ValueError("invalid native intake")
+    assets=validate_approved_assets(data["assets"])
+    if any("native_payload" not in a for a in assets) or digest(assets)!=data.get("assets_sha256"):
+        raise ValueError("native intake integrity failed")
+    return row,assets
+
+def ingest_reviewed_native(table,day,now,assets,assets_sha256,s3):
+    """Register a bounded, independently reviewed private native pair. Never publish."""
+    if digest(assets)!=assets_sha256 or not isinstance(assets,list) or not 1<=len(assets)<=2:
+        raise ValueError("invalid native intake batch")
+    rows=validate_approved_assets(assets)
+    if any("native_payload" not in a for a in rows):
+        raise ValueError("native payload required")
+    row,existing=load_reviewed_native_intake(table)
+    by_fp={a["fingerprint"]:a for a in existing}
+    # Reconcile legacy approved records and the immutable active campaign by
+    # exact content identity. Never create alternate fingerprints for an
+    # already queued or previously reserved native video.
+    prior_native=[]
+    for key in (APPROVED_ASSETS_KEY,NATIVE_CAMPAIGN_KEY):
+        prior=table.get_item(Key={"pk":key},ConsistentRead=True).get("Item",{})
+        if prior:
+            data=json.loads(prior["data"])
+            if data.get("schema")!=1 or not isinstance(data.get("assets"),list):
+                raise ValueError("invalid prior native reserve")
+            if any(isinstance(a,dict) and "native_payload" in a for a in data["assets"]):
+                checked=validate_approved_assets(data["assets"])
+                if digest(checked)!=data.get("assets_sha256"):
+                    raise ValueError("prior native reserve integrity failed")
+                prior_native.extend(a for a in checked if "native_payload" in a)
+    additions=[]
+    for a in rows:
+        fp=a["fingerprint"]
+        if fp in by_fp:
+            if by_fp[fp]!=a:
+                raise ValueError("review record changed")
+            continue
+        at=datetime.fromisoformat(a["native_payload"]["publish_at"])
+        if not now<at<=now+timedelta(days=14):
+            raise ValueError("native slot must be future within 14 days")
+        # A new title, cover or publish time changes the full fingerprint; do not
+        # let it silently requeue identical media on the same platform.
+        if any(b["channel"]==a["channel"] and b["native_payload"]["video"]["sha256"]==a["native_payload"]["video"]["sha256"] for b in existing+prior_native+additions):
+            raise ValueError("native video already registered for channel")
+        receipt=table.get_item(Key={"pk":f"nickfury#autonomy#published-fp-v1#{fp}"},ConsistentRead=True).get("Item",{})
+        if receipt and receipt.get("status")!="RELEASED":
+            raise ValueError("native publication reconciliation required")
+        additions.append(a)
+    combined=existing+additions
+    slots=[(a["channel"],datetime.fromisoformat(a["native_payload"]["publish_at"]).astimezone(IST).date()) for a in combined]
+    prior_slots={(a["channel"],datetime.fromisoformat(a["native_payload"]["publish_at"]).astimezone(IST).date()) for a in prior_native}
+    new_slots={(a["channel"],datetime.fromisoformat(a["native_payload"]["publish_at"]).astimezone(IST).date()) for a in additions}
+    if len(set(slots))!=len(slots) or new_slots & prior_slots or len(combined)>200:
+        raise ValueError("duplicate native slot or intake capacity")
+    payload={"schema":1,"kind":"reviewed_native_intake","assets":combined,"assets_sha256":digest(combined)}
+    if len(json.dumps(payload,ensure_ascii=False).encode())>160000:
+        raise ValueError("native intake capacity")
+    # Before accepting a new asset, verify exact private S3 versions and bytes.
+    # Reuse the existing publisher's bounded read, without presigning or upload.
+    verified=set()
+    for a in additions:
+        n=a["native_payload"]
+        for kind,ext in (("video",".mp4"),("cover",".jpg")):
+            media=n[kind]
+            key=(ext,media["sha256"],media["version_id"],media["bytes"])
+            if key in verified:
+                continue
+            raw,_=native_object(s3,media,ext)
+            if kind=="cover" and not raw.startswith(b"\xff\xd8"):
+                raise ValueError("JPEG cover required")
+            verified.add(key)
+    if additions:
+        rev=int(row.get("rev",0))
+        table.put_item(Item={"pk":NATIVE_INTAKE_KEY,"rev":rev+1,"data":json.dumps(payload,ensure_ascii=False),"expires":int(now.timestamp())+TTL},**cas_args(row,rev))
+    return {"status":"REGISTERED" if additions else "ALREADY_REGISTERED","count":len(additions),"verified_objects":len(verified),"publication_authorized":False}
+
 def stage_approved_reserve(table,day,now):
     """Promote existing exact reviewed future assets without rewriting approvals."""
     result={"publication_authorized":False}
@@ -700,21 +788,32 @@ def stage_approved_reserve(table,day,now):
     if current:
         observed=native_campaign_status(table,now)
         return {**result,"status":"ALREADY_STAGED","counts":observed["counts"],"assets_sha256":observed["campaign_sha256"]}
+    _,intake=load_reviewed_native_intake(table)
     row=table.get_item(Key={"pk":APPROVED_ASSETS_KEY},ConsistentRead=True).get("Item",{})
-    if not row:
+    native=[]
+    if row:
+        data=json.loads(row["data"])
+        if data.get("schema")!=1 or not isinstance(data.get("assets"),list):
+            raise ValueError("invalid reserve")
+        if any(isinstance(a,dict) and "native_payload" in a for a in data["assets"]):
+            normalized=validate_approved_assets(data["assets"])
+            if data.get("kind")!="approved_assets" or data.get("assets_sha256")!=digest(normalized):
+                raise ValueError("reserve integrity failed")
+            native=[a for a in normalized if "native_payload" in a]
+    merged={a["fingerprint"]:a for a in native}
+    for a in intake:
+        if a["fingerprint"] in merged and merged[a["fingerprint"]]!=a:
+            raise ValueError("conflicting native review record")
+        merged[a["fingerprint"]]=a
+    native=list(merged.values())
+    if not native:
         return {**result,"status":"NO_APPROVED_NATIVE_ASSETS"}
-    data=json.loads(row["data"])
-    if data.get("schema")!=1 or not isinstance(data.get("assets"),list):
-        raise ValueError("invalid reserve")
-    if not any(isinstance(a,dict) and "native_payload" in a for a in data["assets"]):
-        return {**result,"status":"NO_APPROVED_NATIVE_ASSETS"}
-    normalized=validate_approved_assets(data["assets"])
-    if data.get("kind")!="approved_assets" or data.get("assets_sha256")!=digest(normalized):
-        raise ValueError("reserve integrity failed")
-    native=[a for a in normalized if "native_payload" in a]
     future=[a for a in native if datetime.fromisoformat(a["native_payload"]["publish_at"])>now]
     if not future:
         return {**result,"status":"NO_FUTURE_APPROVED_NATIVE_ASSETS","elapsed":len(native)}
+    media_ids=[(a["channel"],a["native_payload"]["video"]["sha256"]) for a in future]
+    if len(set(media_ids))!=len(media_ids):
+        raise ValueError("duplicate future native video")
     if not native_budget_ok(table,now):
         return {**result,"status":"BLOCKED","reason":"fresh verified budget required"}
     # The existing staging function enforces uniqueness, exact review bindings
