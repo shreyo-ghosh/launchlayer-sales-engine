@@ -2,6 +2,8 @@
 import argparse
 import hashlib
 import json
+import os
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import zipfile
@@ -135,6 +137,31 @@ def approved(candidate,reviews):
         assets.append(validated)
     return assets
 
+NATIVE_INTAKE_ENDPOINT="https://p42hd7ku10.execute-api.ap-south-1.amazonaws.com/nick-fury"
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        raise ValueError("redirect forbidden")
+
+def register_reviewed_native(assets,token,*,opener=None):
+    """Authenticated handoff from a private worker; no AWS CLI or provider write."""
+    if not isinstance(token,str) or not 1<=len(token)<=16000:
+        raise ValueError("current owner session required")
+    if not isinstance(assets,list) or not 1<=len(assets)<=2:
+        raise ValueError("register a single reviewed platform pair per call")
+    body={"action":"nick_fury_ingest_reviewed_native","assets":assets,"confirm":True}
+    req=urllib.request.Request(NATIVE_INTAKE_ENDPOINT,data=json.dumps(body,ensure_ascii=False).encode(),
+                               headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},method="POST")
+    opener=opener or urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+    with opener.open(req,timeout=35) as response:
+        raw=response.read(65537)
+    if len(raw)>65536:
+        raise ValueError("oversized intake response")
+    out=json.loads(raw)
+    if not isinstance(out,dict) or out.get("status") not in ("REGISTERED","ALREADY_REGISTERED") or out.get("publication_authorized") is not False:
+        raise ValueError("native intake not confirmed")
+    return out
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--pack",type=Path)
@@ -142,8 +169,16 @@ def main():
     p.add_argument("--candidate",type=Path,default=Path("hawkeye-native-candidates.json"))
     p.add_argument("--reviews",type=Path,help="Genuine independently supplied, fingerprint-bound review records")
     p.add_argument("--stage",action="store_true",help="Stage previously reviewed candidates; no immediate publication")
+    p.add_argument("--register",action="store_true",help="Privately register a fully reviewed future pair for autonomous scheduling")
     args=p.parse_args()
-    if args.prepare and args.stage:p.error("choose prepare or stage")
+    if sum((args.prepare,args.stage,args.register))>1:p.error("choose prepare, register, or stage")
+    if args.register:
+        if not args.reviews:p.error("--reviews is required")
+        assets=approved(json.loads(args.candidate.read_text(encoding="utf-8")),json.loads(args.reviews.read_text(encoding="utf-8")))
+        if any(datetime.fromisoformat(a["native_payload"]["publish_at"])<=datetime.now(IST) for a in assets):
+            raise ValueError("campaign contains elapsed slots; no catch-up")
+        out=register_reviewed_native(assets,os.environ.get("FRIDAY_OWNER_ID_TOKEN",""))
+        print(json.dumps({"status":out["status"],"count":out.get("count"),"verified_objects":out.get("verified_objects"),"publication_authorized":False}));return
     if args.stage:
         if not args.reviews:p.error("--reviews is required")
         assets=approved(json.loads(args.candidate.read_text(encoding="utf-8")),json.loads(args.reviews.read_text(encoding="utf-8")))

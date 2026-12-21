@@ -142,4 +142,92 @@ class ApprovedReserveStagingTests(unittest.TestCase):
         with self.assertRaises(ValueError):h.stage_approved_reserve(table,"2026-12-16",NOW)
         self.assertNotIn(h.NATIVE_CAMPAIGN_KEY,table.rows)
 
+class NativeIntakeTests(unittest.TestCase):
+    def setup_media(self):
+        s3=Mock()
+        def get(**kw):
+            raw=VIDEO if kw["Key"].endswith(".mp4") else COVER
+            return {"Body":io.BytesIO(raw),"ContentLength":len(raw)}
+        s3.get_object.side_effect=get
+        return s3
+    def test_native_ingestion_then_autonomous_staging(self):
+        table=Table();s3=self.setup_media()
+        rows=[asset(at=NOW+timedelta(days=1)),asset("Instagram",at=NOW+timedelta(days=1))]
+        r=h.ingest_reviewed_native(table,"2026-12-16",NOW,rows,h.digest(rows),s3)
+        self.assertEqual(r["status"],"REGISTERED")
+        self.assertEqual(r["verified_objects"],2)
+        self.assertEqual(s3.get_object.call_count,2)
+        self.assertFalse(r["publication_authorized"])
+        self.assertNotIn(h.NATIVE_CAMPAIGN_KEY,table.rows)
+        self.assertNotIn(h.APPROVED_ASSETS_KEY,table.rows)
+        again=h.ingest_reviewed_native(table,"2026-12-16",NOW,rows,h.digest(rows),s3)
+        self.assertEqual(again["status"],"ALREADY_REGISTERED")
+        self.assertEqual(s3.get_object.call_count,2)
+        ApprovedReserveStagingTests().budget(table)
+        result=h.stage_approved_reserve(table,"2026-12-16",NOW)
+        self.assertEqual(result["status"],"STAGED")
+        self.assertEqual(result["count"],2)
+    def test_unreviewed_expired_and_invalid_bytes_fail_closed(self):
+        table=Table();s3=self.setup_media()
+        a=asset(at=NOW+timedelta(days=1));a["thor_score"]=94
+        with self.assertRaises(ValueError):h.ingest_reviewed_native(table,"2026-12-16",NOW,[a],h.digest([a]),s3)
+        a=asset()
+        with self.assertRaises(ValueError):h.ingest_reviewed_native(table,"2026-12-16",NOW,[a],h.digest([a]),s3)
+        a=asset(at=NOW+timedelta(days=1))
+        s3.get_object.side_effect=lambda **kw:{"Body":io.BytesIO(b"x"*len(VIDEO)),"ContentLength":len(VIDEO)}
+        with self.assertRaises(ValueError):h.ingest_reviewed_native(table,"2026-12-16",NOW,[a],h.digest([a]),s3)
+        self.assertNotIn(h.NATIVE_INTAKE_KEY,table.rows)
+    def test_different_slot_cannot_requeue_identical_video(self):
+        table=Table();s3=self.setup_media()
+        a=asset(at=NOW+timedelta(days=1))
+        h.ingest_reviewed_native(table,"2026-12-16",NOW,[a],h.digest([a]),s3)
+        b=asset(at=NOW+timedelta(days=2))
+        with self.assertRaises(ValueError):h.ingest_reviewed_native(table,"2026-12-16",NOW,[b],h.digest([b]),s3)
+    def test_legacy_queue_duplicate_cannot_be_reintroduced(self):
+        table=Table();s3=self.setup_media()
+        a=asset(at=NOW+timedelta(days=1))
+        ApprovedReserveStagingTests().reserve(table,[a])
+        b=asset(at=NOW+timedelta(days=2))
+        with self.assertRaises(ValueError):h.ingest_reviewed_native(table,"2026-12-16",NOW,[b],h.digest([b]),s3)
+        self.assertNotIn(h.NATIVE_INTAKE_KEY,table.rows)
+    def test_generic_sync_cannot_delete_native_intake(self):
+        table=Table();s3=self.setup_media()
+        a=asset(at=NOW+timedelta(days=1))
+        h.ingest_reviewed_native(table,"2026-12-16",NOW,[a],h.digest([a]),s3)
+        native_before=dict(table.rows[h.NATIVE_INTAKE_KEY])
+        h.sync_approved_assets(table,"2026-12-16",NOW,[],h.digest([]))
+        self.assertEqual(table.rows[h.NATIVE_INTAKE_KEY],native_before)
+        ApprovedReserveStagingTests().budget(table)
+        self.assertEqual(h.stage_approved_reserve(table,"2026-12-16",NOW)["status"],"STAGED")
+    def test_private_worker_registration_contract(self):
+        import importlib.util
+        from pathlib import Path
+        path=Path(__file__).resolve().parents[1]/"bootstrap"/"hawkeye_campaign.py"
+        spec=importlib.util.spec_from_file_location("campaign_register_test",path)
+        worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
+        opener=Mock()
+        opener.open.return_value=io.BytesIO(json.dumps({"status":"REGISTERED","count":1,"publication_authorized":False}).encode())
+        a=asset(at=NOW+timedelta(days=1))
+        r=worker.register_reviewed_native([a],"fixture-session",opener=opener)
+        self.assertEqual(r["status"],"REGISTERED")
+        req=opener.open.call_args.args[0]
+        self.assertEqual(req.full_url,worker.NATIVE_INTAKE_ENDPOINT)
+        self.assertEqual(json.loads(req.data),{"action":"nick_fury_ingest_reviewed_native","assets":[a],"confirm":True})
+        with self.assertRaises(ValueError):worker.register_reviewed_native([a],"",opener=opener)
+    def test_manager_exact_contract(self):
+        client=Mock()
+        a=asset(at=NOW+timedelta(days=1))
+        response=io.BytesIO(json.dumps({"status":"REGISTERED","publication_authorized":False}).encode())
+        client.invoke.return_value={"StatusCode":200,"Payload":response}
+        with unittest.mock.patch.dict("os.environ",{"HAWKEYE_FUNCTION":"test-hawkeye"}):
+            res=m.ingest_reviewed_native_action(client,{"action":"nick_fury_ingest_reviewed_native","assets":[a],"confirm":True},NOW)
+        self.assertEqual(res["statusCode"],200)
+        sent=json.loads(client.invoke.call_args.kwargs["Payload"])
+        self.assertEqual(sent["action"],"hawkeye_ingest_reviewed_native")
+        self.assertEqual(sent["assets_sha256"],h.digest(sent["assets"]))
+        client.reset_mock()
+        res=m.ingest_reviewed_native_action(client,{"action":"nick_fury_ingest_reviewed_native","assets":[a],"confirm":False},NOW)
+        self.assertEqual(res["statusCode"],400)
+        client.invoke.assert_not_called()
+
 if __name__=="__main__":unittest.main()

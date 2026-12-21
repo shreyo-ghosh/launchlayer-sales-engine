@@ -1389,6 +1389,29 @@ def invoke_hawkeye(client,payload):
         raise ValueError("oversized hawkeye response")
     return json.loads(raw)
 
+def ingest_reviewed_native_action(client,body,now):
+    """Owner-authenticated exact-reviewed native handoff. No provider writes."""
+    if set(body)!={"action","assets","confirm"} or body.get("confirm") is not True:
+        return api_reply(400,{"error":"Confirmed reviewed native assets required"})
+    try:
+        if not isinstance(body["assets"],list) or not 1<=len(body["assets"])<=2:
+            raise ValueError("native pair size")
+        assets=validate_pepper_assets(body["assets"])
+        if any("native_payload" not in a for a in assets):
+            raise ValueError("native payload required")
+        if any(not now<datetime.fromisoformat(a["native_payload"]["publish_at"])<=now+timedelta(days=14) for a in assets):
+            raise ValueError("future native slots required")
+    except (ValueError,TypeError,KeyError):
+        return api_reply(400,{"error":"Invalid reviewed native asset contract"})
+    try:
+        day=now.astimezone(IST).date().isoformat()
+        out=invoke_hawkeye(client,{"action":"hawkeye_ingest_reviewed_native","day":day,"assets":assets,"assets_sha256":digest(assets)})
+        if out.get("status") not in ("REGISTERED","ALREADY_REGISTERED"):
+            return api_reply(409,{"error":"Native intake blocked; reconcile private media and review evidence","publication_authorized":False})
+        return api_reply(200,{**out,"publication_authorized":False})
+    except Exception:
+        return api_reply(502,{"error":"Native intake unavailable; verify before retry","publication_authorized":False})
+
 def sync_approved_assets_action(client,body,now):
     day=now.date().isoformat()
     if set(body)!={"action","assets","confirm"} or body.get("confirm") is not True:
@@ -1481,6 +1504,9 @@ def handler(event,context):
             if isinstance(body,dict) and body.get("action") in ("nick_fury_approve_channel","nick_fury_publish_channel"):
                 from botocore.config import Config
                 return owner_channel_action(boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"]),boto3.client("lambda",config=Config(connect_timeout=2,read_timeout=4,retries={"total_max_attempts":1})),body,now)
+            if isinstance(body,dict) and body.get("action")=="nick_fury_ingest_reviewed_native":
+                from botocore.config import Config
+                return ingest_reviewed_native_action(boto3.client("lambda",config=Config(connect_timeout=2,read_timeout=25,retries={"total_max_attempts":1})),body,now)
             if isinstance(body,dict) and body.get("action")=="nick_fury_sync_approved_assets":
                 from botocore.config import Config
                 return sync_approved_assets_action(boto3.client("lambda",config=Config(connect_timeout=2,read_timeout=10,retries={"total_max_attempts":1})),body,now)
