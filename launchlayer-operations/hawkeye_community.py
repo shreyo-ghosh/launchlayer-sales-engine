@@ -9,6 +9,8 @@ import argparse
 import json
 import os
 import re
+import hashlib
+import sys
 from urllib.parse import urlencode, urlsplit, parse_qs
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from community_engagement import Ledger, canonical_target, normalize, candidate
@@ -218,6 +220,57 @@ def local_checkpoint(ledger):
     ledger.db.execute("PRAGMA synchronous=FULL")
     return True
 
+class SharedCheckpoint:
+    """Handshake with a trusted Library orchestrator; never auto-resume.
+    The host must perform the actual CAS write and apply returned xattrs
+    before acknowledging. Refuse mismatched identity/version/hash/phase.
+    """
+    def __init__(self, ledger, path, fp, *, inp=None, out=None):
+        self.ledger, self.path, self.fp = ledger, path, fp
+        self.inp = inp if inp is not None else sys.stdin
+        self.out = out if out is not None else sys.stdout
+        self.id, self.version = self.identity()
+        if ledger.db.execute("PRAGMA journal_mode").fetchone()[0].lower() != "delete":
+            raise Blocked("SHARED_LEDGER_REQUIRES_DELETE_JOURNAL")
+        self.phase = 0
+        if not self.id.startswith("libfile_") or self.version < 0:
+            raise Blocked("INVALID_LIBRARY_IDENTITY")
+
+    def identity(self):
+        try:
+            return (os.getxattr(self.path, "user.library-file-id").decode(),
+                    int(os.getxattr(self.path, "user.library-file-version").decode()))
+        except Exception:
+            raise Blocked("LIBRARY_IDENTITY_UNAVAILABLE") from None
+
+    def __call__(self):
+        if self.phase >= 2 or self.identity() != (self.id, self.version):
+            raise Blocked("LIBRARY_CHECKPOINT_STATE_CHANGED")
+        self.ledger.db.execute("PRAGMA synchronous=FULL")
+        with open(self.path,"rb") as f:
+            sha = hashlib.file_digest(f,"sha256").hexdigest()
+        phase = ("reservation","outcome")[self.phase]
+        request = {"type":"LIBRARY_CAS_REQUIRED","phase":phase,"library_file_id":self.id,
+                   "expected_current_version":self.version,"sha256":sha,"fingerprint":self.fp}
+        print(json.dumps(request),file=self.out,flush=True)
+        raw = self.inp.readline(8193)
+        try:
+            if not raw or len(raw)>8192:
+                return False
+            reply=json.loads(raw)
+            expected={"type":"LIBRARY_CAS_COMMITTED","phase":phase,"library_file_id":self.id,
+                      "current_version_number":self.version+1,"sha256":sha,"fingerprint":self.fp}
+            if reply!=expected or self.identity()!=(self.id,self.version+1):
+                return False
+            with open(self.path,"rb") as f:
+                if hashlib.file_digest(f,"sha256").hexdigest()!=sha:
+                    return False
+        except (OSError,ValueError,Blocked):
+            return False
+        self.version+=1
+        self.phase+=1
+        return True
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--db", required=True)
@@ -226,6 +279,8 @@ def main():
     sub.add_parser("preflight").add_argument("fingerprint")
     execute = sub.add_parser("publish")
     execute.add_argument("fingerprint")
+    shared = sub.add_parser("publish-shared")
+    shared.add_argument("fingerprint")
     execute.add_argument("--authoritative-local-ledger", action="store_true",
         help="Only if this is the sole writable authoritative, non-synchronized SQLite database")
     a = p.parse_args()
@@ -246,6 +301,8 @@ def main():
                 raise Blocked("LOCAL_LEDGER_IDENTITY_CANNOT_BE_VERIFIED") from None
             if "user.library-file-id" in attrs:
                 raise Blocked("LIBRARY_CAS_CHECKPOINT_REQUIRED")
+        if a.action == "publish-shared" and not os.path.isfile(a.db):
+            raise Blocked("EXISTING_MATERIALIZED_LEDGER_REQUIRED")
         provider = YouTube(existing_config())
         if a.action == "check-auth":
             result = provider.authorize()
@@ -254,8 +311,12 @@ def main():
                 raise Blocked("EXISTING_LEDGER_REQUIRED")
             ledger = Ledger(a.db)
             ledger.db.execute("PRAGMA synchronous=FULL")
-            result = preflight(ledger, a.fingerprint, provider) if a.action == "preflight" else publish(
-                ledger, a.fingerprint, provider, lambda:local_checkpoint(ledger))
+            if a.action == "preflight":
+                result=preflight(ledger,a.fingerprint,provider)
+            elif a.action == "publish-shared":
+                result=publish(ledger,a.fingerprint,provider,SharedCheckpoint(ledger,a.db,a.fingerprint))
+            else:
+                result=publish(ledger,a.fingerprint,provider,lambda:local_checkpoint(ledger))
         print(json.dumps(result))
     except Blocked as exc:
         print(json.dumps({"status":"BLOCKED", "reason":str(exc)}))

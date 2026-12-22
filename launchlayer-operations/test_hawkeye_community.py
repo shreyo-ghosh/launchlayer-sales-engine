@@ -1,3 +1,4 @@
+import io
 import json
 import tempfile
 import unittest
@@ -6,7 +7,7 @@ from urllib.parse import urlsplit, parse_qs
 from unittest.mock import patch, Mock
 from community_engagement import Ledger
 from hawkeye_community import (BRAND, CHANNEL, SCOPE, TOKEN_URL, BASE, Blocked,
-    YouTube, publish, preflight, approved_payload, main)
+    YouTube, publish, preflight, approved_payload, SharedCheckpoint, main)
 
 TITLE = "Example technical tutorial"
 TEXT = "One important practical check is to ensure application readiness before routing actual traffic."
@@ -179,6 +180,63 @@ class NativeTests(unittest.TestCase):
         f,p=self.provider()
         with self.assertRaisesRegex(Blocked,"DURABLE_CHECKPOINT_REQUIRED"): publish(self.ledger,self.fp,p,None)
         self.assertEqual(f.calls,[])
+    def shared_case(self, *, fail_phase=None, wrong_hash=False):
+        self.approve()
+        f,p=self.provider()
+        out=io.StringIO()
+        version=[4]
+        remote=[]
+        ledger=self.ledger
+        def attr(path,name):
+            if name == "user.library-file-id": return b"libfile_fixture"
+            if name == "user.library-file-version": return str(version[0]).encode()
+            raise OSError()
+        class Ack:
+            def readline(self, n):
+                msg=json.loads(out.getvalue().splitlines()[-1])
+                self_outer.assertEqual(msg["expected_current_version"],version[0])
+                remote.append((msg["phase"],ledger.list()[0]["state"]))
+                if msg["phase"]==fail_phase:
+                    return ""
+                version[0]+=1
+                return json.dumps({"type":"LIBRARY_CAS_COMMITTED","phase":msg["phase"],
+                    "library_file_id":"libfile_fixture","current_version_number":version[0],
+                    "sha256":("wrong" if wrong_hash else msg["sha256"]),"fingerprint":msg["fingerprint"]})+"\n"
+        self_outer=self
+        with patch("hawkeye_community.os.getxattr",side_effect=attr):
+            check=SharedCheckpoint(ledger,str(self.path),self.fp,inp=Ack(),out=out)
+            try:
+                result=publish(ledger,self.fp,p,check)
+            except Blocked as exc:
+                result=str(exc)
+        return result,remote,f,version[0]
+
+    def test_shared_cas_both_checkpoints(self):
+        result,remote,f,version=self.shared_case()
+        self.assertEqual(result["status"],"PROVIDER_CONFIRMED")
+        self.assertEqual(remote,[("reservation","reserved"),("outcome","reported_posted")])
+        self.assertEqual(version,6)
+        self.assertEqual(f.posts,1)
+
+    def test_shared_cas_conflict_no_insert(self):
+        result,remote,f,version=self.shared_case(fail_phase="reservation")
+        self.assertEqual(result,"DURABLE_RESERVATION_NOT_CONFIRMED")
+        self.assertEqual(f.posts,0)
+        self.assertEqual(version,4)
+
+    def test_shared_wrong_hash_no_insert(self):
+        result,remote,f,version=self.shared_case(wrong_hash=True)
+        self.assertEqual(result,"DURABLE_RESERVATION_NOT_CONFIRMED")
+        self.assertEqual(f.posts,0)
+
+    def test_shared_outcome_conflict_no_resend(self):
+        result,remote,f,version=self.shared_case(fail_phase="outcome")
+        self.assertEqual(result,"OUTCOME_CHECKPOINT_FAILED_NO_RETRY")
+        self.assertEqual(f.posts,1)
+        with self.assertRaisesRegex(Blocked,"EXACT_APPROVED_DRAFT_REQUIRED"):
+            publish(self.ledger,self.fp,YouTube(CFG,f),self.checkpoint)
+        self.assertEqual(f.posts,1)
+
     def test_cli_blocks_library_copy_before_credential_read(self):
         with patch("hawkeye_community.os.listxattr",return_value=["user.library-file-id"]),patch("hawkeye_community.existing_config") as cfg,patch(
                 "sys.argv",["hawkeye_community","--db",str(self.path),"publish",self.fp,"--authoritative-local-ledger"]):

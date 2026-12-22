@@ -112,10 +112,31 @@ synchronous FULL local commits:
     python launchlayer-operations/hawkeye_community.py --db /private/path/community.db publish EXACT_FINGERPRINT --authoritative-local-ledger
 
 Do not use this flag to bypass the existing Library canonical ledger or migrate
-without a verified single-writer handoff. Library-materialized files are
-explicitly rejected by CLI publish; the scheduled shared-CAS bridge must be
-implemented and verified before using the adapter there. No automatic provider
-writes have been enabled. Never post a comment for which exact approval and
+without a verified single-writer handoff. Library-materialized files are explicitly rejected by direct CLI publish.
+For the existing shared Library ledger, the scheduled orchestrator can use
+the separate blocking stdin/stdout bridge:
+
+    python launchlayer-operations/hawkeye_community.py --db /private/path/community.db publish-shared EXACT_FINGERPRINT
+
+Start only after verifying the exact Library ID/current version and
+materializing that revision into a private, DELETE-journal SQLite file.
+The child prints a LIBRARY_CAS_REQUIRED JSON object at each checkpoint.
+The host must use the actual Library replacement operation on that exact file,
+with the announced expected_current_version, confirm successful replacement
+of the same ID and incremented version, apply returned Library xattrs to the
+same path, then send exactly one JSON line containing:
+type LIBRARY_CAS_COMMITTED, same phase, library_file_id, fingerprint, sha256,
+and current_version_number (expected_current_version + 1).
+Do not acknowledge a conflict, timeout, partial/uncertain save or different
+ID/hash. Close the process input or stop; do not restart a reserved attempt.
+The reservation checkpoint is before the single insert; the outcome checkpoint
+is after the actual provider result. Any conflict or lost acknowledgement
+fails closed. If outcome save is uncertain, reconcile read-only; do not resend.
+The subprocess verifies the xattrs, version and exact bytes on acknowledgement.
+This bridge presupposes a trusted host performing real Library CAS, not a
+simulated acknowledgement in a production run. Mocked checkpoint tests are
+not evidence of live cross-system integration. No automatic provider writes
+have been enabled. Never post a comment for which exact approval and
 native source verification are absent.
 
 Run all regression and mocked native provider contract tests:
