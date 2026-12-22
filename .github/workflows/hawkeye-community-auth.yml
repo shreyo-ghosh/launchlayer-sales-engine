@@ -1,0 +1,81 @@
+name: Hawkeye community auth probe (no publishing)
+on:
+  workflow_run:
+    workflows: ['Avengers CI/CD']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hawkeye-community-auth
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select only probe release or explicit diagnostic
+        id: selected
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" == "workflow_dispatch" ]] || ! git diff --quiet HEAD^ HEAD -- .github/workflows/hawkeye-community-auth.yml; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Use existing restricted Avengers role
+        if: steps.selected.outputs.run == 'true'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: arn:aws:iam::197517025619:role/launchlayer-avengers-github-cd
+          aws-region: ap-south-1
+          allowed-account-ids: '197517025619'
+          role-duration-seconds: 900
+      - name: Check comment grant and brand only
+        if: steps.selected.outputs.run == 'true'
+        env:
+          AWS_MAX_ATTEMPTS: '1'
+          AWS_PAGER: ''
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, subprocess, tempfile, os
+          from pathlib import Path
+          from datetime import datetime, timezone, timedelta
+          allowed={"SECURESTRING_REQUIRED","COMMENT_SCOPE_NOT_CONFIGURED","OAUTH_CONFIGURATION_INCOMPLETE",
+                   "EXISTING_SSM_CREDENTIAL_UNAVAILABLE","COMMENT_SCOPE_NOT_PROVIDER_VERIFIED","WRONG_BRAND_CHANNEL",
+                   "VERIFIED_BRAND_AND_SCOPE","PROVIDER_AUTH_CHECK_UNAVAILABLE"}
+          payload={"action":"hawkeye_community_auth_status",
+                   "day":datetime.now(timezone(timedelta(hours=5,minutes=30))).date().isoformat()}
+          with tempfile.TemporaryDirectory() as d:
+              path=Path(d)/"response.json"
+              try:
+                  meta=json.loads(subprocess.check_output(["aws","lambda","invoke","--function-name","launchlayer-hawkeye",
+                          "--cli-binary-format","raw-in-base64-out","--payload",json.dumps(payload),str(path),
+                          "--output","json","--no-cli-pager"],stderr=subprocess.DEVNULL))
+                  if meta.get("StatusCode")!=200 or meta.get("FunctionError"):
+                      raise ValueError()
+                  result=json.loads(path.read_text())
+              except Exception:
+                  result={}
+              status=result.get("status")
+              if status not in allowed or result.get("publication_authorized") is not False or result.get("comment_write_attempted") is not False:
+                  status="PROBE_UNVERIFIED"
+              print(json.dumps({"community_auth_status":status,"publication_authorized":False,"comments_written":0}))
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
+                  f.write("Hawkeye comment credential probe: **"+status+"**. No comment was requested.\n")
+              if status!="VERIFIED_BRAND_AND_SCOPE":
+                  raise SystemExit("Live comment capability not verified; inspect sanitized status.")
+          PY

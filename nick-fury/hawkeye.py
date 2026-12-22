@@ -574,6 +574,10 @@ def handler(event,context):
     if not isinstance(event,dict) or event.get("day") not in days:
         return {"status":"REJECTED"}
     action=event.get("action")
+    if action=="hawkeye_community_auth_status":
+        if set(event)!={"action","day"}:
+            return {"status":"REJECTED","publication_authorized":False}
+        return community_auth_status(boto3.client("ssm"))
     table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
     if action=="hawkeye_native_campaign_status" and set(event)=={"action","day"}:
         try:
@@ -1010,6 +1014,41 @@ def _official_http(url,headers=None,data=None,method=None):
         raw=res.read(500001)
     if len(raw)>500000:raise ValueError("provider response exceeds cap")
     return json.loads(raw)
+
+def community_auth_status(ssm,http_fn=_official_http):
+    """Read-only capability probe via the existing Hawkeye secure role.
+    No comment endpoint, queue changes, token echoes, or credential writes.
+    """
+    from urllib.parse import urlencode
+    scope="https://www.googleapis.com/auth/youtube.force-ssl"
+    def status(value):
+        return {"status":value,"publication_authorized":False,"comment_write_attempted":False}
+    try:
+        p=ssm.get_parameter(Name="/launchlayer/youtube/oauth",WithDecryption=True)["Parameter"]
+        if p.get("Type")!="SecureString":
+            return status("SECURESTRING_REQUIRED")
+        cfg=json.loads(p["Value"])
+        scopes=set(str(cfg.get("scope","")).split())|set(cfg.get("scopes") or [])
+        if scope not in scopes:
+            return status("COMMENT_SCOPE_NOT_CONFIGURED")
+        if any(not isinstance(cfg.get(k),str) or not cfg[k] for k in ("client_id","client_secret","refresh_token")):
+            return status("OAUTH_CONFIGURATION_INCOMPLETE")
+    except Exception:
+        return status("EXISTING_SSM_CREDENTIAL_UNAVAILABLE")
+    try:
+        token=http_fn("https://oauth2.googleapis.com/token",{"Content-Type":"application/x-www-form-urlencoded"},
+            urlencode({k:cfg[k] for k in ("client_id","client_secret","refresh_token")} |
+                      {"grant_type":"refresh_token"}).encode())
+        if not token.get("access_token") or scope not in str(token.get("scope","")).split():
+            return status("COMMENT_SCOPE_NOT_PROVIDER_VERIFIED")
+        ch=http_fn("https://www.googleapis.com/youtube/v3/channels?part=id&mine=true",
+            {"Authorization":"Bearer "+token["access_token"],"Accept":"application/json"})
+        if [x.get("id") for x in ch.get("items",[])]!=[YT_CHANNEL_ID]:
+            return status("WRONG_BRAND_CHANNEL")
+        return status("VERIFIED_BRAND_AND_SCOPE")
+    except Exception:
+        return status("PROVIDER_AUTH_CHECK_UNAVAILABLE")
+
 
 def _asset_eligible(asset,channel):
     fp=asset.get("fingerprint")
