@@ -83,6 +83,40 @@ def render_captioned(args,dest):
     except (OSError,subprocess.SubprocessError) as exc:
         raise ValueError("caption render failed: "+type(exc).__name__) from None
 
+def audio_filter(voice):
+    """Measure the exact input first; use FFmpeg's measured two-pass loudnorm.
+
+    A single dynamic pass can undershoot on short narration with high peaks.
+    Keep the existing target and true-peak limit; the decoded final file still
+    must independently pass THOR. Reject silence and malformed measurements.
+    """
+    target = "loudnorm=I=-14:TP=-2.5:LRA=11"
+    measured = thor.run(["ffmpeg", "-nostdin", "-hide_banner", "-v", "info",
+                         "-xerror", "-protocol_whitelist", "file,pipe", "-i", str(voice),
+                         "-map", "0:a:0", "-af", target + ":print_format=json",
+                         "-f", "null", "-"], 900)
+    blocks = re.findall(r'\{[^{}]*"input_i"[^{}]*\}', measured.stderr, re.S)
+    if not blocks:
+        raise ValueError("missing loudness measurements")
+    info = json.loads(blocks[-1])
+    fields = {"input_i":"measured_I", "input_tp":"measured_TP",
+              "input_lra":"measured_LRA", "input_thresh":"measured_thresh",
+              "target_offset":"offset"}
+    limits = {"input_i":(-99,0), "input_tp":(-99,20), "input_lra":(0,99),
+              "input_thresh":(-99,0), "target_offset":(-99,99)}
+    values = []
+    for source, option in fields.items():
+        try:
+            value = float(info[source])
+        except (ValueError, TypeError, KeyError):
+            raise ValueError("invalid loudness measurement") from None
+        lo, hi = limits[source]
+        if not math.isfinite(value) or not lo <= value <= hi:
+            raise ValueError("non-finite or out-of-range loudness measurement")
+        values.append(f"{option}={value:.2f}")
+    return target + ":" + ":".join(values) + ":linear=true"
+
+
 def video_filter(profile, captioned=False):
     """Contain the entire source above a reserved subtitle area.
 
@@ -153,7 +187,7 @@ def process_once(inbox,output):
             (dest/"captions.srt").write_bytes(content.encode("utf-8"))
         command=["ffmpeg","-nostdin","-v","error","-xerror","-protocol_whitelist","file,pipe","-i",str(footage),
                   "-protocol_whitelist","file,pipe","-i",str(voice),"-map","0:v:0","-map","1:a:0",
-                  "-vf",filters,"-af","loudnorm=I=-14:TP=-2.5:LRA=11","-t",str(seconds),
+                  "-vf",filters,"-af",audio_filter(voice),"-t",str(seconds),
                   "-c:v","libx264","-threads","2","-preset","veryfast","-pix_fmt","yuv420p",
                   "-c:a","aac","-ar","48000","-ac","2","-b:a","192k","-movflags","+faststart",str(target)]
         if captions:render_captioned(command,dest)

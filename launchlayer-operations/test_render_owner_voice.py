@@ -2,6 +2,7 @@ import json
 import shutil
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 import render_owner_voice as r
@@ -22,6 +23,22 @@ class OwnerVoiceTests(unittest.TestCase):
         d.update(schema=2,captions={"file":p.name,"sha256":r.thor.sha(p)})
         (inbox/"ready.json").write_text(json.dumps(d))
         return p
+
+    def test_two_pass_audio_filter_preserves_target_and_uses_measurements(self):
+        measured={"input_i":"-21.88","input_tp":"-0.58","input_lra":"2.20",
+                  "input_thresh":"-32.49","target_offset":"3.18"}
+        with patch.object(r.thor,"run",return_value=SimpleNamespace(stderr=json.dumps(measured))) as ff:
+            af=r.audio_filter(Path("owner.wav"))
+        self.assertIn("loudnorm=I=-14:TP=-2.5:LRA=11",af)
+        self.assertIn("measured_I=-21.88",af)
+        self.assertIn("offset=3.18:linear=true",af)
+        self.assertIn("owner.wav",ff.call_args.args[0])
+
+    def test_two_pass_audio_filter_rejects_nonfinite_or_missing_values(self):
+        for stderr in ("",json.dumps({"input_i":"-inf","input_tp":"-inf","input_lra":"0","input_thresh":"-70","target_offset":"inf"})):
+            with patch.object(r.thor,"run",return_value=SimpleNamespace(stderr=stderr)):
+                with self.assertRaises(ValueError):
+                    r.audio_filter(Path("owner.wav"))
 
     def test_caption_layout_reserves_space_without_cropping_source(self):
         short = r.video_filter("short", captioned=True)
@@ -81,7 +98,7 @@ class OwnerVoiceTests(unittest.TestCase):
     def test_mapping_uses_recorded_audio_not_tts(self):
         with tempfile.TemporaryDirectory() as tmp:
             inbox,out,d=self.fixture(tmp)
-            with patch.object(r,"probe",side_effect=[20,21]),patch.object(r.thor,"run") as ff,patch.object(r.thor,"inspect",return_value={"machine_pass":True,"media_sha256":"b"*64}) as inspect:
+            with patch.object(r,"probe",side_effect=[20,21]),patch.object(r,"audio_filter",return_value="loudnorm=I=-14:TP=-2.5:LRA=11"),patch.object(r.thor,"run") as ff,patch.object(r.thor,"inspect",return_value={"machine_pass":True,"media_sha256":"b"*64}) as inspect:
                 first=r.process_once(inbox,out)
                 args=ff.call_args.args[0]
                 self.assertIn(str(inbox/"owner.wav"),args)
