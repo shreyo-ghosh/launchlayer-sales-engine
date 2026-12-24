@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { captions, generate } from './transcribe_voice.mjs';
+import { captions, coalesceZeroDurationWords, generate } from './transcribe_voice.mjs';
 
 test('spoken repetitions, punctuation, technical terms and pauses', () => {
   const words = [[0,.2,' I'],[.2,.4,' I'],[.4,.8,' use'],[.8,1,' C++'],
@@ -76,4 +76,30 @@ test('missing media tool is explicit', t => {
     process.env.PATH = path.dirname(paths[0]);
     assert.throws(() => generate(...paths), /missing executable: ffprobe/);
   } finally { process.env.PATH = saved; }
+});
+
+
+
+test('coalesce exact zero-duration tokens into next or previous observed boundary', () => {
+  const words = [[0,.5,' Intro'],[.7,.7,' A'],[.7,.7,' real'],
+    [.7,1,' test'],[1,1,'.'],[1.4,1.7,' Done'],[1.7,1.7,'!']];
+  const fixed = coalesceZeroDurationWords(words,2);
+  assert.deepEqual(fixed,[[0,.5,' Intro'],[.7,1,' A real test.'],[1.4,1.7,' Done!']]);
+  assert.equal(fixed.map(w=>w[2]).join(''),words.map(w=>w[2]).join(''));
+  assert.ok(captions(fixed,2).includes('A real test.'));
+});
+
+test('unanchored zeros and invalid timing stay fail closed', () => {
+  assert.throws(()=>coalesceZeroDurationWords([[0,.2,' a'],[.5,.5,' b'],[.7,1,' c']],1),/unanchored/);
+  assert.throws(()=>coalesceZeroDurationWords([[0,.5,' a'],[.4,.4,' b']],1),/timing/);
+  assert.throws(()=>coalesceZeroDurationWords([[.2,.2,' a']],1),/timing/);
+  assert.throws(()=>captions(coalesceZeroDurationWords([[0,.0001,' a']],1),1),/timing/);
+});
+
+test('generate preserves recognized zero-duration tokens in exact SRT manifest', t => {
+  const [audio,model,out]=fixture(t);
+  generate(audio,model,out,undefined,()=>({duration:1,words:[[0,0,' A'],[0,.5,' test'],[.5,1,' word']]}));
+  const text=fs.readFileSync(path.join(out,'captions.srt'),'utf8');
+  assert.ok(text.includes('A test word'));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out,'captions.json'))).captions_verified,false);
 });

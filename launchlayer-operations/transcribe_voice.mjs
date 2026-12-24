@@ -14,6 +14,42 @@ function stamp(ms) {
 
 const length = text => [...text].length;
 
+// Whisper occasionally returns a token whose start and end are identical.
+// Only coalesce it into an immediately adjacent timed word at that exact
+// observed boundary. Preserve every raw token; never invent new timing, fill
+// a gap, accept overlap, or silently discard an unanchored token.
+export function coalesceZeroDurationWords(words, duration) {
+  check(Number.isFinite(duration) && duration > 0 && duration <= 900, 'invalid duration');
+  check(Array.isArray(words) && words.length, 'no speech detected');
+  const out = [];
+  let pending = null, previous = 0;
+  function appendToPrevious() {
+    const last = out.at(-1);
+    check(last && last[1] === pending.time, 'unanchored zero-duration word timing');
+    last[2] += pending.text;
+    pending = null;
+  }
+  for (const item of words) {
+    check(Array.isArray(item) && item.length === 3, 'invalid word timing');
+    const [start, end, raw] = item;
+    check(Number.isFinite(start) && Number.isFinite(end) && start >= previous &&
+      end >= start && end <= duration, 'invalid word timing');
+    check(typeof raw === 'string' && raw.trim() && !/[\r\n\x00]/.test(raw), 'invalid word');
+    if (pending && pending.time !== start) appendToPrevious();
+    if (start === end) {
+      if (pending) pending.text += raw;
+      else pending = {time:start, text:raw};
+    } else {
+      out.push([start, end, (pending?.text ?? '') + raw]);
+      pending = null;
+    }
+    previous = end;
+  }
+  if (pending) appendToPrevious();
+  check(out.length, 'no timed speech detected');
+  return out;
+}
+
 export function captions(words, duration) {
   check(Number.isFinite(duration) && duration > 0 && duration <= 900, 'invalid duration');
   check(Array.isArray(words) && words.length, 'no speech detected');
@@ -102,7 +138,7 @@ export function generate(audio, model, output, language, infer = recognize) {
   check(!fs.existsSync(output), 'output already exists');
   const digest = sha(audio);
   const { words, duration } = infer(audio, model, language);
-  const srt = captions(words, duration);
+  const srt = captions(coalesceZeroDurationWords(words, duration), duration);
   check(Buffer.byteLength(srt, 'utf8') <= 128000, 'caption exceeds renderer size limit');
   check(sha(audio) === digest, 'voiceover changed');
   fs.mkdirSync(output, {mode:0o700});
@@ -126,3 +162,4 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exitCode = 1;
   }
 }
+
