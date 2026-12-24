@@ -786,12 +786,17 @@ def ingest_reviewed_native(table,day,now,assets,assets_sha256,s3):
     return {"status":"REGISTERED" if additions else "ALREADY_REGISTERED","count":len(additions),"verified_objects":len(verified),"publication_authorized":False}
 
 def stage_approved_reserve(table,day,now):
-    """Promote existing exact reviewed future assets without rewriting approvals."""
+    """Promote exact reviewed future assets; append without rewriting approvals or slots."""
     result={"publication_authorized":False}
     current=table.get_item(Key={"pk":NATIVE_CAMPAIGN_KEY},ConsistentRead=True).get("Item",{})
+    prior=[]
     if current:
-        observed=native_campaign_status(table,now)
-        return {**result,"status":"ALREADY_STAGED","counts":observed["counts"],"assets_sha256":observed["campaign_sha256"]}
+        prior_data=json.loads(current["data"])
+        prior=validate_approved_assets(prior_data["assets"])
+        if (prior_data.get("schema")!=1 or not 1<=len(prior)<=40
+                or any("native_payload" not in a for a in prior)
+                or digest(prior)!=prior_data.get("assets_sha256")):
+            raise ValueError("campaign integrity failed")
     _,intake=load_reviewed_native_intake(table)
     row=table.get_item(Key={"pk":APPROVED_ASSETS_KEY},ConsistentRead=True).get("Item",{})
     native=[]
@@ -810,20 +815,58 @@ def stage_approved_reserve(table,day,now):
             raise ValueError("conflicting native review record")
         merged[a["fingerprint"]]=a
     native=list(merged.values())
-    if not native:
-        return {**result,"status":"NO_APPROVED_NATIVE_ASSETS"}
-    future=[a for a in native if datetime.fromisoformat(a["native_payload"]["publish_at"])>now]
+    prior_by_fp={a["fingerprint"]:a for a in prior}
+    for a in native:
+        if a["fingerprint"] in prior_by_fp and prior_by_fp[a["fingerprint"]]!=a:
+            raise ValueError("existing campaign review record changed")
+    future=[a for a in native if a["fingerprint"] not in prior_by_fp
+            and datetime.fromisoformat(a["native_payload"]["publish_at"])>now]
+    elapsed=sum(datetime.fromisoformat(a["native_payload"]["publish_at"])<=now for a in native)
     if not future:
-        return {**result,"status":"NO_FUTURE_APPROVED_NATIVE_ASSETS","elapsed":len(native)}
-    media_ids=[(a["channel"],a["native_payload"]["video"]["sha256"]) for a in future]
+        if current:
+            observed=native_campaign_status(table,now)
+            return {**result,"status":"ALREADY_STAGED","counts":observed["counts"],"assets_sha256":observed["campaign_sha256"]}
+        if not native:
+            return {**result,"status":"NO_APPROVED_NATIVE_ASSETS"}
+        return {**result,"status":"NO_FUTURE_APPROVED_NATIVE_ASSETS","elapsed":elapsed}
+    combined=prior+future
+    media_ids=[(a["channel"],a["native_payload"]["video"]["sha256"]) for a in combined]
     if len(set(media_ids))!=len(media_ids):
-        raise ValueError("duplicate future native video")
+        raise ValueError("duplicate native video in campaign")
     if not native_budget_ok(table,now):
         return {**result,"status":"BLOCKED","reason":"fresh verified budget required"}
-    # The existing staging function enforces uniqueness, exact review bindings
-    # and conditional creation. Delivery verifies S3 bytes before provider writes.
-    staged=stage_native_campaign(table,day,now,future,digest(future))
-    return {**staged,"elapsed":len(native)-len(future)}
+    if not current:
+        staged=stage_native_campaign(table,day,now,future,digest(future))
+        return {**staged,"elapsed":elapsed}
+
+    # Append only: the original exact reviewed entries and their receipts
+    # remain unchanged. Never replace, retime, or remove an existing slot.
+    # The whole previous ledger value is a compare-and-swap precondition.
+    times=[datetime.fromisoformat(a["native_payload"]["publish_at"]) for a in combined]
+    slots={(a["channel"],at.astimezone(IST).date()) for a,at in zip(combined,times)}
+    if len(combined)>40 or len(slots)!=len(combined):
+        raise ValueError("campaign capacity or duplicate channel/day")
+    if any(datetime.fromisoformat(a["native_payload"]["publish_at"])>now+timedelta(days=14) for a in future):
+        raise ValueError("new campaign slot must be within 14 days")
+    for a in future:
+        receipt=table.get_item(Key={"pk":f'nickfury#autonomy#published-fp-v1#{a["fingerprint"]}'},ConsistentRead=True).get("Item",{})
+        if receipt and receipt.get("status")!="RELEASED":
+            raise ValueError("native publication reconciliation required")
+    updated=dict(prior_data,assets=combined,assets_sha256=digest(combined))
+    raw=json.dumps(updated,ensure_ascii=False)
+    if len(raw.encode())>160000:
+        raise ValueError("campaign exceeds ledger capacity")
+    try:
+        table.put_item(Item={"pk":NATIVE_CAMPAIGN_KEY,"data":raw,
+                             "expires":max(int(current.get("expires",0)),int(max(times).timestamp())+TTL)},
+                       ConditionExpression="#d = :previous",ExpressionAttributeNames={"#d":"data"},
+                       ExpressionAttributeValues={":previous":current["data"]})
+    except ClientError as exc:
+        if exc.response.get("Error",{}).get("Code")!="ConditionalCheckFailedException":
+            raise
+        return {**result,"status":"BLOCKED","reason":"campaign changed concurrently; re-read on next tick"}
+    return {**result,"status":"STAGED","count":len(combined),"appended":len(future),
+            "assets_sha256":updated["assets_sha256"],"elapsed":elapsed}
 
 
 def native_campaign_assets(table,now):
