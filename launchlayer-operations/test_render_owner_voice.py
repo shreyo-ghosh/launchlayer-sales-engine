@@ -23,6 +23,17 @@ class OwnerVoiceTests(unittest.TestCase):
         (inbox/"ready.json").write_text(json.dumps(d))
         return p
 
+    def test_caption_layout_reserves_space_without_cropping_source(self):
+        short = r.video_filter("short", captioned=True)
+        self.assertIn("scale=1080:1520:", short)
+        self.assertIn("pad=1080:1920:(ow-iw)/2:(1520-ih)/2:color=0x0B1119", short)
+        self.assertIn("FontSize=7,Alignment=2,MarginV=28", short)
+        long = r.video_filter("flagship", captioned=True)
+        self.assertIn("scale=1920:860:", long)
+        self.assertIn("FontSize=10", long)
+        self.assertNotIn("subtitles=", r.video_filter("short", captioned=False))
+        self.assertNotIn("crop=", short)
+
     def test_invalid_caption_cues_rejected_before_claim(self):
         for content in ("1\n00:00:03,000 --> 00:00:01,000\nReversed",
                         "1\n00:00:01,000 --> 00:00:03,000\n"+"X"*43,
@@ -101,3 +112,4 @@ class OwnerVoiceTests(unittest.TestCase):
             self.assertEqual(result["media_sha256"],r.thor.sha(out/result["job_id"]/"video.mp4"))
             self.assertTrue(result["technical_review"]["facts"]["decode_verified"])
             self.assertFalse(result["publication_authorized"])
+

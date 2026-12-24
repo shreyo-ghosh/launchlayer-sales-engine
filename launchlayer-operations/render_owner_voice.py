@@ -83,6 +83,26 @@ def render_captioned(args,dest):
     except (OSError,subprocess.SubprocessError) as exc:
         raise ValueError("caption render failed: "+type(exc).__name__) from None
 
+def video_filter(profile, captioned=False):
+    """Contain the entire source above a reserved subtitle area.
+
+    Libass's SRT style uses a ~288-line reference canvas, not physical
+    output pixels. Keep portrait captions compact and away from the original
+    visual content; never crop the source or obscure it with oversized text.
+    """
+    width, height = thor.PROFILES[profile]["size"]
+    if not captioned:
+        return (f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=25")
+    band, font, margin = (400, 7, 28) if profile == "short" else (220, 10, 16)
+    content_height = height - band
+    return (f"scale={width}:{content_height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+            f"pad={width}:{height}:(ow-iw)/2:({content_height}-ih)/2:color=0x0B1119,"
+            "setsar=1,fps=25,"
+            f"subtitles=captions.srt:force_style='FontName=Arial,FontSize={font},"
+            f"Alignment=2,MarginV={margin},Outline=0.6,Shadow=0'")
+
+
 def load_ready(root):
     ready=local_file(root,"ready.json",{".json"})
     if ready.stat().st_size>16000:raise ValueError("manifest too large")
@@ -123,15 +143,14 @@ def process_once(inbox,output):
         lo,hi=thor.PROFILES[d["profile"]]["seconds"]
         if not lo<=seconds<=hi or visual+0.05<seconds:
             raise ValueError("voiceover duration or footage coverage outside profile")
-        width,height=thor.PROFILES[d["profile"]]["size"]
         target=dest/"video.mp4"
-        # Preserve whole frame; no fabricated footage, looping, crop or synthesized narration.
-        filters=f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=25"
+        # Preserve the entire source frame. Captions use a distinct matte area
+        # rather than obscuring lab evidence or text already present in footage.
+        filters=video_filter(d["profile"],captioned=bool(captions))
         if captions:
             content,last_ms=checked_captions(captions)
             if last_ms>round(seconds*1000):raise ValueError("caption extends past narration")
             (dest/"captions.srt").write_bytes(content.encode("utf-8"))
-            filters+=",subtitles=captions.srt:force_style='FontName=Arial,FontSize=16,Alignment=2,MarginV=48,Outline=2,Shadow=0'"
         command=["ffmpeg","-nostdin","-v","error","-xerror","-protocol_whitelist","file,pipe","-i",str(footage),
                   "-protocol_whitelist","file,pipe","-i",str(voice),"-map","0:v:0","-map","1:a:0",
                   "-vf",filters,"-af","loudnorm=I=-14:TP=-2.5:LRA=11","-t",str(seconds),
@@ -158,3 +177,4 @@ def main():
     print(json.dumps({"state":r["state"],"job_id":r.get("job_id"),"publication_authorized":False}))
     if r["state"] in ("REVISE","FAILED_REVIEW_REQUIRED"):raise SystemExit(2)
 if __name__=="__main__":main()
+

@@ -36,12 +36,28 @@ def transcribe(model, language):
             for s in result["segments"] for w in s["words"]]
 
 
+def emit_words(recognize):
+    """Keep the subprocess stdout protocol pure even when native libraries log.
+
+    This helper runs only in a short-lived CLI subprocess. Redirect the actual
+    stdout file descriptor (not just Python's sys.stdout) for the remainder of
+    the process so delayed C/C++ diagnostics also go to stderr. Write the one
+    JSON response through a separately duplicated original descriptor.
+    """
+    sys.stdout.flush()
+    with os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8") as protocol:
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+        words = recognize()
+        protocol.write(json.dumps(words, allow_nan=False) + "\n")
+        protocol.flush()
+
+
 if __name__ == "__main__":
     try:
-        words = transcribe(Path(sys.argv[1]).resolve(strict=True),
-                           sys.argv[2] if len(sys.argv) > 2 else None)
-        print(json.dumps(words, allow_nan=False))
+        emit_words(lambda: transcribe(Path(sys.argv[1]).resolve(strict=True),
+                                      sys.argv[2] if len(sys.argv) > 2 else None))
     except ImportError as exc:
         sys.exit("missing Python dependency: " + (exc.name or "unknown"))
     except Exception as exc:
         sys.exit("local model loading or transcription failed: " + type(exc).__name__)
+
