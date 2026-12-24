@@ -14,8 +14,8 @@ COVER=b"\xff\xd8fake jpeg bytes"
 def ref(raw):
     return {"sha256":hashlib.sha256(raw).hexdigest(),"bytes":len(raw),"version_id":"private-version-1"}
 
-def asset(channel="YouTube",at=NOW):
-    p={"schema":1,"publish_at":at.isoformat(),"video":ref(VIDEO),"cover":ref(COVER),
+def asset(channel="YouTube",at=NOW,video=VIDEO):
+    p={"schema":1,"publish_at":at.isoformat(),"video":ref(video),"cover":ref(COVER),
        "title":"Why is the website down?","copy":"Check DNS first.","tags":["DNS","DevOps"],
        "synthetic_disclosure":"AI illustrations; original narration."}
     a={"channel":channel,"kind":"video","native_payload":p}
@@ -31,6 +31,9 @@ class Table:
     def put_item(self,Item,**kw):
         if kw.get("ConditionExpression")=="attribute_not_exists(pk)" and Item["pk"] in self.rows:
             raise AssertionError("duplicate write")
+        if kw.get("ConditionExpression")=="#d = :previous":
+            if self.rows.get(Item["pk"],{}).get("data")!=kw["ExpressionAttributeValues"][":previous"]:
+                raise h.ClientError({"Error":{"Code":"ConditionalCheckFailedException"}},"PutItem")
         self.rows[Item["pk"]]=Item
 
 class NativeCampaignTests(unittest.TestCase):
@@ -141,6 +144,80 @@ class ApprovedReserveStagingTests(unittest.TestCase):
         self.reserve(table,[asset(at=NOW+timedelta(days=1)),asset(at=NOW+timedelta(days=1,hours=-1))])
         with self.assertRaises(ValueError):h.stage_approved_reserve(table,"2026-12-16",NOW)
         self.assertNotIn(h.NATIVE_CAMPAIGN_KEY,table.rows)
+
+class RollingNativeQueueTests(unittest.TestCase):
+    reserve=ApprovedReserveStagingTests.reserve
+    budget=ApprovedReserveStagingTests.budget
+    def initial(self,table):
+        self.budget(table)
+        first=[asset(at=NOW+timedelta(days=1)),asset("Instagram",at=NOW+timedelta(days=1))]
+        self.reserve(table,first)
+        self.assertEqual(h.stage_approved_reserve(table,"2026-12-16",NOW)["count"],2)
+        return first
+    def test_append_six_more_days_without_rewriting_first_pair(self):
+        table=Table(); first=self.initial(table)
+        old=json.loads(table.rows[h.NATIVE_CAMPAIGN_KEY]["data"])
+        rest=[asset(ch,NOW+timedelta(days=d),video=f"fixture-{d}".encode())
+              for d in range(2,8) for ch in ("YouTube","Instagram")]
+        self.reserve(table,first+rest)
+        out=h.stage_approved_reserve(table,"2026-12-16",NOW)
+        self.assertEqual((out["status"],out["count"],out["appended"]),("STAGED",14,12))
+        self.assertFalse(out["publication_authorized"])
+        new=json.loads(table.rows[h.NATIVE_CAMPAIGN_KEY]["data"])
+        self.assertEqual(new["assets"][:2],old["assets"])
+        self.assertEqual(new["staged_at"],old["staged_at"])
+        self.assertEqual(new["assets_sha256"],h.digest(new["assets"]))
+        before=table.rows[h.NATIVE_CAMPAIGN_KEY].copy()
+        self.assertEqual(h.stage_approved_reserve(table,"2026-12-16",NOW)["status"],"ALREADY_STAGED")
+        self.assertEqual(table.rows[h.NATIVE_CAMPAIGN_KEY],before)
+    def test_append_from_reviewed_intake_keeps_ledger_and_receipt(self):
+        table=Table(); first=self.initial(table)
+        receipt={"pk":f'nickfury#autonomy#published-fp-v1#{first[0]["fingerprint"]}',
+                 "channel":"YouTube","status":"PUBLISHED","provider_post_id":"fixture-id"}
+        table.put_item(receipt)
+        future=[asset(at=NOW+timedelta(days=2),video=b"second")]
+        rows=h.validate_approved_assets(future)
+        table.put_item({"pk":h.NATIVE_INTAKE_KEY,"data":json.dumps({"schema":1,"kind":"reviewed_native_intake","assets":rows,"assets_sha256":h.digest(rows)})})
+        self.assertEqual(h.stage_approved_reserve(table,"2026-12-16",NOW)["appended"],1)
+        self.assertEqual(table.rows[receipt["pk"]],receipt)
+    def test_duplicate_media_slot_and_existing_review_change_fail_closed(self):
+        for conflict in (asset(at=NOW+timedelta(days=2)),
+                         asset(at=NOW+timedelta(days=1),video=b"other"),
+                         dict(asset(at=NOW+timedelta(days=1)),thor_score=96)):
+            table=Table(); first=self.initial(table)
+            old=table.rows[h.NATIVE_CAMPAIGN_KEY].copy()
+            self.reserve(table,[conflict])
+            with self.assertRaises(ValueError):h.stage_approved_reserve(table,"2026-12-16",NOW)
+            self.assertEqual(table.rows[h.NATIVE_CAMPAIGN_KEY],old)
+    def test_stale_budget_and_uncertain_new_fingerprint_block(self):
+        table=Table(); self.initial(table)
+        next_asset=asset(at=NOW+timedelta(days=2),video=b"second")
+        self.reserve(table,[next_asset])
+        old=table.rows[h.NATIVE_CAMPAIGN_KEY].copy()
+        self.budget(table,NOW-timedelta(hours=25))
+        self.assertEqual(h.stage_approved_reserve(table,"2026-12-16",NOW)["status"],"BLOCKED")
+        self.budget(table)
+        table.put_item({"pk":f'nickfury#autonomy#published-fp-v1#{next_asset["fingerprint"]}',"status":"UNCERTAIN"})
+        with self.assertRaises(ValueError):h.stage_approved_reserve(table,"2026-12-16",NOW)
+        self.assertEqual(table.rows[h.NATIVE_CAMPAIGN_KEY],old)
+    def test_compare_and_swap_conflict_is_not_overwritten(self):
+        table=Table(); self.initial(table)
+        self.reserve(table,[asset(at=NOW+timedelta(days=2),video=b"second")])
+        old=table.rows[h.NATIVE_CAMPAIGN_KEY].copy()
+        original=table.put_item
+        def race(Item,**kw):
+            if kw.get("ConditionExpression")=="#d = :previous":
+                raise h.ClientError({"Error":{"Code":"ConditionalCheckFailedException"}},"PutItem")
+            return original(Item,**kw)
+        table.put_item=race
+        self.assertEqual(h.stage_approved_reserve(table,"2026-12-16",NOW)["status"],"BLOCKED")
+        self.assertEqual(table.rows[h.NATIVE_CAMPAIGN_KEY],old)
+    def test_elapsed_new_slot_is_never_added(self):
+        table=Table(); self.initial(table)
+        self.reserve(table,[asset(at=NOW-timedelta(days=1),video=b"old")])
+        old=table.rows[h.NATIVE_CAMPAIGN_KEY].copy()
+        self.assertEqual(h.stage_approved_reserve(table,"2026-12-16",NOW)["status"],"ALREADY_STAGED")
+        self.assertEqual(table.rows[h.NATIVE_CAMPAIGN_KEY],old)
 
 class NativeIntakeTests(unittest.TestCase):
     def setup_media(self):
