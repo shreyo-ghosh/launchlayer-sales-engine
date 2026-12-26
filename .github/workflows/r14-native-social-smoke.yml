@@ -99,8 +99,10 @@ jobs:
               if analytics.get("status")!="COLLECTED" or any(sources.get(ch) not in ("ok","partial") for ch in ("instagram","youtube")):
                   raise SystemExit("Live analytics check not confirmed; inspect statuses. Rate limiting is not a provider failure.")
               readiness=status["direct_readiness"]
-              if readiness.get("campaign")=="NOT_STAGED" or readiness.get("budget")=="MISSING":
-                  raise SystemExit("Publishing readiness blocked: campaign not staged or budget evidence missing.")
+              if readiness.get("campaign")!="LEDGER_PRESENT" or readiness.get("budget")!="FRESH_RECORDED_OK":
+                  raise SystemExit("Publishing readiness requires a valid campaign ledger and fresh passing budget evidence.")
+              if not {"Instagram","YouTube"}.issubset(readiness.get("channels",{})):
+                  raise SystemExit("Publishing readiness requires staged assets for both native channels.")
               if not days or not any(d["campaign"]=="OBSERVED" for d in days):
                   raise SystemExit("No staged campaign observation available; publishing readiness failed.")
           PY
