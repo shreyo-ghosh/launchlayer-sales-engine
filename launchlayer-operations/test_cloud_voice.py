@@ -1,8 +1,13 @@
+import hashlib
 import json
+import subprocess
+import tempfile
 import unittest
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 import cloud_voice as worker
+import review_voice as reviewer
 
 
 class HostedTests(unittest.TestCase):
@@ -67,4 +72,143 @@ class HostedTests(unittest.TestCase):
         del self.files["review/x"]
         self.files["claims/x"] = True
         self.assertEqual(self.run_tick(), "UNCERTAIN")
+        self.store.put.assert_not_called()
+
+
+class ReviewerTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.video = self.root / "video.mp4"
+        self.cover = self.root / "cover.jpg"
+        self.video.write_bytes(b"fixture only")
+        self.cover.write_bytes(b"\xff\xd8fixture")
+        refs = {kind: dict(sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                           bytes=path.stat().st_size, version_id="fixture-version")
+                for kind, path in (("video", self.video), ("cover", self.cover))}
+        packet = dict(profile="short", machine_pass=True, media_sha256=refs["video"]["sha256"],
+                      facts={"duration_seconds": 40})
+        candidates = {ch: dict(schema=1, **refs, title="fixture") for ch in worker.CHANNELS}
+        fps = {ch: worker.digest(dict(channel=ch, kind="video", native_payload=candidates[ch]))
+               for ch in worker.CHANNELS}
+        self.bundle = dict(packet=packet, candidates=candidates, fingerprints=fps, job_id="test")
+
+    def test_bundle_checks_exact_files(self):
+        self.assertEqual(reviewer.validate_bundle(self.bundle, self.video, self.cover),
+                         self.bundle["fingerprints"])
+        self.video.write_bytes(b"tampered byte")
+        with self.assertRaises(ValueError):
+            reviewer.validate_bundle(self.bundle, self.video, self.cover)
+
+    def test_metadata_change_rejected(self):
+        self.bundle["candidates"]["YouTube"]["title"] = "tampered"
+        with self.assertRaises(ValueError):
+            reviewer.validate_bundle(self.bundle, self.video, self.cover)
+
+    def test_templates_not_approved(self):
+        for role in reviewer.ROLES:
+            votes = reviewer.blank_votes(role, self.bundle)
+            with self.assertRaises(ValueError):
+                reviewer.validate_votes(role, self.bundle, votes)
+
+    def test_94_rejected(self):
+        thor = worker.queue.render.thor
+        votes = reviewer.blank_votes("thor", self.bundle)
+        for entry in votes.values():
+            entry["review"].update(full_playback_reviewed=True,
+                critical_defects=dict.fromkeys(thor.CRITICAL, False),
+                scores=dict(thor.RUBRIC), opening_scores=dict.fromkeys(thor.OPENING, 4),
+                evidence={k: [dict(at_seconds=1, note="Regression fixture only")] for k in thor.RUBRIC})
+            entry["review"]["scores"]["technical_accuracy"] -= 6
+        with self.assertRaises(ValueError):
+            reviewer.validate_votes("thor", self.bundle, votes)
+
+    def test_signature_exact_role_and_distinct_keys(self):
+        # Ephemeral test-only signers; never production identities or approvals.
+        keys = {}
+        for role in reviewer.ROLES:
+            key = self.root / (role + ".pem")
+            js = """const {generateKeyPairSync}=require('node:crypto');
+            const {writeFileSync}=require('node:fs');
+            const k=generateKeyPairSync('ed25519');
+            writeFileSync(process.argv[1], k.privateKey.export({format:'pem',type:'pkcs8'}), {mode:0o600});
+            process.stdout.write(k.publicKey.export({format:'pem',type:'spki'}));"""
+            keys[role] = subprocess.check_output(["node", "-e", js, str(key)], text=True)
+        votes = reviewer.blank_votes("pepper", self.bundle)
+        for vote in votes.values():
+            vote["approved"] = True
+        envelope = reviewer.signed_ballot("pepper", "fixture-slot", self.bundle, votes,
+                                         self.root / "pepper.pem", keys)
+        self.assertEqual(set(envelope), {"payload", "signature"})
+        with self.assertRaises(subprocess.CalledProcessError):
+            reviewer.signed_ballot("pepper", "fixture-slot", self.bundle, votes, self.root / "thor.pem", keys)
+        keys["owner"] = keys["pepper"]
+        with self.assertRaises(subprocess.CalledProcessError):
+            reviewer.signed_ballot("pepper", "fixture-slot", self.bundle, votes, self.root / "pepper.pem", keys)
+
+    def test_output_exclusive(self):
+        path = self.root / "ballot.json"
+        reviewer.write_new(path, {"fixture": True})
+        with self.assertRaises(FileExistsError):
+            reviewer.write_new(path, {"replacement": True})
+
+
+class FinishedMediaTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.slot = "fixture-slot"
+        self.prefix = "incoming/" + self.slot + "/"
+        self.files = {"video.mp4": b"test video", "cover.jpg": b"\xff\xd8fixture",
+            "metadata.json": json.dumps({ch: dict(publish_at="2026-12-27T19:00:00+05:30",
+                title="Fixture", copy="Fixture description", tags=["fixture"],
+                synthetic_disclosure="Synthetic fixture") for ch in worker.CHANNELS}).encode()}
+        self.manifest = dict(schema=1, profile="short", **{
+            field: hashlib.sha256(self.files[name]).hexdigest() for name, field in
+            (("video.mp4","video_sha256"), ("cover.jpg","cover_sha256"), ("metadata.json","metadata_sha256"))})
+        self.store = Mock()
+        self.store.read.side_effect = lambda key, *_: self.files.get(key.removeprefix(self.prefix))
+        self.store.media.side_effect = lambda p, _: dict(sha256=hashlib.sha256(p.read_bytes()).hexdigest(),
+                                                       bytes=p.stat().st_size, version_id="fixture")
+        self.packet = dict(machine_pass=True, media_sha256=self.manifest["video_sha256"])
+
+    def run_finished(self):
+        with patch.object(worker.queue.render.thor, "inspect", return_value=self.packet):
+            return worker.render_finished(self.store, self.slot, self.root, json.dumps(self.manifest).encode())
+
+    def test_finished_claim_then_review_no_publication(self):
+        self.assertEqual(self.run_finished(), "WAITING_REVIEW")
+        calls = self.store.put.call_args_list
+        self.assertEqual(calls[0].args[0], worker.ROOT + "claims/" + self.slot)
+        self.assertEqual(calls[1].args[0], worker.ROOT + "review/" + self.slot)
+        bundle = json.loads(calls[1].args[1])
+        self.assertEqual(set(bundle["fingerprints"]), set(worker.CHANNELS))
+        for ch in worker.CHANNELS:
+            self.assertEqual(bundle["fingerprints"][ch], worker.digest(
+                dict(channel=ch, kind="video", native_payload=bundle["candidates"][ch])))
+
+    def test_tampered_input_fails_before_claim(self):
+        self.files["video.mp4"] = b"changed"
+        with self.assertRaises(ValueError):
+            self.run_finished()
+        self.store.put.assert_not_called()
+
+    def test_machine_failure_before_claim(self):
+        self.packet["machine_pass"] = False
+        with self.assertRaises(ValueError):
+            self.run_finished()
+        self.store.put.assert_not_called()
+
+    def test_missing_input_waits(self):
+        del self.files["video.mp4"]
+        self.assertEqual(self.run_finished(), "WAITING_INPUT")
+        self.store.put.assert_not_called()
+
+    def test_conflicting_modes_fail_closed(self):
+        self.files["production.json"] = b"{}"
+        self.files["finished.json"] = json.dumps(self.manifest).encode()
+        with self.assertRaises(ValueError):
+            worker.render(self.store, self.slot, self.root)
         self.store.put.assert_not_called()
