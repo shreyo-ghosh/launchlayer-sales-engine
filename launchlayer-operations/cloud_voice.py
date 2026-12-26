@@ -92,12 +92,75 @@ class Store:
         return dict(sha256=sha, bytes=size, version_id=version)
 
 
+def render_finished(store, slot, root, raw):
+    """Accept finished media only through the same immutable, reviewed intake.
+
+    Producer metadata is not an approval or technical evidence. Decode the
+    exact MP4 on the hosted worker; do not trust a supplied machine packet.
+    """
+    manifest = json.loads(raw)
+    require(isinstance(manifest, dict) and set(manifest) == {
+        "schema", "profile", "video_sha256", "cover_sha256", "metadata_sha256"})
+    require(type(manifest["schema"]) is int and manifest["schema"] == 1
+            and manifest["profile"] in queue.render.thor.PROFILES)
+    src = "incoming/" + slot + "/"
+    for name, field, limit in (
+        ("video.mp4", "video_sha256", 12000000),
+        ("cover.jpg", "cover_sha256", 2000000),
+        ("metadata.json", "metadata_sha256", 16000),
+    ):
+        data = store.read(src + name, limit)
+        if data is None:
+            return "WAITING_INPUT"
+        require(hashlib.sha256(data).hexdigest() == manifest[field])
+        (root / name).write_bytes(data)
+    require((root / "cover.jpg").read_bytes().startswith(b"\xff\xd8"))
+    candidates = json.loads((root / "metadata.json").read_bytes())
+    require(isinstance(candidates, dict) and set(candidates) == set(CHANNELS))
+    for channel in CHANNELS:
+        n = candidates[channel]
+        require(isinstance(n, dict) and set(n) == {
+            "publish_at", "title", "copy", "tags", "synthetic_disclosure"})
+        # Fail before claiming malformed metadata. Hawkeye still independently
+        # enforces the future slot, reserve, identity and native payload checks.
+        at = datetime.fromisoformat(n["publish_at"])
+        require(at.utcoffset() is not None and not at.second and not at.microsecond
+                and at.minute in (0, 30))
+        local = at.astimezone(timezone(timedelta(hours=5, minutes=30)))
+        require(7 <= local.hour <= 19 and local.minute in (0, 30))
+        require(isinstance(n["title"], str) and 1 <= len(n["title"]) <= 95
+                and isinstance(n["copy"], str) and 1 <= len(n["copy"]) <= 1900)
+        require(isinstance(n["tags"], list) and len(n["tags"]) <= 20
+                and all(isinstance(t, str) and 1 <= len(t) <= 50 for t in n["tags"])
+                and len(",".join(n["tags"])) <= 450)
+        require(isinstance(n["synthetic_disclosure"], str)
+                and 10 <= len(n["synthetic_disclosure"]) <= 150)
+    packet = queue.render.thor.inspect(root / "video.mp4", manifest["profile"])
+    require(packet["machine_pass"] is True and packet["media_sha256"] == manifest["video_sha256"])
+    # Claim before creating any durable campaign media or review bundle.
+    store.put(ROOT + "claims/" + slot, b"PROCESSING_OR_UNCERTAIN")
+    video = store.media(root / "video.mp4", 12000000)
+    cover = store.media(root / "cover.jpg", 2000000)
+    require(video["sha256"] == manifest["video_sha256"] and cover["sha256"] == manifest["cover_sha256"])
+    fps = {}
+    for channel in CHANNELS:
+        candidates[channel].update(video=video, cover=cover, schema=1)
+        fps[channel] = digest(dict(channel=channel, kind="video", native_payload=candidates[channel]))
+    bundle = dict(packet=packet, candidates=candidates, fingerprints=fps, job_id=digest(manifest))
+    store.put(ROOT + "review/" + slot, json.dumps(bundle).encode())
+    return "WAITING_REVIEW"
+
+
 def render(store, slot, root):
     src = "incoming/" + slot + "/"
     job, claims = root / "job", root / "claims-local"
     job.mkdir()
     claims.mkdir()
     raw = store.read(src + "production.json", 16000)
+    finished = store.read(src + "finished.json", 16000)
+    require(not (raw and finished))
+    if finished:
+        return render_finished(store, slot, root, finished)
     if not raw:
         return "WAITING_REQUEST"
     d = json.loads(raw)
@@ -195,3 +258,4 @@ if __name__ == "__main__":
         main()
     except Exception as exc:
         raise SystemExit("Private worker held: " + type(exc).__name__) from None
+
