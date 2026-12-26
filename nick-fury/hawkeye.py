@@ -890,7 +890,7 @@ def native_campaign_status(table,now):
     """
     row=table.get_item(Key={"pk":NATIVE_CAMPAIGN_KEY},ConsistentRead=True).get("Item",{})
     if not row:
-        return {"status":"NOT_STAGED","publication_authorized":False}
+        return {"status":"NOT_STAGED","budget_fresh":native_budget_ok(table,now),"publication_authorized":False}
     data=json.loads(row["data"])
     assets=validate_approved_assets(data["assets"])
     if data.get("schema")!=1 or digest(assets)!=data.get("assets_sha256") or not 1<=len(assets)<=40:

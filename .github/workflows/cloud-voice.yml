@@ -1,0 +1,47 @@
+name: Private owner voice
+on:
+  schedule:
+    - cron: '17 1,5,9,13 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: private-owner-voice
+  cancel-in-progress: false
+jobs:
+  process:
+    if: github.ref == 'refs/heads/main' && vars.VOICE_SLOT != '' && vars.VOICE_ROLE_ARN != '' && vars.VOICE_PUBLIC_KEYS != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Prepare isolated media runtime and run regression tests
+        working-directory: launchlayer-operations
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/voice"
+          source "$RUNNER_TEMP/voice/bin/activate"
+          pip install boto3==1.38.46 faster-whisper==1.1.1
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version
+          ffprobe -version
+          node --test test_transcribe_voice.mjs test_verify_voice.mjs
+          python -m unittest test_cloud_voice test_owner_voice_queue test_render_owner_voice test_voice_words
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: ${{ vars.VOICE_ROLE_ARN }}
+          aws-region: ap-south-1
+          allowed-account-ids: '197517025619'
+          role-duration-seconds: 2700
+      - name: Reconcile private slot
+        env:
+          VOICE_SLOT: ${{ vars.VOICE_SLOT }}
+          VOICE_PUBLIC_KEYS: ${{ vars.VOICE_PUBLIC_KEYS }}
+        run: |
+          umask 077
+          source "$RUNNER_TEMP/voice/bin/activate"
+          python launchlayer-operations/cloud_voice.py
