@@ -212,3 +212,26 @@ class FinishedMediaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.render(self.store, self.slot, self.root)
         self.store.put.assert_not_called()
+
+
+    def test_interrupted_finished_staging_resumes_without_provider_call(self):
+        raw = json.dumps(self.manifest).encode()
+        claim = json.dumps({"kind": "finished-v1",
+            "manifest_sha256": hashlib.sha256(raw).hexdigest()}, sort_keys=True).encode()
+        self.files["finished.json"] = raw
+        self.files["claims/" + self.slot] = claim
+        invoke = Mock(return_value=dict(status="NOT_STAGED", budget_fresh=True))
+        with patch.object(worker.queue.render.thor, "inspect", return_value=self.packet):
+            self.assertEqual(worker.tick(self.store, invoke, self.slot, "2026-12-27"),
+                             "WAITING_REVIEW")
+        invoke.assert_called_once_with(dict(action="hawkeye_native_campaign_status", day="2026-12-27"))
+        self.store.put.assert_called_once()
+        self.assertEqual(self.store.put.call_args.args[0], worker.ROOT + "review/" + self.slot)
+
+    def test_interrupted_finished_changed_manifest_held(self):
+        self.files["finished.json"] = json.dumps(self.manifest).encode()
+        self.files["claims/" + self.slot] = b'{"kind":"finished-v1","manifest_sha256":"changed"}'
+        invoke = Mock(return_value=dict(status="NOT_STAGED", budget_fresh=True))
+        self.assertEqual(worker.tick(self.store, invoke, self.slot, "2026-12-27"), "UNCERTAIN")
+        self.store.put.assert_not_called()
+        invoke.assert_called_once()
