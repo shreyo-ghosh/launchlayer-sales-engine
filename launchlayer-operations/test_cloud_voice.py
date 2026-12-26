@@ -30,7 +30,7 @@ class HostedTests(unittest.TestCase):
                                               speaker_verified=True, captions_verified=True, script_verified=True)
         self.store = Mock()
         self.store.ballot.side_effect = lambda role, slot, data: json.loads(data)
-        self.store.read.side_effect = lambda k: json.dumps(self.files[k]).encode() if k in self.files else None
+        self.store.read.side_effect = lambda k, *_: json.dumps(self.files[k]).encode() if k in self.files else None
         self.status = dict(status="NOT_STAGED", budget_fresh=True)
         self.invoke = Mock(side_effect=[self.status, dict(status="ALREADY_REGISTERED")])
 
