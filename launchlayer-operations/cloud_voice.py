@@ -92,7 +92,7 @@ class Store:
         return dict(sha256=sha, bytes=size, version_id=version)
 
 
-def render_finished(store, slot, root, raw):
+def render_finished(store, slot, root, raw, existing_claim=None):
     """Accept finished media only through the same immutable, reviewed intake.
 
     Producer metadata is not an approval or technical evidence. Decode the
@@ -138,7 +138,11 @@ def render_finished(store, slot, root, raw):
     packet = queue.render.thor.inspect(root / "video.mp4", manifest["profile"])
     require(packet["machine_pass"] is True and packet["media_sha256"] == manifest["video_sha256"])
     # Claim before creating any durable campaign media or review bundle.
-    store.put(ROOT + "claims/" + slot, b"PROCESSING_OR_UNCERTAIN")
+    claim = json.dumps({"kind": "finished-v1", "manifest_sha256": hashlib.sha256(raw).hexdigest()}, sort_keys=True).encode()
+    if existing_claim is None:
+        store.put(ROOT + "claims/" + slot, claim)
+    else:
+        require(existing_claim == claim)
     video = store.media(root / "video.mp4", 12000000)
     cover = store.media(root / "cover.jpg", 2000000)
     require(video["sha256"] == manifest["video_sha256"] and cover["sha256"] == manifest["cover_sha256"])
@@ -217,8 +221,18 @@ def tick(store, invoke, slot, day):
     require(status.get("status") in ("OBSERVED", "NOT_STAGED") and status.get("budget_fresh") is True)
     raw = store.read("review/" + slot)
     if not raw:
-        if store.read("claims/" + slot):
-            return "UNCERTAIN"
+        claim = store.read("claims/" + slot)
+        if claim:
+            # Only deterministic finished-media staging can be resumed. No provider calls,
+            # no legacy claim replay and no changed manifest accepted.
+            finished = store.read("incoming/" + slot + "/finished.json", 16000)
+            if not finished or store.read("incoming/" + slot + "/production.json", 16000):
+                return "UNCERTAIN"
+            expected = json.dumps({"kind": "finished-v1", "manifest_sha256": hashlib.sha256(finished).hexdigest()}, sort_keys=True).encode()
+            if claim != expected:
+                return "UNCERTAIN"
+            with tempfile.TemporaryDirectory() as directory:
+                return render_finished(store, slot, Path(directory), finished, existing_claim=claim)
         with tempfile.TemporaryDirectory() as directory:
             return render(store, slot, Path(directory))
     bundle = json.loads(raw)
