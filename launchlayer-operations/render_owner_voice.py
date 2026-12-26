@@ -103,6 +103,15 @@ def video_filter(profile, captioned=False):
             f"Alignment=2,MarginV={margin},Outline=0.6,Shadow=0'")
 
 
+def owner_audio_filter():
+    # Measure the same stereo layout that will be encoded. A mono recording
+    # normalized before downmix can lose loudness, and brief transients prevent
+    # raising quiet narration sufficiently. Apply bounded voice compression.
+    return ("aformat=channel_layouts=stereo,"
+            "acompressor=threshold=0.063:ratio=4:attack=15:release=150,"
+            "loudnorm=I=-14:TP=-2.5:LRA=11")
+
+
 def load_ready(root):
     ready=local_file(root,"ready.json",{".json"})
     if ready.stat().st_size>16000:raise ValueError("manifest too large")
@@ -153,7 +162,7 @@ def process_once(inbox,output):
             (dest/"captions.srt").write_bytes(content.encode("utf-8"))
         command=["ffmpeg","-nostdin","-v","error","-xerror","-protocol_whitelist","file,pipe","-i",str(footage),
                   "-protocol_whitelist","file,pipe","-i",str(voice),"-map","0:v:0","-map","1:a:0",
-                  "-vf",filters,"-af","loudnorm=I=-14:TP=-2.5:LRA=11","-t",str(seconds),
+                  "-vf",filters,"-af",owner_audio_filter(),"-t",str(seconds),
                   "-c:v","libx264","-threads","2","-preset","veryfast","-pix_fmt","yuv420p",
                   "-c:a","aac","-ar","48000","-ac","2","-b:a","192k","-movflags","+faststart",str(target)]
         if captions:render_captioned(command,dest)

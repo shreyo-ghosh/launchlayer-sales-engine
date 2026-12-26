@@ -23,6 +23,12 @@ class OwnerVoiceTests(unittest.TestCase):
         (inbox/"ready.json").write_text(json.dumps(d))
         return p
 
+    def test_owner_audio_normalizes_encoded_layout_after_compression(self):
+        af=r.owner_audio_filter()
+        self.assertTrue(af.startswith("aformat=channel_layouts=stereo,"))
+        self.assertIn("acompressor=threshold=0.063:ratio=4:",af)
+        self.assertTrue(af.endswith("loudnorm=I=-14:TP=-2.5:LRA=11"))
+
     def test_caption_layout_reserves_space_without_cropping_source(self):
         short = r.video_filter("short", captioned=True)
         self.assertIn("scale=1080:1520:", short)
@@ -86,6 +92,7 @@ class OwnerVoiceTests(unittest.TestCase):
                 args=ff.call_args.args[0]
                 self.assertIn(str(inbox/"owner.wav"),args)
                 self.assertIn("1:a:0",args)
+                self.assertEqual(args[args.index("-af")+1],r.owner_audio_filter())
                 self.assertNotIn("espeak-ng",args)
                 self.assertEqual(first["state"],"RENDERED_REVIEW_REQUIRED")
                 self.assertFalse(first["publication_authorized"])
