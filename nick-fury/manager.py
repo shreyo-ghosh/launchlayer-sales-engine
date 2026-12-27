@@ -852,12 +852,12 @@ def pepper_policy(now: datetime, channels: Mapping, assets: list[dict], *, budge
             if not isinstance(fp, str) or len(fp) != 64 or any(c not in "0123456789abcdef" for c in fp):
                 continue
             if (asset.get("channel") != channel or fp in used or
-                asset.get("technical_review") != fp or asset.get("owner_approval") != fp or
+                not _review_binding_ok(asset.get("technical_review"),fp) or not _review_binding_ok(asset.get("owner_approval"),fp) or
                 asset.get("rights_clear") is not True):
                 continue
             kind = asset.get("kind")
             if kind == "video":
-                if asset.get("thor_final_review") != fp or type(asset.get("thor_score")) is not int or not 95 <= asset["thor_score"] <= 100:
+                if not _review_binding_ok(asset.get("thor_final_review"),fp) or type(asset.get("thor_score")) is not int or not 95 <= asset["thor_score"] <= 100:
                     continue
                 # R10.1: actual rendered opening evidence, not script scoring.
                 opening = asset.get("thor_opening_review")
@@ -1386,7 +1386,8 @@ def native_sales_slot(now):
     return None
 
 def invoke_hawkeye(client,payload):
-    response=client.invoke(FunctionName=os.environ["HAWKEYE_FUNCTION"],InvocationType="RequestResponse",Payload=json.dumps(payload).encode())
+    target="HAWKEYE_INTAKE_FUNCTION" if payload["action"] in ("hawkeye_ingest_reviewed_native","hawkeye_sync_approved_assets") else "HAWKEYE_FUNCTION"
+    response=client.invoke(FunctionName=os.environ[target],InvocationType="RequestResponse",Payload=json.dumps(payload).encode())
     if response.get("FunctionError") or response.get("StatusCode")!=200:
         raise ValueError("hawkeye execution failed")
     raw=response["Payload"].read(65537)

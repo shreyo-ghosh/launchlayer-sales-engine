@@ -96,6 +96,7 @@ resource "aws_lambda_function" "manager" {
       SPIDERMAN_FUNCTION       = aws_lambda_function.spiderman.function_name
       IRON_MAN_FUNCTION        = aws_lambda_function.iron_man.function_name
       HAWKEYE_FUNCTION         = aws_lambda_function.hawkeye.function_name
+      HAWKEYE_INTAKE_FUNCTION  = aws_lambda_function.hawkeye_intake.function_name
       CAPTAIN_AMERICA_FUNCTION = aws_lambda_function.captain_america.function_name
       VISION_FUNCTION          = aws_lambda_function.vision.function_name
     }

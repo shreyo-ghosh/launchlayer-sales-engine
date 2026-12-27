@@ -275,10 +275,12 @@ def main():
     import boto3
     slot = os.environ["VOICE_SLOT"]
     require(queue.JOB.fullmatch(slot))
-    client = boto3.client("lambda")
+    from botocore.config import Config
+    client = boto3.client("lambda", config=Config(retries={"total_max_attempts": 1}))
 
     def invoke(event):
-        response = client.invoke(FunctionName="launchlayer-hawkeye", Payload=json.dumps(event).encode())
+        target = "launchlayer-hawkeye-intake" if event["action"] == "hawkeye_ingest_reviewed_native" else "launchlayer-hawkeye"
+        response = client.invoke(FunctionName=target, Payload=json.dumps(event).encode())
         require(response["StatusCode"] == 200 and "FunctionError" not in response)
         return json.loads(response["Payload"].read())
 

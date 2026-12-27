@@ -33,7 +33,8 @@ class ReleaseTests(unittest.TestCase):
         files={n:b"pass" for n in c.WORKER_FILES}
         with patch.object(c,"git",side_effect=[b"commit\n"]+[b"pass"]*len(files)):
             self.assertTrue(c.known_package(c.WORKER,files))
-    def test_worker_permission_failure_prevents_any_release_write(self):
+    @patch.object(c,"hawkeye_runtime",return_value={"runtime.py":b"pass"})
+    def test_worker_permission_failure_prevents_any_release_write(self,runtime):
         from unittest.mock import MagicMock
         from contextlib import redirect_stdout
         session=MagicMock()
@@ -50,6 +51,16 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(SystemExit):c.main()
             save.assert_not_called()
             update.assert_not_called()
+    def test_hawkeye_bundle_rejects_dependency_tamper_and_extra_files(self):
+        files={"hawkeye.py":b"pass"}
+        with patch.object(c,"hawkeye_runtime",return_value={"runtime.py":b"pass"}):
+            raw=c.build_package(c.HAWKEYE,files)
+            self.assertEqual(c.package_sources(raw,c.HAWKEYE),files)
+            self.assertEqual(raw,c.build_package(c.HAWKEYE,files))
+        for changed in ({"runtime.py":b"exit"},{"runtime.py":b"pass","extra":b""}):
+            with patch.object(c,"hawkeye_runtime",return_value=changed),self.assertRaises(ValueError):
+                c.package_sources(raw,c.HAWKEYE)
+
     def test_deterministic_package(self):
         raw=c.package("manager.py",b"pass\n")
         self.assertEqual(raw,c.package("manager.py",b"pass\n"))

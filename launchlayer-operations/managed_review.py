@@ -67,7 +67,7 @@ def load(s3, slot, pin):
     return store, bundle
 
 
-def verify(keys, slot, pin, bundle, proofs, roles, now):
+def verify(keys, slot, pin, bundle, proofs, roles, now, *, lambda_runtime=False):
     require(set(keys) == set(worker.ROLES) and set(proofs) == set(roles))
     require(all(isinstance(k, str) and k.startswith("-----BEGIN PUBLIC KEY-----") for k in keys.values()))
     checks, votes = [], {}
@@ -84,11 +84,24 @@ def verify(keys, slot, pin, bundle, proofs, roles, now):
         checks.append([role, base64.b64encode(encode(m)).decode(), sig])
         votes[role] = m["votes"]
         review.validate_votes(role, bundle, votes[role])
-    try:
-        subprocess.run(["node", "-e", VERIFY], input=encode(dict(keys=keys, checks=checks)),
-                       capture_output=True, timeout=10, check=True)
-    except subprocess.CalledProcessError:
-        raise ValueError("held") from None
+    if lambda_runtime:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        from cryptography.hazmat.primitives.serialization import load_pem_public_key
+        public = {r: load_pem_public_key(k.encode()) for r, k in keys.items()}
+        require(all(isinstance(k, Ed25519PublicKey) for k in public.values()))
+        require(len({k.public_bytes_raw() for k in public.values()}) == len(worker.ROLES))
+        try:
+            for role, data, sig in checks:
+                public[role].verify(base64.b64decode(sig), base64.b64decode(data))
+        except InvalidSignature:
+            raise ValueError("held") from None
+    else:
+        try:
+            subprocess.run(["node", "-e", VERIFY], input=encode(dict(keys=keys, checks=checks)),
+                           capture_output=True, timeout=10, check=True)
+        except subprocess.CalledProcessError:
+            raise ValueError("held") from None
     if "owner" in roles:
         require(all(proofs[r]["message"]["issued"] <= proofs["owner"]["message"]["issued"]
                     for r in worker.REVIEWERS))

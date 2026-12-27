@@ -89,6 +89,53 @@ class ManagedTests(unittest.TestCase):
     def seal(self):
         return m.seal(self.s3, "test", "pin", self.versions, self.keys)
 
+    @patch.object(m.time, "time", return_value=1798345800)
+    def test_native_boundary_rechecks_exact_managed_pair(self, clock):
+        import sys
+        from pathlib import Path
+        from datetime import datetime, timedelta
+        with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1]/"nick-fury"), *sys.path]):
+            import hawkeye as h
+            from test_hawkeye_native_campaign import Table, ApprovedReserveStagingTests
+        now = datetime.fromtimestamp(clock.return_value,h.IST).replace(hour=10,minute=0,second=0)
+        clock.return_value=now.timestamp()
+        for ch, n in self.bundle["candidates"].items():
+            n.update(publish_at=(now+timedelta(minutes=30)).isoformat(), copy="Private fixture", tags=["test"])
+            self.bundle["fingerprints"][ch] = h.digest(dict(channel=ch,kind="video",native_payload=n))
+        self.objects[self.bundle_key] = ("pin", m.encode(self.bundle))
+        for role in w.ROLES:
+            self.submit(role)
+        self.seal()
+        import managed_handoff
+        record = managed_handoff.collect(self.s3,"test","pin","v1",self.keys)
+        self.assertEqual(record,dict(bundle=self.bundle, proofs=self.proofs, slot="test", version="pin"))
+        with self.assertRaises(ValueError):
+            managed_handoff.collect(self.s3,"test","pin","wrong",self.keys)
+        pin = dict(version="pin", bundle=m.sha(self.bundle), proofs=m.sha(self.proofs), keys=self.keys)
+        with self.assertRaises(ValueError):
+            h.managed_pair(record, now)
+        with patch.dict(h.MANAGED_ENROLLMENT, test=pin):
+            rows = h.managed_pair(record, now)
+            self.assertEqual(h.validate_approved_assets(rows,now=now), rows)
+            table = Table()
+            ApprovedReserveStagingTests().budget(table,now)
+            result = h.ingest_reviewed_native(table,"test",now,rows,h.digest(rows),self.s3)
+            self.assertEqual((result["count"],result["verified_objects"]),(2,2))
+            self.assertEqual(h.stage_approved_reserve(table,"test",now)["status"],"STAGED")
+            self.assertEqual(h.native_campaign_assets(table,now+timedelta(minutes=30)),rows)
+            later = now+timedelta(hours=2)
+            self.assertEqual(len(h.native_campaign_status(table,later)["slots"]),2)
+            self.assertFalse(any(h.native_due(row,later) for row in rows))
+            with self.assertRaises(ValueError):
+                h.managed_pair(record,now+timedelta(hours=1))
+            rows[0]["thor_score"] = 99
+            with self.assertRaises(ValueError):
+                h.validate_approved_assets(rows,now=now)
+            record["proofs"]["owner"]["message"]["votes"]["Instagram"]["rights_clear"] = False
+            pin["proofs"]=m.sha(record["proofs"])
+            with self.assertRaises(ValueError):
+                h.managed_pair(record,now)
+
     def test_hold_overwrite_tamper_and_expiry(self):
         for role in w.ROLES:
             self.submit(role)

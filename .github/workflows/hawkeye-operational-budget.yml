@@ -25,11 +25,11 @@ jobs:
         with:
           role-to-assume: arn:aws:iam::197517025619:role/launchlayer-avengers-github-cd
           aws-region: ap-south-1
-          allowed-account-ids: '197517025619'
           role-duration-seconds: 900
       - name: Record real AWS budget evidence through Hawkeye
         env:
           AWS_PAGER: ''
+          AWS_MAX_ATTEMPTS: '1'
         run: |
           python3 - <<'PY'
           import json, subprocess, tempfile
@@ -38,6 +38,8 @@ jobs:
           from pathlib import Path
           def aws(*args):
               return json.loads(subprocess.check_output(["aws", *args, "--output", "json", "--no-cli-pager"]))
+          if aws("sts","get-caller-identity")["Account"]!="197517025619":
+              raise SystemExit("Unexpected OIDC account")
           budget=aws("budgets","describe-budget","--account-id","197517025619","--budget-name","launchlayer-sales-dev-monthly")["Budget"]
           limit=budget["BudgetLimit"]
           actual=budget["CalculatedSpend"]["ActualSpend"]
@@ -50,7 +52,7 @@ jobs:
           predicted=Decimal(forecast["Amount"]) if forecast else None
           if not all(v.is_finite() and v>=0 for v in [cap,spent]+([predicted] if predicted is not None else [])) or cap<=0 or cap>Decimal("2.50"):
               raise SystemExit("Invalid budget values or cap")
-          ok=spent<cap and (predicted is None or predicted<=cap)
+          ok=spent<cap and predicted is not None and predicted<=cap and cap*120<=300
           now=datetime.now(timezone(timedelta(hours=5,minutes=30)))
           day=now.date().isoformat()
           def invoke(payload):

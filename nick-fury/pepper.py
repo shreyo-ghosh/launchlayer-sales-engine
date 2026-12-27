@@ -10,6 +10,11 @@ from typing import Mapping
 CHANNELS = ("LinkedIn", "Instagram", "YouTube")
 MAX_BUFFER_DAYS = 7
 
+def _review_binding_ok(val,fp):
+    if isinstance(val,dict):
+        return val.get("fingerprint")==fp and isinstance(val.get("signature"),str)
+    return val==fp
+
 def plan(now: datetime, channels: Mapping, assets: list[dict], *, budget_ok: bool,
          inventory_complete: bool, monthly_remaining: int | None) -> dict:
     """Return at most one candidate per channel; never authorize a side effect.
@@ -63,12 +68,12 @@ def plan(now: datetime, channels: Mapping, assets: list[dict], *, budget_ok: boo
             if not isinstance(fp, str) or len(fp) != 64 or any(c not in "0123456789abcdef" for c in fp):
                 continue
             if (asset.get("channel") != channel or fp in used or
-                asset.get("technical_review") != fp or asset.get("owner_approval") != fp or
+                not _review_binding_ok(asset.get("technical_review"),fp) or not _review_binding_ok(asset.get("owner_approval"),fp) or
                 asset.get("rights_clear") is not True):
                 continue
             kind = asset.get("kind")
             if kind == "video":
-                if asset.get("thor_final_review") != fp or type(asset.get("thor_score")) is not int or not 95 <= asset["thor_score"] <= 100:
+                if not _review_binding_ok(asset.get("thor_final_review"),fp) or type(asset.get("thor_score")) is not int or not 95 <= asset["thor_score"] <= 100:
                     continue
                 # R10.1: actual rendered opening evidence, not script scoring.
                 opening = asset.get("thor_opening_review")

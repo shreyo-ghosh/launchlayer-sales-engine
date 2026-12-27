@@ -20,6 +20,13 @@ resource "aws_iam_role_policy" "hawkeye" {
       { Effect = "Allow", Action = "dynamodb:GetItem", Resource = local.workflow, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["nickfury#plan#*", "nickfury#delivery#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
       { Effect = "Allow", Action = "dynamodb:PutItem", Resource = local.workflow, Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["nickfury#delivery#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
       { Effect = "Allow", Action = "ssm:GetParameter", Resource = ["arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/publora/secure-key", "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/instagram/access-token"] },
+      { Effect = "Allow", Action = "s3:GetObjectVersion", Resource = "arn:aws:s3:::launchlayer-sales-dev-${var.account_id}-ap-south-1/hawkeye-campaign/*" },
+      { Effect = "Allow", Action = "ssm:GetParameter", Resource = "arn:aws:ssm:ap-south-1:${var.account_id}:parameter/launchlayer/youtube/oauth" },
+      { Effect = "Allow", Action = "dynamodb:GetItem", Resource = local.workflow, Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["nickfury#autonomy#config-v1"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
+      { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Resource = local.workflow, Condition = {
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["nickfury#autonomy#published-fp-v1#*", "nickfury#autonomy#delivery-state-v1#Instagram", "nickfury#autonomy#delivery-state-v1#YouTube", "nickfury#autonomy#social-quota#*#Instagram", "nickfury#autonomy#social-quota#*#YouTube", "nickfury#autonomy#log-v1#*", "nickfury#autonomy#spend-v1#*"] }
+        Null                      = { "dynamodb:LeadingKeys" = "false" }
+      } },
       { Effect = "Allow", Action = "events:DescribeRule", Resource = "arn:aws:events:ap-south-1:${var.account_id}:rule/launchlayer-friday" },
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.hawkeye.arn}:*" }
     ]

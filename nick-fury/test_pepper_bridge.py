@@ -143,7 +143,8 @@ class PepperBridgeTests(unittest.TestCase):
         }
         self.fp_yt = "1" * 64
         self.fp_li = "2" * 64
-        self.assets = [
+        from test_hawkeye_native_campaign import sign_reserve
+        self.assets = sign_reserve([
             {
                 "fingerprint": self.fp_yt,
                 "channel": "YouTube",
@@ -169,7 +170,7 @@ class PepperBridgeTests(unittest.TestCase):
                 "technical_review": self.fp_li,
                 "owner_approval": self.fp_li,
             },
-        ]
+        ],self.now)
 
     def test_sync_budget_preflight_pepper_propose_and_reserve_no_publish(self):
         plan = manager.make_plan(self.now, manager.load_snapshot(self.legacy))
@@ -177,7 +178,7 @@ class PepperBridgeTests(unittest.TestCase):
         hawkeye.preflight(self.table, self.day, self.now, make_preflight_api(self.now), legacy_disabled=True)
 
         client = StubLambdaClient(self.table, self.now)
-        with patch.dict(os.environ, {"HAWKEYE_FUNCTION": "hawkeye-fn"}):
+        with patch.dict(os.environ, {"HAWKEYE_FUNCTION": "hawkeye-fn", "HAWKEYE_INTAKE_FUNCTION":"hawkeye-fn"}):
             sync_res = manager.sync_approved_assets_action(client, {"action": "nick_fury_sync_approved_assets", "assets": self.assets, "confirm": True}, self.now)
             self.assertEqual(sync_res["statusCode"], 200)
             self.assertFalse(json.loads(sync_res["body"])["publication_authorized"])
@@ -235,7 +236,7 @@ class PepperBridgeTests(unittest.TestCase):
         plan = manager.make_plan(self.now, manager.load_snapshot(self.legacy))
         hawkeye.preflight(self.table, self.day, self.now, make_preflight_api(self.now), legacy_disabled=True)
         client = StubLambdaClient(self.table, self.now)
-        with patch.dict(os.environ, {"HAWKEYE_FUNCTION": "hawkeye-fn"}):
+        with patch.dict(os.environ, {"HAWKEYE_FUNCTION": "hawkeye-fn", "HAWKEYE_INTAKE_FUNCTION":"hawkeye-fn"}):
             manager.sync_approved_assets_action(client, {"action": "nick_fury_sync_approved_assets", "assets": self.assets, "confirm": True}, self.now)
             # Without budget_check recorded, reservation fails closed in both Pepper and Hawkeye
             blocked = manager.reserve_asset_action(

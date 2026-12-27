@@ -62,17 +62,19 @@ class VideoFeedbackTests(unittest.TestCase):
 
     def test_receipt_experiment_binding_and_measured_outcome(self):
         import hawkeye as h
-        from test_hawkeye_native_campaign import asset
+        from test_hawkeye_native_campaign import asset,sign_proof
         t=Table()
         a=asset(at=NOW-timedelta(hours=24))
         exp={"brief_sha256":"a"*64,"topic":"Kubernetes","variable":"Opening hook","baseline_video_id":"bcdefghijkl"}
         a["native_payload"].update(schema=2,experiment=exp)
         fp=h.digest({k:a[k] for k in ("channel","kind","native_payload")})
-        for key in ("fingerprint","technical_review","owner_approval","pepper_review","thor_final_review"):a[key]=fp
+        a["fingerprint"]=fp
+        for key in h.REVIEWER_ROLES:
+            a[key]=sign_proof(a,fp,key,issued_at=NOW-timedelta(days=3),expires_at=NOW+timedelta(days=3))
         a["thor_opening_review"]["fingerprint"]=fp
-        with self.assertRaises(ValueError):h.validate_approved_assets([a])
+        with self.assertRaises(ValueError):h.validate_approved_assets([a],now=NOW)
         a["thor_experiment_review"]={"fingerprint":fp,"experiment_sha256":h.digest(exp),"reviewer":"THOR","stage":"FINAL_MEDIA","conforms":True,"evidence":"Actual terminal symptom appears at second zero."}
-        self.assertEqual(h.validate_approved_assets([a]),m.validate_pepper_assets([a]))
+        self.assertEqual(h.validate_approved_assets([a],now=NOW),m.validate_pepper_assets([a]))
         h.stage_native_campaign(t,NOW.date().isoformat(),NOW-timedelta(days=2),[a],h.digest([a]))
         t.put_item({"pk":"nickfury#autonomy#published-fp-v1#"+fp,"status":"PUBLISHED","channel":"YouTube","provider_post_id":"abcdefghijk"})
         h.record_native_observation(t,NOW,h.native_campaign_status(t,NOW),True)
@@ -83,7 +85,7 @@ class VideoFeedbackTests(unittest.TestCase):
         self.assertEqual(feedback["experiment_outcomes"][0]["asset_fingerprint"],fp)
         self.assertEqual(feedback["videos"][0]["checkpoint_status"]["48"],"AWAITING_OBSERVATION")
         a["thor_experiment_review"]["experiment_sha256"]="0"*64
-        with self.assertRaises(ValueError):h.validate_approved_assets([a])
+        with self.assertRaises(ValueError):h.validate_approved_assets([a],now=NOW)
 
     def test_late_capture_is_available_without_changing_legacy_cadence(self):
         t=Table()

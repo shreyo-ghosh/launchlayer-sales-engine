@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import captain_america as ca
 import doctor_strange as ds
 import hawkeye as hk
+from test_hawkeye_native_campaign import sign_reserve
 import iron_man as im
 from test_black_widow import Table
 from test_doctor_strange import setup as setup_ds, reasoner as ds_reasoner
@@ -49,7 +50,7 @@ def base_config(*, li=True, ig=False, yt=False, paused_ch=None, kill=False, dm=T
 
 
 def make_video_asset(channel, fp, *, disclosure="Created with AI-assisted production by LaunchLayer."):
-    return {
+    return sign_reserve([{
         "channel": channel,
         "kind": "video",
         "fingerprint": fp,
@@ -68,7 +69,7 @@ def make_video_asset(channel, fp, *, disclosure="Created with AI-assisted produc
         "copy": "Check untagged AWS NAT gateways first.",
         "media_url": "https://cdn.launchlayer.in/reels/demo.mp4",
         "video_bytes_b64": base64.b64encode(b"fake-mp4-bytes").decode(),
-    }
+    }],NOW)[0]
 
 
 class AutonomySocialCommentsTests(unittest.TestCase):
@@ -94,7 +95,7 @@ class AutonomySocialCommentsTests(unittest.TestCase):
         }
         table.rows["nickfury#delivery#approved-assets-v1"] = {
             "pk": "nickfury#delivery#approved-assets-v1",
-            "data": json.dumps({"schema": 1, "assets": [
+            "data": json.dumps({"schema": 1, "assets": sign_reserve([
                 {"channel": "LinkedIn", "kind": "text", "fingerprint": fp_bad, "rights_clear": True,
                  "technical_review": fp_bad, "owner_approval": fp_bad, "copy": "No disclosure flag"},
                 {"channel": "LinkedIn", "kind": "text", "fingerprint": fp_used, "rights_clear": True,
@@ -105,7 +106,7 @@ class AutonomySocialCommentsTests(unittest.TestCase):
                  "technical_review": fp_li, "owner_approval": fp_li,
                  "synthetic_media": True, "synthetic_disclosure": "AI-assisted engineering note.",
                  "copy": "Reversible Terraform state inspection guide."},
-            ]}),
+            ],NOW)}),
         }
         group = "a" * 24
         sent_payloads = []
@@ -291,11 +292,11 @@ class AutonomySocialCommentsTests(unittest.TestCase):
         fp = "5" * 64
         table.rows["nickfury#delivery#approved-assets-v1"] = {
             "pk": "nickfury#delivery#approved-assets-v1",
-            "data": json.dumps({"schema": 1, "assets": [{
+            "data": json.dumps({"schema": 1, "assets": sign_reserve([{
                 "channel": "LinkedIn", "kind": "text", "fingerprint": fp, "rights_clear": True,
                 "technical_review": fp, "owner_approval": fp,
                 "synthetic_media": True, "synthetic_disclosure": "AI-assisted post.", "copy": "AWS tip",
-            }]}),
+            }],NOW)}),
         }
         api = Mock(side_effect=TimeoutError("network timeout"))
         with patch.dict(os.environ, {"AUTONOMY_ENABLED": "true", "AUTO_PUBLISH_ENABLED": "true"}):

@@ -203,7 +203,7 @@ class NativeTests(unittest.TestCase):
                     "library_file_id":"libfile_fixture","current_version_number":version[0],
                     "sha256":("wrong" if wrong_hash else msg["sha256"]),"fingerprint":msg["fingerprint"]})+"\n"
         self_outer=self
-        with patch("hawkeye_community.os.getxattr",side_effect=attr):
+        with patch("hawkeye_community.os.getxattr",create=True,side_effect=attr):
             check=SharedCheckpoint(ledger,str(self.path),self.fp,inp=Ack(),out=out)
             try:
                 result=publish(ledger,self.fp,p,check)
@@ -238,7 +238,7 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(f.posts,1)
 
     def test_cli_blocks_library_copy_before_credential_read(self):
-        with patch("hawkeye_community.os.listxattr",return_value=["user.library-file-id"]),patch("hawkeye_community.existing_config") as cfg,patch(
+        with patch("hawkeye_community.os.listxattr",create=True,return_value=["user.library-file-id"]),patch("hawkeye_community.existing_config") as cfg,patch(
                 "sys.argv",["hawkeye_community","--db",str(self.path),"publish",self.fp,"--authoritative-local-ledger"]):
             self.assertEqual(main(),2)
             cfg.assert_not_called()
