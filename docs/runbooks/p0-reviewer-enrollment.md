@@ -1,9 +1,9 @@
-# P0 independent reviewer enrollment — proposal, not activation
+# P0 independent reviewer enrollment — approved design, activation still gated
 
 Approved architecture: existing private hosted owner-voice worker, existing Hawkeye
 scheduler and existing INR 300 monthly ceiling. This proposal adds no paid service
 or provider. Enrollment is a one-time operator action, not a daily owner action.
-Do not enroll until the responsible owner approves the design and three distinct
+The responsible owner approved the design on 27 Dec 2026. Do not enroll until four distinct
 independently controlled execution identities are available. Different model
 names, private-key files or AWS roles under one shared runtime do not prove
 independent custody.
@@ -14,9 +14,10 @@ independent custody.
 |---|---|---|---|
 | producer | own incoming slot | frozen incoming slot only | review, ballots, campaign, provider credentials |
 | hosted worker | incoming, pinned model, review, ballots, campaign media as existing runbook | conditional claims/review/registered and content-addressed campaign media | ballot writes, provider credentials, deletion |
-| THOR | exact private review bundle and referenced media versions | only thor/SLOT immutable ballot | Pepper/owner ballots, intake, registration, posting |
-| Pepper | same exact private assets | only pepper/SLOT immutable ballot | THOR/owner ballots, intake, registration, posting |
-| delegated owner | same exact private assets plus authorized rights/source facts | only owner/SLOT immutable ballot | THOR/Pepper ballots, intake, registration, posting |
+| THOR | exact private review bundle and referenced media versions | only thor/SLOT immutable ballot | Pepper/Iron Man/owner ballots, intake, registration, posting |
+| Pepper | same exact private assets | only pepper/SLOT immutable ballot | THOR/Iron Man/owner ballots, intake, registration, posting |
+| Iron Man | same exact private assets | only iron_man/SLOT immutable ballot | other ballots, intake, registration, posting |
+| delegated owner | same exact private assets plus authorized rights/source facts and privately delivered signed prerequisite envelopes | only owner/SLOT immutable ballot | writing or S3 reading other ballot paths, intake, registration, posting |
 | Hawkeye | existing reviewed intake and exact immutable media | existing ledger and guarded release | no change |
 
 Bind each reviewer role's AWS session to its own pre-existing, independently
@@ -29,8 +30,9 @@ requirement. Do not create new shared credentials, broaden existing policies or
 give reviewers Lambda invocation/publishing access.
 
 Use private versioned bucket and public access blocks from the existing runbook.
-A reviewer needs S3 GetObject for the exact owner-voice/v1/review/SLOT object and
-GetObjectVersion for the referenced hawkeye-campaign/SHA.mp4 and SHA.jpg versions.
+For the hosted read-only intake helper, allow GetBucketVersioning and GetBucketPublicAccessBlock on the exact bucket (no object access through those actions).
+A reviewer needs S3 GetObject (including own ballot readback for reconciliation) for the exact owner-voice/v1/review/SLOT object and
+GetObjectVersion for the referenced hawkeye-campaign/SHA.mp4 and SHA.jpg versions. Restrict each GetObjectVersion grant by the exact s3:VersionId; no unversioned media read.
 Give conditional PutObject only for their owner-voice/v1/ROLE/SLOT ballot;
 enforce no overwrite, no delete, no access to other roles' ballots. Verify the
 effective IAM/bucket policy, including missing-object behavior and conditional
@@ -78,12 +80,63 @@ are the intended ones, and the public key set matches the authorized enrollment.
 python launchlayer-operations/review_voice.py sign --role thor --slot SLOT --bundle review.json --video video.mp4 --cover cover.jpg --votes votes.json --private-key PRIVATE_PEM --public-keys enrolled-public-keys.json --output ballot.json
 ```
 
-Replace the role with pepper or owner on their respective independent runtimes.
+Replace the role with pepper, iron_man or owner on their respective independent runtimes.
+Iron Man must explicitly approve and verify technical claims in the exact media and
+metadata, with concise actual evidence (20–2000 characters) for each platform.
+For owner signing, the three reviewers privately deliver their signed envelopes
+through an authorized channel to the owner reviewer only; never share keys.
+Use a private JSON mapping thor, pepper, iron_man to the complete signed envelopes
+as --review-proofs. Fill each owner vote's review_ballots_sha256 with the canonical
+SHA-256 of each signed envelope (worker.digest); the helper verifies each signature,
+slot, exact fingerprints and passed review before signing. The hosted worker
+rechecks those digests against the actual S3 ballots before registration. No
+owner signature can substitute for any independent reviewer.
+
 The helper verifies exact bytes, immutable references, fingerprint, existing
 THOR rubric and signer key with the production verifier. It does not invent
 scores, create keys, inspect playback on the reviewer's behalf or upload anything.
 Use authenticated, role-scoped credentials to upload ballot.json conditionally
 to the matching role/slot only. Reconcile an existing ballot instead of overwriting.
+
+## Slot-specific policy draft
+
+After obtaining the actual immutable reviewed bundle, generate one local policy
+draft per dedicated identity (no AWS write):
+
+```
+python launchlayer-operations/reviewer_policy.py --role iron_man --slot SLOT --bundle review.json --video video.mp4 --cover cover.jpg --output policy.json
+```
+
+The output permits only exact review and own ballot readback, exact version media
+reads, bucket safety readback and conditional own ballot writes. Use the scoped
+allow-list as both the identity policy and permissions boundary only after custody
+and effective permissions are independently verified. Check resource policies,
+session grants and trust paths for bypass; the draft does not prove enforcement.
+S3 conditional creation protects the current object; deny deletes and verify
+no prior deletion markers or alternate write grants. Never attach this to an
+existing unrelated role.
+
+## Custody verification before enrollment
+
+Record the separately controlled execution principal and custodian for each of the
+four identities; independently obtain its public key fingerprint and verify proof
+of possession on a fresh challenge (not a publication ballot). Confirm exact OIDC
+issuer/audience/subject, permissions boundary, effective role and bucket policies,
+and that producer, hosted worker, other reviewers and repository administrators
+cannot obtain each signing key or alter that signer's execution. An IAM role or
+four distinct public keys by themselves do not prove this. Verify reviewer read
+of exact versions and conditional write only of its own ballot; test denial of
+other ballots, deletion, overwrite, unversioned media reads, SSM, role assumption
+and Lambda invocation using policy simulation or safe negative probes. Never
+upload a test ballot into an actual publication slot. If any identity, key custody
+or permission is unverifiable, do not set VOICE_PUBLIC_KEYS or VOICE_SLOT.
+
+The hosted worker is a trusted registering runtime: the existing Hawkeye Lambda
+reviewed-intake action accepts fingerprint-bound attestations from that runtime.
+The four signatures are verified by the worker, not independently by Lambda.
+A broadly callable Lambda or compromised registering principal is not a proof
+of end-to-end custody isolation; verify existing invocation grants and do not
+activate if untrusted callers can bypass this boundary.
 
 ## Today's target (27 Dec, 19:00 IST)
 
@@ -106,3 +159,4 @@ votes, bypass gate, clear claim or replay uncertain media. Clear VOICE_SLOT
 after registration as in existing runbook. Current cloud workers still need
 live credentials and validated configuration; no public posting is attested by
 this proposal.
+
