@@ -40,6 +40,19 @@ def approval_signing_message(payload):
 # pins or public keys from an invocation, uploaded bundle or producer account.
 MANAGED_ENROLLMENT = {}
 
+def managed_only():
+    return os.environ.get("HAWKEYE_MANAGED_ONLY")=="true"
+
+def native_media_key(asset):
+    return "nickfury#autonomy#native-media-v1#"+asset["channel"]+"#"+asset["native_payload"]["video"]["sha256"]
+
+def require_managed_pair(rows):
+    if (len(rows)!=2 or {a["channel"] for a in rows}!={"Instagram","YouTube"}
+            or not all(a.get("managed_review") for a in rows)
+            or rows[0]["managed_review"]!=rows[1]["managed_review"]
+            or any(a["native_payload"]["video"]["sha256"]!=os.environ.get("HAWKEYE_MEDIA_SHA256") for a in rows)):
+        raise ValueError("expected one enrolled native pair")
+
 def managed_pair(record,now):
     import managed_review as custody
     w=custody.worker
@@ -694,6 +707,9 @@ def handler(event,context):
     if not isinstance(event,dict) or event.get("day") not in days:
         return {"status":"REJECTED"}
     action=event.get("action")
+    if managed_only() and action not in ("hawkeye_native_campaign_status","hawkeye_stage_approved_reserve",
+                                        "hawkeye_record_budget","hawkeye_auto_publish","hawkeye_community_auth_status"):
+        return {"status":"REJECTED","publication_authorized":False}
     if action=="hawkeye_community_auth_status":
         if set(event)!={"action","day"}:
             return {"status":"REJECTED","publication_authorized":False}
@@ -785,11 +801,14 @@ def intake_handler(event,context):
         return {"status":"REJECTED","publication_authorized":False}
     action=event.get("action")
     table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
+    if managed_only() and action!="hawkeye_ingest_managed_pair":
+        return {"status":"REJECTED","publication_authorized":False}
     if action=="hawkeye_ingest_managed_pair" and set(event)=={"action","day","record"}:
         try:
             if not native_budget_ok(table,now):
                 raise ValueError("fresh budget required")
             rows=managed_pair(event["record"],now)
+            if managed_only():require_managed_pair(rows)
             return ingest_reviewed_native(table,event["day"],now,rows,digest(rows),boto3.client("s3"))
         except Exception as exc:
             return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
@@ -906,8 +925,11 @@ def ingest_reviewed_native(table,day,now,assets,assets_sha256,s3):
         receipt=table.get_item(Key={"pk":f"nickfury#autonomy#published-fp-v1#{fp}"},ConsistentRead=True).get("Item",{})
         if receipt and receipt.get("status")!="RELEASED":
             raise ValueError("native publication reconciliation required")
+        if managed_only() and table.get_item(Key={"pk":native_media_key(a)},ConsistentRead=True).get("Item"):
+            raise ValueError("prior native media claim requires reconciliation")
         additions.append(a)
     combined=existing+additions
+    if managed_only():require_managed_pair(combined)
     slots=[(a["channel"],datetime.fromisoformat(a["native_payload"]["publish_at"]).astimezone(IST).date()) for a in combined]
     prior_slots={(a["channel"],datetime.fromisoformat(a["native_payload"]["publish_at"]).astimezone(IST).date()) for a in prior_native}
     new_slots={(a["channel"],datetime.fromisoformat(a["native_payload"]["publish_at"]).astimezone(IST).date()) for a in additions}
@@ -980,6 +1002,7 @@ def stage_approved_reserve(table,day,now):
             return {**result,"status":"NO_APPROVED_NATIVE_ASSETS"}
         return {**result,"status":"NO_FUTURE_APPROVED_NATIVE_ASSETS","elapsed":elapsed}
     combined=prior+future
+    if managed_only():require_managed_pair(combined)
     media_ids=[(a["channel"],a["native_payload"]["video"]["sha256"]) for a in combined]
     if len(set(media_ids))!=len(media_ids):
         raise ValueError("duplicate native video in campaign")
@@ -1579,6 +1602,7 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
         print(json.dumps({"action":"native_reserve_staging","status":"BLOCKED","reason":type(exc).__name__}))
     try:
         campaign=native_campaign_assets(table,now)
+        if managed_only():require_managed_pair(campaign or [])
     except Exception:
         return {"status":"BLOCKED","reason":"native campaign ledger invalid","published":0,"channels":{}}
     # Reconcile pending LinkedIn delivery first; uncertain channels stay isolated.
@@ -1616,6 +1640,10 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
             ch_state={"status":"PUBLISHED"}
         if ch_state.get("status") in ("SUBMITTED","UNCERTAIN"):
             results[channel]={"status":"RECONCILIATION_REQUIRED","reason":"uncertain prior delivery"};continue
+        if managed_only() and ch_state.get("status")=="CONTAINER_PENDING" and not any(
+                a["channel"]==channel and a["fingerprint"]==ch_state.get("fingerprint")
+                and a["native_payload"]["publish_at"]==ch_state.get("publish_at") for a in campaign):
+            results[channel]={"status":"RECONCILIATION_REQUIRED"};continue
         if channel=="Instagram" and ch_state.get("status")=="CONTAINER_PENDING":
             results[channel]=_resume_instagram(table,ssm,day,now,ch_state,http_fn,sleep)
             if results[channel].get("status")=="PUBLISHED":published+=1
@@ -1702,6 +1730,15 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
             table.put_item(Item={"pk":fp_pk,"status":"RESERVED","channel":channel,"day":day,"expires":int(now.timestamp())+TTL},**lock)
         except ClientError:
             results[channel]={"status":"ALREADY_RESERVED"};continue
+        if managed_only():
+            # Durable per-channel media fence survives the expiring slot ledger.
+            # Any ambiguous write freezes this channel before provider submission.
+            try:
+                table.put_item(Item={"pk":native_media_key(chosen),"fingerprint":fp,"day":day},
+                               ConditionExpression="attribute_not_exists(pk)")
+            except Exception:
+                results[channel]={"status":"RECONCILIATION_REQUIRED","reason":"native media claim unconfirmed"}
+                continue
         if channel!="Instagram":
             try:
                 save_used_fingerprint(table,channel,fp,now)

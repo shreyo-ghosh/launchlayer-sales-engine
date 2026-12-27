@@ -114,15 +114,20 @@ class ManagedTests(unittest.TestCase):
         pin = dict(version="pin", bundle=m.sha(self.bundle), proofs=m.sha(self.proofs), keys=self.keys)
         with self.assertRaises(ValueError):
             h.managed_pair(record, now)
-        with patch.dict(h.MANAGED_ENROLLMENT, test=pin):
+        with patch.dict(h.MANAGED_ENROLLMENT, test=pin), patch.dict("os.environ", {
+                "HAWKEYE_MANAGED_ONLY": "true", "HAWKEYE_MEDIA_SHA256": self.bundle["packet"]["media_sha256"]}):
             rows = h.managed_pair(record, now)
             self.assertEqual(h.validate_approved_assets(rows,now=now), rows)
             table = Table()
             ApprovedReserveStagingTests().budget(table,now)
+            with patch.dict("os.environ", HAWKEYE_MEDIA_SHA256="0"*64), self.assertRaises(ValueError):
+                h.ingest_reviewed_native(table,"test",now,rows,h.digest(rows),self.s3)
+            self.assertFalse(h.NATIVE_INTAKE_KEY in table.rows)
             result = h.ingest_reviewed_native(table,"test",now,rows,h.digest(rows),self.s3)
             self.assertEqual((result["count"],result["verified_objects"]),(2,2))
             self.assertEqual(h.stage_approved_reserve(table,"test",now)["status"],"STAGED")
             self.assertEqual(h.native_campaign_assets(table,now+timedelta(minutes=30)),rows)
+            self.check_native_delivery(h, table, now, now+timedelta(minutes=30))
             later = now+timedelta(hours=2)
             self.assertEqual(len(h.native_campaign_status(table,later)["slots"]),2)
             self.assertFalse(any(h.native_due(row,later) for row in rows))
@@ -135,6 +140,51 @@ class ManagedTests(unittest.TestCase):
             pin["proofs"]=m.sha(record["proofs"])
             with self.assertRaises(ValueError):
                 h.managed_pair(record,now)
+
+    def check_native_delivery(self, h, table, now, due):
+        ssm = Mock()
+        oauth = dict(client_id="fixture",client_secret="fixture",refresh_token="fixture",
+                     scope="https://www.googleapis.com/auth/youtube.upload")
+        ssm.get_parameter.side_effect = lambda Name, **kw: {"Parameter": {
+            "Type":"SecureString", "Value":"fixture" if "instagram" in Name else json.dumps(oauth)}}
+        self.s3.generate_presigned_url.return_value = "https://example.invalid/fixture"
+        calls = []
+
+        def offline(url, *args, **kw):
+            calls.append(url)
+            if "oauth2" in url: return {"access_token":"fixture"}
+            if "channels?" in url: return {"items":[{"id":h.YT_CHANNEL_ID}]}
+            if url == h.YT_UPLOAD_URL: return {"id":"abcdefghijk"}
+            if url.startswith(h.YT_VIDEO_LIST):
+                return {"items":[{"id":"abcdefghijk","snippet":{"channelId":h.YT_CHANNEL_ID},
+                                  "status":{"privacyStatus":"public","uploadStatus":"processed"}}]}
+            if "/me?" in url: return {"user_id":h.IG_ACTOR_ID,"username":"launchlayer.tech"}
+            if url.endswith("/media"): return {"id":"fixture_container"}
+            if "status_code" in url: return {"status_code":"FINISHED"}
+            if url.endswith("/media_publish"): return {"id":"fixture_post"}
+            raise AssertionError(url)
+
+        config = {"global_enabled":True,"social":{"auto_publish_enabled":True,
+                  "channels":{ch:{"enabled":True} for ch in h.PEPPER_CHANNELS}}}
+        legacy = Mock(side_effect=AssertionError("legacy fallback"))
+        def run(at):
+            return h.auto_publish(table,ssm,at.date().isoformat(),at,legacy_disabled=True,
+                                  publora_api=legacy,http_request=offline,s3=self.s3,config=config)
+        with patch.dict("os.environ", AUTONOMY_ENABLED="true", AUTO_PUBLISH_ENABLED="true"):
+            self.assertEqual(run(now)["published"],0)
+            self.assertEqual(calls,[])
+            self.assertEqual(run(due)["published"],2)
+            self.assertEqual(run(due)["published"],0)
+            claims = {k:v for k,v in table.rows.items() if "#native-media-v1#" in k}
+            self.assertEqual(len(claims),2)
+            self.assertTrue(all("expires" not in row for row in claims.values()))
+            # Simulate loss of all transient locks and delivery records.
+            table.rows = {k:v for k,v in table.rows.items() if k in claims or k in (
+                h.NATIVE_CAMPAIGN_KEY,h.NATIVE_INTAKE_KEY,h.BUDGET_CHECK_KEY)}
+            self.assertEqual(run(due)["published"],0)
+        legacy.assert_not_called()
+        self.assertEqual(calls.count(h.YT_UPLOAD_URL),1)
+        self.assertEqual(sum(u.endswith("/media_publish") for u in calls),1)
 
     def test_hold_overwrite_tamper_and_expiry(self):
         for role in w.ROLES:

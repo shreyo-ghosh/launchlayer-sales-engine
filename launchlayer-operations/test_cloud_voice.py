@@ -224,6 +224,19 @@ class ReviewerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             reviewer_policy.policy("pepper","*/*",self.bundle,self.video,self.cover)
 
+    def test_managed_policy_only_pinned_reads_and_single_role_write(self):
+        for role in worker.ROLES:
+            rules = reviewer_policy.policy(role, "test", self.bundle, self.video, self.cover,
+                                           managed_version="review-version")["Statement"]
+            self.assertEqual([s["Action"] for s in rules[1:]], [
+                "s3:GetObjectVersion","s3:PutObject","s3:GetObjectVersion","s3:GetObjectVersion"])
+            self.assertEqual(rules[1]["Condition"]["StringEquals"]["s3:VersionId"],"review-version")
+            self.assertTrue(rules[2]["Resource"].endswith("/avengers-managed/v1/"+role+"/test"))
+            self.assertEqual(rules[2]["Condition"]["StringEquals"],{"s3:if-none-match":"*"})
+        for bad in ("null","","${aws:username}"):
+            with self.assertRaises(ValueError):
+                reviewer_policy.policy("owner","test",self.bundle,self.video,self.cover,managed_version=bad)
+
     def test_output_exclusive(self):
         path = self.root / "ballot.json"
         reviewer.write_new(path, {"fixture": True})

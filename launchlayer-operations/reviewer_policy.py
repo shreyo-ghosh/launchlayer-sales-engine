@@ -7,7 +7,7 @@ import review_voice as reviewer
 import cloud_voice as worker
 
 
-def policy(role, slot, bundle, video, cover):
+def policy(role, slot, bundle, video, cover, *, managed_version=None):
     reviewer.require(role in worker.ROLES and worker.queue.JOB.fullmatch(slot),
                      "invalid role or slot")
     reviewer.validate_bundle(bundle, video, cover)
@@ -23,6 +23,14 @@ def policy(role, slot, bundle, video, cover):
         {"Sid": "WriteOwnBallotOnlyOnce", "Effect": "Allow", "Action": "s3:PutObject",
          "Resource": ballot, "Condition": {"StringEquals": {"s3:if-none-match": "*"}}},
     ]
+    if managed_version is not None:
+        import managed_review
+        pin = managed_review.version(managed_version)
+        reviewer.require("${" not in pin and len(pin) <= 1024, "invalid review version")
+        statements[1] = {"Sid": "ReadPinnedReview", "Effect": "Allow",
+                         "Action": "s3:GetObjectVersion", "Resource": review,
+                         "Condition": {"StringEquals": {"s3:VersionId": pin}}}
+        statements[2]["Resource"] = bucket + "/" + managed_review.ROOT + role + "/" + slot
     for name, suffix in (("video", ".mp4"), ("cover", ".jpg")):
         refs = [bundle["candidates"][ch][name] for ch in worker.CHANNELS]
         reviewer.require(refs[0] == refs[1], "review requires same immutable media versions")
@@ -45,9 +53,10 @@ def main():
     parser.add_argument("--video", required=True)
     parser.add_argument("--cover", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--managed-version", help="Review VersionId for an isolated managed signer")
     args = parser.parse_args()
     reviewer.write_new(Path(args.output), policy(args.role, args.slot, reviewer.read_json(args.bundle),
-                                                 Path(args.video), Path(args.cover)))
+                                                 Path(args.video), Path(args.cover), managed_version=args.managed_version))
     print("POLICY_DRAFT_ONLY: verify independent custody and live effective policies before enrollment.")
 
 
