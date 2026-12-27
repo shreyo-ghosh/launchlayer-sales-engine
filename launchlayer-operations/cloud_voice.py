@@ -12,6 +12,8 @@ import owner_voice_queue as queue
 BUCKET = "launchlayer-sales-dev-197517025619-ap-south-1"
 ROOT = "owner-voice/v1/"
 CHANNELS = ("Instagram", "YouTube")
+REVIEWERS = ("thor", "pepper", "iron_man")
+ROLES = REVIEWERS + ("owner",)
 digest = queue.render.digest
 
 
@@ -20,20 +22,36 @@ def require(ok):
         raise ValueError("held")
 
 
-def approved(packet, candidates, ballots):
+def technical_pass(vote):
+    evidence = vote.get("evidence")
+    return (set(vote) == {"fingerprint", "approved", "technical_claims_verified", "evidence"}
+            and vote["approved"] is True and vote["technical_claims_verified"] is True
+            and isinstance(evidence, str) and 20 <= len(evidence.strip()) <= 2000)
+
+
+def independent_pass(packet, channel, payload, ballots):
+    fp = digest(dict(channel=channel, kind="video", native_payload=payload))
+    require(payload["video"]["sha256"] == packet["media_sha256"])
+    require(packet.get("machine_pass") is True)
+    for role in REVIEWERS:
+        require(ballots[role][channel]["fingerprint"] == fp)
+    review = ballots["thor"][channel]["review"]
+    assessment = queue.render.thor.assess(packet, review)
+    require(assessment["rubric_pass"] and assessment["score"] >= 95)
+    require(ballots["pepper"][channel]["approved"] is True)
+    require(technical_pass(ballots["iron_man"][channel]))
+    return fp, assessment, review
+
+
+def approved(packet, candidates, ballots, review_digests):
+    require(set(ballots) == set(ROLES) and set(review_digests) == set(REVIEWERS))
     assets = []
     for channel in CHANNELS:
         payload = candidates[channel]
         base = dict(channel=channel, kind="video", native_payload=payload)
-        fp = digest(base)
-        require(payload["video"]["sha256"] == packet["media_sha256"])
-        for role in ("thor", "pepper", "owner"):
-            require(ballots[role][channel]["fingerprint"] == fp)
-        review = ballots["thor"][channel]["review"]
-        assessment = queue.render.thor.assess(packet, review)
-        require(assessment["rubric_pass"] and assessment["score"] >= 95)
-        require(ballots["pepper"][channel]["approved"] is True)
+        fp, assessment, review = independent_pass(packet, channel, payload, ballots)
         owner = ballots["owner"][channel]
+        require(owner["fingerprint"] == fp and owner["review_ballots_sha256"] == review_digests)
         require(all(owner[k] is True for k in (
             "approved", "rights_clear", "speaker_verified", "captions_verified", "script_verified")))
         opening = dict(fingerprint=fp, reviewer="THOR", stage="FINAL_MEDIA",
@@ -92,12 +110,79 @@ class Store:
         return dict(sha256=sha, bytes=size, version_id=version)
 
 
+def render_finished(store, slot, root, raw, existing_claim=None):
+    """Accept finished media only through the same immutable, reviewed intake.
+
+    Producer metadata is not an approval or technical evidence. Decode the
+    exact MP4 on the hosted worker; do not trust a supplied machine packet.
+    """
+    manifest = json.loads(raw)
+    require(isinstance(manifest, dict) and set(manifest) == {
+        "schema", "profile", "video_sha256", "cover_sha256", "metadata_sha256"})
+    require(type(manifest["schema"]) is int and manifest["schema"] == 1
+            and manifest["profile"] in queue.render.thor.PROFILES)
+    src = "incoming/" + slot + "/"
+    for name, field, limit in (
+        ("video.mp4", "video_sha256", 12000000),
+        ("cover.jpg", "cover_sha256", 2000000),
+        ("metadata.json", "metadata_sha256", 16000),
+    ):
+        data = store.read(src + name, limit)
+        if data is None:
+            return "WAITING_INPUT"
+        require(hashlib.sha256(data).hexdigest() == manifest[field])
+        (root / name).write_bytes(data)
+    require((root / "cover.jpg").read_bytes().startswith(b"\xff\xd8"))
+    candidates = json.loads((root / "metadata.json").read_bytes())
+    require(isinstance(candidates, dict) and set(candidates) == set(CHANNELS))
+    for channel in CHANNELS:
+        n = candidates[channel]
+        require(isinstance(n, dict) and set(n) == {
+            "publish_at", "title", "copy", "tags", "synthetic_disclosure"})
+        # Fail before claiming malformed metadata. Hawkeye still independently
+        # enforces the future slot, reserve, identity and native payload checks.
+        at = datetime.fromisoformat(n["publish_at"])
+        require(at.utcoffset() is not None and not at.second and not at.microsecond
+                and at.minute in (0, 30))
+        local = at.astimezone(timezone(timedelta(hours=5, minutes=30)))
+        require(7 <= local.hour <= 19 and local.minute in (0, 30))
+        require(isinstance(n["title"], str) and 1 <= len(n["title"]) <= 95
+                and isinstance(n["copy"], str) and 1 <= len(n["copy"]) <= 1900)
+        require(isinstance(n["tags"], list) and len(n["tags"]) <= 20
+                and all(isinstance(t, str) and 1 <= len(t) <= 50 for t in n["tags"])
+                and len(",".join(n["tags"])) <= 450)
+        require(isinstance(n["synthetic_disclosure"], str)
+                and 10 <= len(n["synthetic_disclosure"]) <= 150)
+    packet = queue.render.thor.inspect(root / "video.mp4", manifest["profile"])
+    require(packet["machine_pass"] is True and packet["media_sha256"] == manifest["video_sha256"])
+    # Claim before creating any durable campaign media or review bundle.
+    claim = json.dumps({"kind": "finished-v1", "manifest_sha256": hashlib.sha256(raw).hexdigest()}, sort_keys=True).encode()
+    if existing_claim is None:
+        store.put(ROOT + "claims/" + slot, claim)
+    else:
+        require(existing_claim == claim)
+    video = store.media(root / "video.mp4", 12000000)
+    cover = store.media(root / "cover.jpg", 2000000)
+    require(video["sha256"] == manifest["video_sha256"] and cover["sha256"] == manifest["cover_sha256"])
+    fps = {}
+    for channel in CHANNELS:
+        candidates[channel].update(video=video, cover=cover, schema=1)
+        fps[channel] = digest(dict(channel=channel, kind="video", native_payload=candidates[channel]))
+    bundle = dict(packet=packet, candidates=candidates, fingerprints=fps, job_id=digest(manifest))
+    store.put(ROOT + "review/" + slot, json.dumps(bundle).encode())
+    return "WAITING_REVIEW"
+
+
 def render(store, slot, root):
     src = "incoming/" + slot + "/"
     job, claims = root / "job", root / "claims-local"
     job.mkdir()
     claims.mkdir()
     raw = store.read(src + "production.json", 16000)
+    finished = store.read(src + "finished.json", 16000)
+    require(not (raw and finished))
+    if finished:
+        return render_finished(store, slot, root, finished)
     if not raw:
         return "WAITING_REQUEST"
     d = json.loads(raw)
@@ -154,18 +239,31 @@ def tick(store, invoke, slot, day):
     require(status.get("status") in ("OBSERVED", "NOT_STAGED") and status.get("budget_fresh") is True)
     raw = store.read("review/" + slot)
     if not raw:
-        if store.read("claims/" + slot):
-            return "UNCERTAIN"
+        claim = store.read("claims/" + slot)
+        if claim:
+            # Only deterministic finished-media staging can be resumed. No provider calls,
+            # no legacy claim replay and no changed manifest accepted.
+            finished = store.read("incoming/" + slot + "/finished.json", 16000)
+            if not finished or store.read("incoming/" + slot + "/production.json", 16000):
+                return "UNCERTAIN"
+            expected = json.dumps({"kind": "finished-v1", "manifest_sha256": hashlib.sha256(finished).hexdigest()}, sort_keys=True).encode()
+            if claim != expected:
+                return "UNCERTAIN"
+            with tempfile.TemporaryDirectory() as directory:
+                return render_finished(store, slot, Path(directory), finished, existing_claim=claim)
         with tempfile.TemporaryDirectory() as directory:
             return render(store, slot, Path(directory))
     bundle = json.loads(raw)
     ballots = {}
-    for role in ("thor", "pepper", "owner"):
+    review_digests = {}
+    for role in ROLES:
         vote = store.read(role + "/" + slot)
         if not vote:
             return "WAITING_REVIEW"
         ballots[role] = store.ballot(role, slot, vote)
-    assets = approved(bundle["packet"], bundle["candidates"], ballots)
+        if role in REVIEWERS:
+            review_digests[role] = digest(json.loads(vote))
+    assets = approved(bundle["packet"], bundle["candidates"], ballots, review_digests)
     result = invoke(dict(action="hawkeye_ingest_reviewed_native", day=day,
                          assets=assets, assets_sha256=digest(assets)))
     require(result["status"] in ("REGISTERED", "ALREADY_REGISTERED"))
@@ -195,3 +293,5 @@ if __name__ == "__main__":
         main()
     except Exception as exc:
         raise SystemExit("Private worker held: " + type(exc).__name__) from None
+
+

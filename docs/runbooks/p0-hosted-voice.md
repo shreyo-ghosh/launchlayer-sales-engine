@@ -31,8 +31,8 @@ according to Hawkeye schema 1. Upload complete objects and freeze the slot.
 The worker sets the immutable video and cover references. Video must fit 12 MB.
 
 Review review/SLOT and play the exact hawkeye-campaign/SHA.mp4 version with its
-cover and metadata. VOICE_PUBLIC_KEYS is a JSON object mapping thor, pepper and
-owner to distinct Ed25519 SPKI public PEM strings. Verify key ownership separately.
+cover and metadata. VOICE_PUBLIC_KEYS is a JSON object mapping thor, pepper, iron_man and
+owner to four distinct Ed25519 SPKI public PEM strings. Verify key ownership separately.
 Each signer signs the original UTF-8 JSON bytes of an object containing scope
 "owner-voice/v1", role, slot and votes. Each votes object maps Instagram and
 YouTube to separate entries with the corresponding exact fingerprint from the
@@ -41,8 +41,13 @@ bundle. Include these additional fields in each entry.
 * thor supplies review using thor/final-media-review-template.json after full
   playback with timestamped evidence for every dimension.
 * pepper supplies approved after editorial review.
+* iron_man supplies approved, technical_claims_verified and bounded actual evidence.
 * owner supplies approved, rights_clear, speaker_verified, captions_verified and
-  script_verified. All five must be true.
+  script_verified. All five must be true; also supply review_ballots_sha256 mapping
+  the three independent roles to the canonical SHA-256 of their signed envelopes.
+  Before owner signing, use --review-proofs with the actual separate signed envelopes.
+  The worker verifies all four signatures and proof equality. Legacy three-key
+  configurations fail closed. No signer enrollment is implied by a code merge.
 
 Upload an envelope with payload (base64 of signed bytes) and signature (base64
 of detached Ed25519 signature) at ROLE/SLOT. No private key belongs on the runner.
@@ -56,3 +61,4 @@ the next poll. An interrupted registration can reconcile through ALREADY_REGISTE
 For acceptance verify budget, signed reviews, campaign slots, reservation and
 one provider receipt plus live provider readback per channel. Recheck after
 another scheduled tick for duplicate attempts with the laptop offline.
+
