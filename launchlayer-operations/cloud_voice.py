@@ -12,6 +12,8 @@ import owner_voice_queue as queue
 BUCKET = "launchlayer-sales-dev-197517025619-ap-south-1"
 ROOT = "owner-voice/v1/"
 CHANNELS = ("Instagram", "YouTube")
+REVIEWERS = ("thor", "pepper", "iron_man")
+ROLES = REVIEWERS + ("owner",)
 digest = queue.render.digest
 
 
@@ -20,20 +22,36 @@ def require(ok):
         raise ValueError("held")
 
 
-def approved(packet, candidates, ballots):
+def technical_pass(vote):
+    evidence = vote.get("evidence")
+    return (set(vote) == {"fingerprint", "approved", "technical_claims_verified", "evidence"}
+            and vote["approved"] is True and vote["technical_claims_verified"] is True
+            and isinstance(evidence, str) and 20 <= len(evidence.strip()) <= 2000)
+
+
+def independent_pass(packet, channel, payload, ballots):
+    fp = digest(dict(channel=channel, kind="video", native_payload=payload))
+    require(payload["video"]["sha256"] == packet["media_sha256"])
+    require(packet.get("machine_pass") is True)
+    for role in REVIEWERS:
+        require(ballots[role][channel]["fingerprint"] == fp)
+    review = ballots["thor"][channel]["review"]
+    assessment = queue.render.thor.assess(packet, review)
+    require(assessment["rubric_pass"] and assessment["score"] >= 95)
+    require(ballots["pepper"][channel]["approved"] is True)
+    require(technical_pass(ballots["iron_man"][channel]))
+    return fp, assessment, review
+
+
+def approved(packet, candidates, ballots, review_digests):
+    require(set(ballots) == set(ROLES) and set(review_digests) == set(REVIEWERS))
     assets = []
     for channel in CHANNELS:
         payload = candidates[channel]
         base = dict(channel=channel, kind="video", native_payload=payload)
-        fp = digest(base)
-        require(payload["video"]["sha256"] == packet["media_sha256"])
-        for role in ("thor", "pepper", "owner"):
-            require(ballots[role][channel]["fingerprint"] == fp)
-        review = ballots["thor"][channel]["review"]
-        assessment = queue.render.thor.assess(packet, review)
-        require(assessment["rubric_pass"] and assessment["score"] >= 95)
-        require(ballots["pepper"][channel]["approved"] is True)
+        fp, assessment, review = independent_pass(packet, channel, payload, ballots)
         owner = ballots["owner"][channel]
+        require(owner["fingerprint"] == fp and owner["review_ballots_sha256"] == review_digests)
         require(all(owner[k] is True for k in (
             "approved", "rights_clear", "speaker_verified", "captions_verified", "script_verified")))
         opening = dict(fingerprint=fp, reviewer="THOR", stage="FINAL_MEDIA",
@@ -237,12 +255,15 @@ def tick(store, invoke, slot, day):
             return render(store, slot, Path(directory))
     bundle = json.loads(raw)
     ballots = {}
-    for role in ("thor", "pepper", "owner"):
+    review_digests = {}
+    for role in ROLES:
         vote = store.read(role + "/" + slot)
         if not vote:
             return "WAITING_REVIEW"
         ballots[role] = store.ballot(role, slot, vote)
-    assets = approved(bundle["packet"], bundle["candidates"], ballots)
+        if role in REVIEWERS:
+            review_digests[role] = digest(json.loads(vote))
+    assets = approved(bundle["packet"], bundle["candidates"], ballots, review_digests)
     result = invoke(dict(action="hawkeye_ingest_reviewed_native", day=day,
                          assets=assets, assets_sha256=digest(assets)))
     require(result["status"] in ("REGISTERED", "ALREADY_REGISTERED"))
@@ -272,4 +293,5 @@ if __name__ == "__main__":
         main()
     except Exception as exc:
         raise SystemExit("Private worker held: " + type(exc).__name__) from None
+
 
