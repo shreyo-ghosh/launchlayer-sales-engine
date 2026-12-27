@@ -4,6 +4,8 @@ import json
 import unittest
 from datetime import datetime,timedelta
 from unittest.mock import Mock
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
 import hawkeye as h
 import manager as m
 
@@ -11,17 +13,52 @@ NOW=datetime.fromisoformat("2026-12-16T19:30:00+05:30")
 VIDEO=b"fake video bytes for hashing only"
 COVER=b"\xff\xd8fake jpeg bytes"
 
+TEST_SIGNING_KEYS={
+    role:Ed25519PrivateKey.generate() for role in h.REVIEWER_ROLES
+}
+for _role,_sk in TEST_SIGNING_KEYS.items():
+    h.TRUSTED_REVIEWER_KEYS[_role][f"test-{_role}-k1"]=_sk.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+
+def sign_proof(a,fp,role,*,scope="native_campaign",issued_at=NOW-timedelta(hours=1),expires_at=NOW+timedelta(days=30),key_id=None,signing_key=None,thor_score=95):
+    n=a["native_payload"]
+    payload={
+        "schema":1,
+        "role":role,
+        "key_id":key_id or f"test-{role}-k1",
+        "fingerprint":fp,
+        "channel":a["channel"],
+        "kind":a["kind"],
+        "scope":scope,
+        "rights_clear":True,
+        "issued_at":issued_at.isoformat(),
+        "expires_at":expires_at.isoformat(),
+        "ballot_digest":h.digest({"prerequisite":role,"fp":fp}),
+        "publish_at":n["publish_at"],
+        "media":{
+            "video_sha256":n["video"]["sha256"],"video_version_id":n["video"]["version_id"],"video_bytes":n["video"]["bytes"],
+            "cover_sha256":n["cover"]["sha256"],"cover_version_id":n["cover"]["version_id"],"cover_bytes":n["cover"]["bytes"],
+        },
+        "thor_score":thor_score,
+    }
+    sk=signing_key or TEST_SIGNING_KEYS[role]
+    payload["signature"]=sk.sign(h.approval_signing_message(payload)).hex()
+    return payload
+
 def ref(raw):
     return {"sha256":hashlib.sha256(raw).hexdigest(),"bytes":len(raw),"version_id":"private-version-1"}
 
-def asset(channel="YouTube",at=NOW,video=VIDEO):
+def asset(channel="YouTube",at=NOW,video=VIDEO,thor_score=95):
     p={"schema":1,"publish_at":at.isoformat(),"video":ref(video),"cover":ref(COVER),
        "title":"Why is the website down?","copy":"Check DNS first.","tags":["DNS","DevOps"],
        "synthetic_disclosure":"AI illustrations; original narration."}
     a={"channel":channel,"kind":"video","native_payload":p}
     fp=h.digest(a)
-    return dict(a,fingerprint=fp,rights_clear=True,technical_review=fp,owner_approval=fp,pepper_review=fp,
-                thor_final_review=fp,thor_score=95,thor_opening_review={"fingerprint":fp,"reviewer":"THOR",
+    return dict(a,fingerprint=fp,rights_clear=True,
+                technical_review=sign_proof(a,fp,"technical_review",thor_score=thor_score),
+                owner_approval=sign_proof(a,fp,"owner_approval",thor_score=thor_score),
+                pepper_review=sign_proof(a,fp,"pepper_review",thor_score=thor_score),
+                thor_final_review=sign_proof(a,fp,"thor_final_review",thor_score=thor_score),
+                thor_score=thor_score,thor_opening_review={"fingerprint":fp,"reviewer":"THOR",
                 "stage":"FINAL_MEDIA","critical_defects":False,"scores":{k:4 for k in h.OPENING_DIMS}})
 
 class Table:
@@ -183,7 +220,7 @@ class RollingNativeQueueTests(unittest.TestCase):
     def test_duplicate_media_slot_and_existing_review_change_fail_closed(self):
         for conflict in (asset(at=NOW+timedelta(days=2)),
                          asset(at=NOW+timedelta(days=1),video=b"other"),
-                         dict(asset(at=NOW+timedelta(days=1)),thor_score=96)):
+                         asset(at=NOW+timedelta(days=1),thor_score=96)):
             table=Table(); first=self.initial(table)
             old=table.rows[h.NATIVE_CAMPAIGN_KEY].copy()
             self.reserve(table,[conflict])
@@ -306,5 +343,110 @@ class NativeIntakeTests(unittest.TestCase):
         res=m.ingest_reviewed_native_action(client,{"action":"nick_fury_ingest_reviewed_native","assets":[a],"confirm":False},NOW)
         self.assertEqual(res["statusCode"],400)
         client.invoke.assert_not_called()
+
+class CryptographicApprovalRegressionTests(unittest.TestCase):
+    def test_rejects_unsigned_legacy_record_across_all_paths(self):
+        a=asset(at=NOW+timedelta(days=1))
+        a["technical_review"]=a["fingerprint"]
+        with self.assertRaises(ValueError):
+            h.validate_approved_assets([a],now=NOW)
+        with self.assertRaises(ValueError):
+            h.ingest_reviewed_native(Table(),"2026-12-16",NOW,[a],h.digest([a]),Mock())
+        with self.assertRaises(ValueError):
+            h.stage_native_campaign(Table(),"2026-12-16",NOW,[a],h.digest([a]))
+        ok,reason=h._asset_eligible(a,"YouTube",now=NOW)
+        self.assertFalse(ok)
+        self.assertEqual(reason,"missing_or_invalid_cryptographic_approval")
+
+    def test_rejects_forged_signature(self):
+        a=asset(at=NOW+timedelta(days=1))
+        a["thor_final_review"]["signature"]="00"*64
+        with self.assertRaises(ValueError):
+            h.validate_approved_assets([a],now=NOW)
+
+    def test_rejects_caller_supplied_trust_root(self):
+        a=asset(at=NOW+timedelta(days=1))
+        rogue=Ed25519PrivateKey.generate()
+        a["owner_approval"]["public_key"]=rogue.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+        with self.assertRaises(ValueError):
+            h.validate_approved_assets([a],now=NOW)
+
+    def test_rejects_wrong_role_key_and_role_mismatch(self):
+        a=asset(at=NOW+timedelta(days=1))
+        raw={"channel":a["channel"],"kind":a["kind"],"native_payload":a["native_payload"]}
+        a["thor_final_review"]=sign_proof(raw,a["fingerprint"],"thor_final_review",key_id="test-pepper_review-k1",signing_key=TEST_SIGNING_KEYS["pepper_review"])
+        with self.assertRaises(ValueError):
+            h.validate_approved_assets([a],now=NOW)
+
+    def test_rejects_wrong_scope_and_stale_or_expired_proof(self):
+        a=asset(at=NOW+timedelta(days=1))
+        raw={"channel":a["channel"],"kind":a["kind"],"native_payload":a["native_payload"]}
+        a["pepper_review"]=sign_proof(raw,a["fingerprint"],"pepper_review",scope="approved_assets")
+        with self.assertRaises(ValueError):
+            h.validate_approved_assets([a],expected_scope="native_campaign",now=NOW)
+        a2=asset(at=NOW+timedelta(days=1))
+        a2["owner_approval"]=sign_proof(raw,a2["fingerprint"],"owner_approval",expires_at=NOW-timedelta(seconds=1))
+        with self.assertRaises(ValueError):
+            h.validate_approved_assets([a2],now=NOW)
+
+    def test_rejects_tampered_slot_version_and_incomplete_proofs(self):
+        a=asset(at=NOW+timedelta(days=1))
+        a["native_payload"]["video"]["version_id"]="tampered-version-2"
+        a["fingerprint"]=h.digest({"channel":a["channel"],"kind":a["kind"],"native_payload":a["native_payload"]})
+        with self.assertRaises(ValueError):
+            h.validate_approved_assets([a],now=NOW)
+        a2=asset(at=NOW+timedelta(days=1))
+        del a2["owner_approval"]
+        with self.assertRaises(ValueError):
+            h.validate_approved_assets([a2],now=NOW)
+
+    def test_restricted_intake_entrypoint_blocks_main_handler_bypass(self):
+        today=datetime.now(h.IST).date().isoformat()
+        a=asset(at=datetime.now(h.IST)+timedelta(days=1))
+        res=h.handler({"action":"hawkeye_ingest_reviewed_native","day":today,"assets":[a],"assets_sha256":h.digest([a])},None)
+        self.assertEqual(res["status"],"REJECTED")
+        self.assertEqual(res["reason"],"restricted_to_intake_entrypoint")
+        self.assertFalse(res["publication_authorized"])
+
+class EndToEndSignerToHawkeyeTests(unittest.TestCase):
+    def test_end_to_end_signed_intake_to_staging_and_eligibility(self):
+        now=datetime.now(h.IST).replace(minute=0,second=0,microsecond=0)
+        today=now.date().isoformat()
+        slot=now+timedelta(days=1)
+        p={"schema":1,"publish_at":slot.isoformat(),"video":ref(VIDEO),"cover":ref(COVER),
+           "title":"Why is the website down?","copy":"Check DNS first.","tags":["DNS","DevOps"],
+           "synthetic_disclosure":"AI illustrations; original narration."}
+        base={"channel":"YouTube","kind":"video","native_payload":p}
+        fp=h.digest(base)
+        signed=dict(base,fingerprint=fp,rights_clear=True,
+                    technical_review=sign_proof(base,fp,"technical_review",issued_at=now-timedelta(minutes=5),expires_at=now+timedelta(days=7)),
+                    owner_approval=sign_proof(base,fp,"owner_approval",issued_at=now-timedelta(minutes=5),expires_at=now+timedelta(days=7)),
+                    pepper_review=sign_proof(base,fp,"pepper_review",issued_at=now-timedelta(minutes=5),expires_at=now+timedelta(days=7)),
+                    thor_final_review=sign_proof(base,fp,"thor_final_review",issued_at=now-timedelta(minutes=5),expires_at=now+timedelta(days=7)),
+                    thor_score=95,thor_opening_review={"fingerprint":fp,"reviewer":"THOR",
+                    "stage":"FINAL_MEDIA","critical_defects":False,"scores":{k:4 for k in h.OPENING_DIMS}})
+        table=Table()
+        table.put_item({"pk":h.BUDGET_CHECK_KEY,"data":json.dumps({"schema":1,"kind":"budget_check","budget_ok":True,"observed_at":now.isoformat()})})
+        s3=Mock()
+        def get_obj(**kw):
+            raw=VIDEO if kw["Key"].endswith(".mp4") else COVER
+            return {"Body":io.BytesIO(raw),"ContentLength":len(raw),"VersionId":"private-version-1"}
+        s3.get_object.side_effect=get_obj
+        fake_boto3=Mock()
+        fake_boto3.resource.return_value.Table.return_value=table
+        fake_boto3.client.return_value=s3
+        with unittest.mock.patch.dict("sys.modules",{"boto3":fake_boto3}), unittest.mock.patch.dict("os.environ",{"WORKFLOW_TABLE":"test-table"}):
+            res=h.intake_handler({"action":"hawkeye_ingest_reviewed_native","day":today,"assets":[signed],"assets_sha256":h.digest([signed])},None)
+            self.assertEqual(res["status"],"REGISTERED")
+            self.assertFalse(res["publication_authorized"])
+            blocked=h.handler({"action":"hawkeye_ingest_reviewed_native","day":today,"assets":[signed],"assets_sha256":h.digest([signed])},None)
+            self.assertEqual(blocked["status"],"REJECTED")
+            self.assertEqual(blocked["reason"],"restricted_to_intake_entrypoint")
+        staged=h.stage_approved_reserve(table,today,now)
+        self.assertEqual(staged["status"],"STAGED")
+        campaign_assets=h.native_campaign_assets(table,slot)
+        self.assertEqual(len(campaign_assets),1)
+        ok,reason=h._asset_eligible(campaign_assets[0],"YouTube",now=slot)
+        self.assertTrue(ok,reason)
 
 if __name__=="__main__":unittest.main()

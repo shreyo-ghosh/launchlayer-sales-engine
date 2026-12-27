@@ -28,7 +28,7 @@ resource "aws_iam_role_policy" "hawkeye" {
 
 data "archive_file" "hawkeye" {
   type        = "zip"
-  source_file = "${path.module}/hawkeye.py"
+  source_dir  = "${path.module}/dist/hawkeye-bundle"
   output_path = "${path.module}/hawkeye.zip"
 }
 
