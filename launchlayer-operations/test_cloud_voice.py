@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import cloud_voice as worker
 import review_voice as reviewer
+import reviewer_policy
 
 
 class HostedTests(unittest.TestCase):
@@ -21,13 +22,16 @@ class HostedTests(unittest.TestCase):
                       evidence={k: [dict(at_seconds=1, note="Fixture only for regression")] for k in thor.RUBRIC})
         candidates = {ch: dict(video=dict(sha256="a"*64)) for ch in worker.CHANNELS}
         self.files = {"review/x": dict(packet=packet, candidates=candidates),
-                      "thor/x": {}, "pepper/x": {}, "owner/x": {}}
+                      "thor/x": {}, "pepper/x": {}, "iron_man/x": {}, "owner/x": {}}
         for ch in worker.CHANNELS:
             fp = worker.digest(dict(channel=ch, kind="video", native_payload=candidates[ch]))
             self.files["thor/x"][ch] = dict(fingerprint=fp, review=review)
             self.files["pepper/x"][ch] = dict(fingerprint=fp, approved=True)
+            self.files["iron_man/x"][ch] = dict(fingerprint=fp, approved=True, technical_claims_verified=True, evidence="Fixture technical evidence only")
             self.files["owner/x"][ch] = dict(fingerprint=fp, approved=True, rights_clear=True,
                                               speaker_verified=True, captions_verified=True, script_verified=True)
+        for ch in worker.CHANNELS:
+            self.files["owner/x"][ch]["review_ballots_sha256"] = {role: worker.digest(self.files[role+"/x"]) for role in worker.REVIEWERS}
         self.store = Mock()
         self.store.ballot.side_effect = lambda role, slot, data: json.loads(data)
         self.store.read.side_effect = lambda k, *_: json.dumps(self.files[k]).encode() if k in self.files else None
@@ -54,6 +58,23 @@ class HostedTests(unittest.TestCase):
     def test_missing_review(self):
         del self.files["pepper/x"]
         self.assertEqual(self.run_tick(), "WAITING_REVIEW")
+        self.invoke.assert_called_once()
+
+    def test_missing_iron_man(self):
+        del self.files["iron_man/x"]
+        self.assertEqual(self.run_tick(), "WAITING_REVIEW")
+        self.invoke.assert_called_once()
+
+    def test_failed_iron_man(self):
+        self.files["iron_man/x"]["Instagram"]["technical_claims_verified"] = False
+        with self.assertRaises(ValueError):
+            self.run_tick()
+        self.invoke.assert_called_once()
+
+    def test_owner_cannot_approve_different_ballots(self):
+        self.files["iron_man/x"]["Instagram"]["evidence"] = "Different evidence after owner approval"
+        with self.assertRaises(ValueError):
+            self.run_tick()
         self.invoke.assert_called_once()
 
     def test_changed_metadata(self):
@@ -147,6 +168,62 @@ class ReviewerTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             reviewer.signed_ballot("pepper", "fixture-slot", self.bundle, votes, self.root / "pepper.pem", keys)
 
+    def test_owner_requires_actual_signed_independent_proofs(self):
+        # Test-only keys and review assertions, never real production custody.
+        keys = {}
+        for role in reviewer.ROLES:
+            key = self.root / (role + ".pem")
+            js = """const {generateKeyPairSync}=require('node:crypto');
+            const {writeFileSync}=require('node:fs');
+            const k=generateKeyPairSync('ed25519');
+            writeFileSync(process.argv[1], k.privateKey.export({format:'pem',type:'pkcs8'}), {mode:0o600});
+            process.stdout.write(k.publicKey.export({format:'pem',type:'spki'}));"""
+            keys[role] = subprocess.check_output(["node","-e",js,str(key)],text=True)
+        thor = worker.queue.render.thor
+        proofs = {}
+        for role in worker.REVIEWERS:
+            votes = reviewer.blank_votes(role,self.bundle)
+            for entry in votes.values():
+                if role == "thor":
+                    entry["review"].update(full_playback_reviewed=True,
+                        critical_defects=dict.fromkeys(thor.CRITICAL,False),
+                        scores=dict(thor.RUBRIC),opening_scores=dict.fromkeys(thor.OPENING,4),
+                        evidence={k:[dict(at_seconds=1,note="Fixture evidence only")] for k in thor.RUBRIC})
+                elif role == "iron_man":
+                    entry.update(approved=True,technical_claims_verified=True,evidence="Fixture technical evidence only")
+                else:
+                    entry["approved"] = True
+            proofs[role] = reviewer.signed_ballot(role,"fixture-slot",self.bundle,votes,self.root/(role+".pem"),keys)
+        owner = reviewer.blank_votes("owner",self.bundle)
+        for entry in owner.values():
+            entry.update(dict.fromkeys(reviewer.OWNER_FLAGS,True))
+            entry["review_ballots_sha256"] = {r:worker.digest(p) for r,p in proofs.items()}
+        with self.assertRaises(ValueError):
+            reviewer.signed_ballot("owner","fixture-slot",self.bundle,owner,self.root/"owner.pem",keys)
+        ballot = reviewer.signed_ballot("owner","fixture-slot",self.bundle,owner,self.root/"owner.pem",keys,proofs)
+        self.assertEqual(reviewer.authenticated_votes("owner","fixture-slot",ballot,keys), owner)
+        tampered = dict(proofs,iron_man=proofs["pepper"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            reviewer.signed_ballot("owner","fixture-slot",self.bundle,owner,self.root/"owner.pem",keys,tampered)
+
+    def test_slot_policy_only_own_ballot_and_exact_versions(self):
+        for role in worker.ROLES:
+            p = reviewer_policy.policy(role,"fixture-slot",self.bundle,self.video,self.cover)
+            allowed = p["Statement"]
+            put = next(s for s in allowed if s["Action"] == "s3:PutObject")
+            self.assertTrue(put["Resource"].endswith("/"+role+"/fixture-slot"))
+            self.assertEqual(put["Condition"],{"StringEquals":{"s3:if-none-match":"*"}})
+            for rule in allowed:
+                self.assertNotIn("*", str(rule["Resource"]))
+                self.assertNotIn("lambda:",str(rule["Action"]))
+                self.assertNotIn("ssm:",str(rule["Action"]))
+            self.assertEqual(len([s for s in allowed if s["Action"] == "s3:GetObjectVersion"]),2)
+            for rule in allowed:
+                if rule["Action"] == "s3:GetObjectVersion":
+                    self.assertEqual(rule["Condition"],{"StringEquals":{"s3:VersionId":"fixture-version"}})
+        with self.assertRaises(ValueError):
+            reviewer_policy.policy("pepper","*/*",self.bundle,self.video,self.cover)
+
     def test_output_exclusive(self):
         path = self.root / "ballot.json"
         reviewer.write_new(path, {"fixture": True})
@@ -235,3 +312,4 @@ class FinishedMediaTests(unittest.TestCase):
         self.assertEqual(worker.tick(self.store, invoke, self.slot, "2026-12-27"), "UNCERTAIN")
         self.store.put.assert_not_called()
         invoke.assert_called_once()
+
