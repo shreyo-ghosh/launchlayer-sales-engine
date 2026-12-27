@@ -6,7 +6,7 @@ import {authenticate} from './verify_voice.mjs';
 test('verify signed slot and reject substitution, replay and shared keys', () => {
   const keys = {};
   const pair = generateKeyPairSync('ed25519');
-  for (const role of ['thor', 'owner', 'pepper']) {
+  for (const role of ['thor', 'owner', 'pepper', 'iron_man']) {
     const key = role === 'thor' ? pair : generateKeyPairSync('ed25519');
     keys[role] = key.publicKey.export({type:'spki', format:'pem'});
   }
@@ -16,5 +16,9 @@ test('verify signed slot and reject substitution, replay and shared keys', () =>
   assert.throws(() => authenticate(keys,'thor','b',msg));
   assert.throws(() => authenticate(keys,'owner','a',msg));
   assert.throws(() => authenticate(keys,'thor','a',{...msg,payload:'e30='}));
+  assert.throws(() => authenticate({...keys,iron_man:keys.thor},'thor','a',msg));
+  const {iron_man, ...missing} = keys;
+  assert.throws(() => authenticate(missing,'thor','a',msg));
   assert.throws(() => authenticate({...keys,owner:keys.thor},'thor','a',msg));
 });
+

@@ -852,12 +852,12 @@ def pepper_policy(now: datetime, channels: Mapping, assets: list[dict], *, budge
             if not isinstance(fp, str) or len(fp) != 64 or any(c not in "0123456789abcdef" for c in fp):
                 continue
             if (asset.get("channel") != channel or fp in used or
-                asset.get("technical_review") != fp or asset.get("owner_approval") != fp or
+                not _review_binding_ok(asset.get("technical_review"),fp) or not _review_binding_ok(asset.get("owner_approval"),fp) or
                 asset.get("rights_clear") is not True):
                 continue
             kind = asset.get("kind")
             if kind == "video":
-                if asset.get("thor_final_review") != fp or type(asset.get("thor_score")) is not int or not 95 <= asset["thor_score"] <= 100:
+                if not _review_binding_ok(asset.get("thor_final_review"),fp) or type(asset.get("thor_score")) is not int or not 95 <= asset["thor_score"] <= 100:
                     continue
                 # R10.1: actual rendered opening evidence, not script scoring.
                 opening = asset.get("thor_opening_review")
@@ -937,9 +937,14 @@ def normalize_native_payload(asset):
         raise ValueError("synthetic disclosure required")
     if digest({"channel":asset["channel"],"kind":"video","native_payload":n})!=asset["fingerprint"]:
         raise ValueError("native metadata not bound to approval fingerprint")
-    if asset.get("pepper_review")!=asset["fingerprint"]:
+    if not _review_binding_ok(asset.get("pepper_review"),asset["fingerprint"]):
         raise ValueError("Pepper review required")
     return n
+
+def _review_binding_ok(val,fp):
+    if isinstance(val,dict):
+        return val.get("fingerprint")==fp and isinstance(val.get("signature"),str)
+    return val==fp
 
 def validate_pepper_assets(assets):
     if not isinstance(assets,list) or len(assets)>200:
@@ -953,14 +958,14 @@ def validate_pepper_assets(assets):
             raise ValueError("invalid asset identity")
         if kind=="text" and ch!="LinkedIn":
             raise ValueError("text only on LinkedIn")
-        if a.get("rights_clear") is not True or a.get("technical_review")!=fp or a.get("owner_approval")!=fp:
+        if a.get("rights_clear") is not True or not _review_binding_ok(a.get("technical_review"),fp) or not _review_binding_ok(a.get("owner_approval"),fp):
             raise ValueError("missing asset review bindings")
-        item={"fingerprint":fp,"channel":ch,"kind":kind,"rights_clear":True,"technical_review":fp,"owner_approval":fp}
+        item={"fingerprint":fp,"channel":ch,"kind":kind,"rights_clear":True,"technical_review":a["technical_review"],"owner_approval":a["owner_approval"]}
         if isinstance(a.get("approved_at"),str) and a["approved_at"].strip():
             item["approved_at"]=a["approved_at"].strip()[:40]
         if kind=="video":
             ts=a.get("thor_score");opening=a.get("thor_opening_review")
-            if a.get("thor_final_review")!=fp or type(ts) is not int or not 95<=ts<=100:
+            if not _review_binding_ok(a.get("thor_final_review"),fp) or type(ts) is not int or not 95<=ts<=100:
                 raise ValueError("missing THOR final score")
             if (not isinstance(opening,dict) or opening.get("fingerprint")!=fp
                 or opening.get("reviewer")!="THOR" or opening.get("stage")!="FINAL_MEDIA"
@@ -971,12 +976,12 @@ def validate_pepper_assets(assets):
                 or any(type(scores[k]) is not int or not 0<=scores[k]<=4 for k in PEPPER_RUBRIC)
                 or sum(scores.values())<18):
                 raise ValueError("THOR opening rubric <18/20")
-            item["thor_final_review"]=fp
+            item["thor_final_review"]=a["thor_final_review"]
             item["thor_score"]=ts
             item["thor_opening_review"]={"fingerprint":fp,"reviewer":"THOR","stage":"FINAL_MEDIA","critical_defects":False,"scores":{k:scores[k] for k in PEPPER_RUBRIC}}
         native=normalize_native_payload(a)
         if native is not None:
-            item.update(native_payload=native,pepper_review=fp,synthetic_media=True,synthetic_disclosure=native['synthetic_disclosure'])
+            item.update(native_payload=native,pepper_review=a["pepper_review"],synthetic_media=True,synthetic_disclosure=native['synthetic_disclosure'])
             if native["schema"]==2:item["thor_experiment_review"]=a["thor_experiment_review"]
         seen.add(fp)
         normalized.append(item)
@@ -1381,7 +1386,8 @@ def native_sales_slot(now):
     return None
 
 def invoke_hawkeye(client,payload):
-    response=client.invoke(FunctionName=os.environ["HAWKEYE_FUNCTION"],InvocationType="RequestResponse",Payload=json.dumps(payload).encode())
+    target="HAWKEYE_INTAKE_FUNCTION" if payload["action"] in ("hawkeye_ingest_reviewed_native","hawkeye_sync_approved_assets") else "HAWKEYE_FUNCTION"
+    response=client.invoke(FunctionName=os.environ[target],InvocationType="RequestResponse",Payload=json.dumps(payload).encode())
     if response.get("FunctionError") or response.get("StatusCode")!=200:
         raise ValueError("hawkeye execution failed")
     raw=response["Payload"].read(65537)

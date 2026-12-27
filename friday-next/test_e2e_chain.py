@@ -120,14 +120,14 @@ class FakeLambdaClient:
     def invoke(self, FunctionName, InvocationType="RequestResponse", Payload=b"{}"):
         payload = json.loads(Payload.decode())
         self.invocations.append((FunctionName, InvocationType, payload))
-        if FunctionName == "hawkeye-fn":
+        if FunctionName in ("hawkeye-fn","intake-fn"):
             fixed_dt = _FixedDatetime(self.now)
             with (
                 patch.dict(os.environ, {"WORKFLOW_TABLE": "launchlayer-friday-next"}),
                 patch.object(hawkeye, "datetime", fixed_dt),
                 patch("boto3.resource", return_value=FakeDynamoResource(self.tables)),
             ):
-                res = hawkeye.handler(payload, None)
+                res = (hawkeye.intake_handler if FunctionName == "intake-fn" else hawkeye.handler)(payload, None)
             return {"StatusCode": 200, "Payload": io.BytesIO(json.dumps(res).encode())}
         raise AssertionError(f"Unexpected lambda invoke: {FunctionName}")
 
@@ -214,7 +214,7 @@ class EndToEndChainTests(unittest.TestCase):
         env = {
             "WORKFLOW_TABLE": "launchlayer-friday-next",
             "LEGACY_TABLE": "launchlayer-sales-dev-ledger",
-            "HAWKEYE_FUNCTION": "hawkeye-fn",
+            "HAWKEYE_FUNCTION": "hawkeye-fn", "HAWKEYE_INTAKE_FUNCTION": "intake-fn",
             "CLIENT_ID": CLIENT_ID,
             "ISSUER": ISSUER,
         }
@@ -581,7 +581,9 @@ class EndToEndChainTests(unittest.TestCase):
         self.assertFalse(gv_before["pepper_ledger"]["synced"])
         self.assertEqual(gv_before["pepper_ledger"]["pending_sync_count"], 2)
 
-        # Bridge via authenticated Nick Fury -> Hawkeye
+        # Independent test signers supply the proofs missing from the draft.
+        from test_hawkeye_native_campaign import sign_reserve
+        sign_reserve(pepper_sync["assets"],NOW)
         st, sync_out = self._call_manager({
             "action": pepper_sync["action"],
             "assets": pepper_sync["assets"],

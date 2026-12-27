@@ -29,6 +29,21 @@ MAPPING={"launchlayer-friday-next":"friday-next/chat.py",
     "launchlayer-captain-america":"nick-fury/captain_america.py",
     "launchlayer-vision":"nick-fury/vision.py"}
 MAX=5_000_000
+HAWKEYE="launchlayer-hawkeye"
+def archive_limit(name):
+    return 12_000_000 if name==HAWKEYE else MAX
+
+def hawkeye_runtime():
+    root=ROOT/"nick-fury/dist/hawkeye-bundle"
+    files={p.relative_to(root).as_posix():p.read_bytes() for p in root.rglob("*")
+           if p.is_file() and p.relative_to(root).as_posix()!="hawkeye.py"}
+    if not {"managed_review.py","final_media_review.py","cryptography/hazmat/bindings/_rust.abi3.so",
+            "_cffi_backend.cpython-312-aarch64-linux-gnu.so"}<=files.keys():
+        raise ValueError("build the reviewed arm64 Hawkeye bundle before release")
+    for n,data in files.items():
+        if n.endswith(".so") and (data[:6]!=b"\x7fELF\x02\x01" or data[18:20]!=b"\xb7\x00"):
+            raise ValueError("expected arm64 ELF")
+    return files
 WORKER="launchlayer-daredevil"
 from r43_activation import FILES as WORKER_FILES
 FUNCTIONS=tuple(MAPPING)+(WORKER,)
@@ -41,6 +56,19 @@ def worker_review_only(c):
     if c.get("Role")!=f"arn:aws:iam::{ACCOUNT}:role/{WORKER}" or env.get("NATIVE_SEND_ENABLED")!="false" or not re.fullmatch(r"user#[A-Za-z0-9_-]{1,128}",env.get("NATIVE_CRM_OWNER","")):
         raise ValueError("worker must retain exact review-only settings")
 def package_sources(raw,name):
+    if name==HAWKEYE:
+        if len(raw)>archive_limit(name):raise ValueError("Hawkeye archive size")
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            if z.namelist()==["hawkeye.py"]:
+                return {"hawkeye.py":source(raw,"hawkeye.py")}
+            runtime=hawkeye_runtime()
+            if len(z.namelist())!=len(runtime)+1 or set(z.namelist())!=set(runtime)|{"hawkeye.py"}:
+                raise ValueError("unexpected Hawkeye layout")
+            for n,data in runtime.items():
+                if z.getinfo(n).file_size!=len(data) or z.read(n)!=data:
+                    raise ValueError("Hawkeye runtime drift requires reviewed Terraform rollout")
+            if z.getinfo("hawkeye.py").file_size>MAX:raise ValueError("handler size")
+            return {"hawkeye.py":z.read("hawkeye.py")}
     if name!=WORKER:
         n=next(iter(paths(name)))
         return {n:source(raw,n)}
@@ -53,12 +81,14 @@ def candidate_sources(name):
     return {n:(ROOT/p).read_bytes() for n,p in paths(name).items()}
 def build_package(name,contents):
     if set(contents)!=set(paths(name)):raise ValueError("candidate package layout")
-    if name!=WORKER:
+    if name==HAWKEYE:
+        contents={**hawkeye_runtime(),**contents}
+    elif name!=WORKER:
         n=next(iter(contents));return package(n,contents[n])
     out=io.BytesIO()
     with zipfile.ZipFile(out,"w",compression=zipfile.ZIP_DEFLATED) as z:
         for n,raw in sorted(contents.items()):
-            compile(raw,n,"exec")
+            if n.endswith(".py"):compile(raw,n,"exec")
             entry=zipfile.ZipInfo(n,date_time=(2026,1,1,0,0,0))
             entry.compress_type=zipfile.ZIP_DEFLATED;entry.external_attr=0o600<<16
             z.writestr(entry,raw)
@@ -108,10 +138,11 @@ def download(fn,name):
     if c.get("State")!="Active" or c.get("LastUpdateStatus")!="Successful" or c.get("PackageType")!="Zip" or c.get("Runtime")!="python3.12":raise ValueError("function not ready")
     if c.get("FunctionArn")!="arn:aws:lambda:"+REGION+":"+ACCOUNT+":function:"+name:raise ValueError("unexpected function ARN")
     if c.get("Handler")!=expected_handler(name):raise ValueError("unexpected handler")
+    if name==HAWKEYE and c.get("Architectures")!=["arm64"]:raise ValueError("Hawkeye requires arm64")
     if name==WORKER:worker_review_only(c)
     # AWS-generated signed download URL: never log.
-    with urllib.request.urlopen(info["Code"]["Location"],timeout=20) as response:raw=response.read(MAX+1)
-    if len(raw)>MAX or b64(raw)!=c["CodeSha256"]:raise ValueError("live package checksum mismatch")
+    with urllib.request.urlopen(info["Code"]["Location"],timeout=20) as response:raw=response.read(archive_limit(name)+1)
+    if len(raw)>archive_limit(name) or b64(raw)!=c["CodeSha256"]:raise ValueError("live package checksum mismatch")
     return c,raw
 def key(name,digest):return "avengers-releases/"+name+"/"+digest+".zip"
 def save(s3,name,raw):
@@ -119,7 +150,7 @@ def save(s3,name,raw):
     r=s3.put_object(Bucket=BUCKET,Key=key(name,digest),Body=raw,ServerSideEncryption="AES256",ExpectedBucketOwner=ACCOUNT,ContentType="application/zip")
     version=r.get("VersionId")
     if not version or version=="null":raise ValueError("versioned backup not confirmed")
-    saved=s3.get_object(Bucket=BUCKET,Key=key(name,digest),VersionId=version,ExpectedBucketOwner=ACCOUNT)["Body"].read(MAX+1)
+    saved=s3.get_object(Bucket=BUCKET,Key=key(name,digest),VersionId=version,ExpectedBucketOwner=ACCOUNT)["Body"].read(archive_limit(name)+1)
     if saved!=raw:raise ValueError("backup checksum mismatch")
     return {"sha256":digest,"version_id":version}
 def update(fn,name,before,raw):
@@ -160,14 +191,15 @@ def main():
             live=package_sources(raw,name);candidate=candidate_sources(name)
             if a.operation=="rollback":
                 if sha(raw)!=a.expected_live_sha256:raise ValueError("rollback baseline mismatch")
-                target=s3.get_object(Bucket=BUCKET,Key=key(name,a.backup_sha256),VersionId=a.backup_version,ExpectedBucketOwner=ACCOUNT)["Body"].read(MAX+1)
+                target=s3.get_object(Bucket=BUCKET,Key=key(name,a.backup_sha256),VersionId=a.backup_version,ExpectedBucketOwner=ACCOUNT)["Body"].read(archive_limit(name)+1)
                 if sha(target)!=a.backup_sha256:raise ValueError("rollback target checksum")
                 package_sources(target,name)
             else:
-                if live==candidate:
+                if live==candidate and (name!=HAWKEYE or len(zipfile.ZipFile(io.BytesIO(raw)).namelist())>1):
                     print("UNCHANGED:",name);continue
                 if not known_package(name,live):raise ValueError("untracked live source: "+name)
                 target=build_package(name,candidate)
+                if name==HAWKEYE and package_sources(target,name)!=candidate:raise ValueError("Hawkeye package mismatch")
             if raw!=target:changes.append((name,c,raw,target))
         print("PLAN:",json.dumps([{"function":n,"before":sha(raw),"candidate":sha(target)} for n,c,raw,target in changes]))
         if a.operation=="verify":

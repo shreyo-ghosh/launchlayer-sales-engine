@@ -7,9 +7,14 @@ import time
 import urllib.request
 from datetime import datetime,timedelta,timezone
 from botocore.exceptions import ClientError
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 IST=timezone(timedelta(hours=5,minutes=30))
 TTL=45*86400
+MAX_PROOF_AGE_SECONDS=14*86400
+REVIEWER_ROLES=("technical_review","owner_approval","pepper_review","thor_final_review")
+TRUSTED_REVIEWER_KEYS={role:{} for role in REVIEWER_ROLES}
 PAGES={"LinkedIn":"linkedin-143744064","Instagram":"instagram-17841476097716229","YouTube":"youtube-UCOafZATka7QRig0GFKX9n6w"}
 LINKEDIN=PAGES["LinkedIn"]
 PEPPER_CHANNELS=("LinkedIn","Instagram","YouTube")
@@ -27,8 +32,129 @@ def digest(value):
 def valid_fp(value):
     return isinstance(value,str) and len(value)==64 and all(c in "0123456789abcdef" for c in value)
 
+def approval_signing_message(payload):
+    """Build canonical Ed25519 signing bytes for a reviewer approval proof."""
+    return b"HAWKEYE-APPROVAL-V1:"+json.dumps(payload,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")
 
-def normalize_native_payload(asset):
+# Enroll only by protected release after independent custody review. Never read
+# pins or public keys from an invocation, uploaded bundle or producer account.
+MANAGED_ENROLLMENT = {}
+
+def managed_only():
+    return os.environ.get("HAWKEYE_MANAGED_ONLY")=="true"
+
+def native_media_key(asset):
+    return "nickfury#autonomy#native-media-v1#"+asset["channel"]+"#"+asset["native_payload"]["video"]["sha256"]
+
+def require_managed_pair(rows):
+    if (len(rows)!=2 or {a["channel"] for a in rows}!={"Instagram","YouTube"}
+            or not all(a.get("managed_review") for a in rows)
+            or rows[0]["managed_review"]!=rows[1]["managed_review"]
+            or any(a["native_payload"]["video"]["sha256"]!=os.environ.get("HAWKEYE_MEDIA_SHA256") for a in rows)):
+        raise ValueError("expected one enrolled native pair")
+
+def managed_pair(record,now):
+    import managed_review as custody
+    w=custody.worker
+    if set(record)!={"bundle","proofs","slot","version"}:
+        raise ValueError("invalid managed record")
+    bundle,proofs=record["bundle"],record["proofs"]
+    slot,pin=record["slot"],custody.version(record["version"])
+    enrolled=MANAGED_ENROLLMENT.get(slot)
+    if not enrolled or enrolled["proofs"]!=custody.sha(proofs) or enrolled["version"]!=pin or enrolled["bundle"]!=custody.sha(bundle):
+        raise ValueError("unregistered managed review")
+    if set(bundle["candidates"])!=set(w.CHANNELS) or set(bundle["fingerprints"])!=set(w.CHANNELS):
+        raise ValueError("two native channels required")
+    votes=custody.verify(enrolled["keys"],slot,pin,bundle,proofs,w.ROLES,int(now.timestamp()),lambda_runtime=True)
+    rows=w.approved(bundle["packet"],bundle["candidates"],votes,{r:custody.sha(proofs[r]) for r in w.REVIEWERS})
+    for row in rows:
+        n=row["native_payload"]
+        earliest=min(p["message"]["issued"] for p in proofs.values())
+        due=datetime.fromisoformat(n["publish_at"])
+        if due.utcoffset() is None or not proofs["owner"]["message"]["issued"]<due.timestamp()<earliest+custody.TTL:
+            raise ValueError("managed slot outside approval lifetime")
+        if n["schema"]!=1 or any(n[k]!=rows[0]["native_payload"][k] for k in ("cover","video")):
+            raise ValueError("managed media mismatch")
+        row.update(managed_review=record,synthetic_media=True,synthetic_disclosure=n["synthetic_disclosure"])
+        for role in REVIEWER_ROLES:
+            del row[role]
+    return rows
+
+def verify_reviewer_proof(asset,role,*,expected_scope="native_campaign",now=None,trusted_keys=None):
+    """Independently verify an Ed25519 reviewer proof against the trusted enrolled key registry."""
+    if "managed_review" in asset:
+        if expected_scope!="native_campaign" or role not in REVIEWER_ROLES:
+            raise ValueError("managed scope mismatch")
+        rows=managed_pair(asset["managed_review"],now or datetime.now(IST))
+        if not any(digest(row)==digest(asset) for row in rows):
+            raise ValueError("managed asset substitution")
+        return asset["managed_review"]["proofs"][dict(zip(REVIEWER_ROLES,("iron_man","owner","pepper","thor")))[role]]
+    proof=asset.get(role)
+    if not isinstance(proof,dict):
+        raise ValueError(f"cryptographic approval proof required for {role}")
+    if "public_key" in proof or "trust_root" in proof:
+        raise ValueError("caller-supplied trust root forbidden")
+    fp=asset.get("fingerprint")
+    ch=asset.get("channel")
+    kind=asset.get("kind")
+    required={"schema","role","key_id","fingerprint","channel","kind","scope","rights_clear","issued_at","expires_at","ballot_digest","signature"}
+    if kind=="video" and "native_payload" in asset:
+        required|={"publish_at","media"}
+    if role=="thor_final_review" or kind=="video":
+        required|={"thor_score"}
+    if set(proof)!=required or proof.get("schema")!=1:
+        raise ValueError(f"invalid proof schema for {role}")
+    if proof.get("role")!=role:
+        raise ValueError(f"wrong reviewer role for {role}")
+    if proof.get("scope")!=expected_scope:
+        raise ValueError(f"wrong approval scope for {role}")
+    if proof.get("fingerprint")!=fp or proof.get("channel")!=ch or proof.get("kind")!=kind or proof.get("rights_clear") is not True:
+        raise ValueError(f"proof binding mismatch for {role}")
+    if not valid_fp(proof.get("ballot_digest")):
+        raise ValueError(f"invalid ballot digest for {role}")
+    if "native_payload" in asset and kind=="video":
+        n=asset["native_payload"]
+        expected_media={
+            "video_sha256":n["video"]["sha256"],"video_version_id":n["video"]["version_id"],"video_bytes":n["video"]["bytes"],
+            "cover_sha256":n["cover"]["sha256"],"cover_version_id":n["cover"]["version_id"],"cover_bytes":n["cover"]["bytes"],
+        }
+        if proof.get("publish_at")!=n["publish_at"] or proof.get("media")!=expected_media:
+            raise ValueError(f"proof media or slot mismatch for {role}")
+    if "thor_score" in required:
+        ts=asset.get("thor_score")
+        if type(ts) is not int or not 95<=ts<=100 or proof.get("thor_score")!=ts:
+            raise ValueError(f"proof thor_score mismatch for {role}")
+    ref_now=now if now is not None else datetime.now(IST)
+    try:
+        issued=datetime.fromisoformat(proof["issued_at"])
+        expires=datetime.fromisoformat(proof["expires_at"])
+    except (ValueError,TypeError):
+        raise ValueError(f"invalid proof timestamp for {role}")
+    if issued.utcoffset() is None or expires.utcoffset() is None:
+        raise ValueError(f"timezone required in proof timestamp for {role}")
+    if issued>ref_now or expires<=issued or (ref_now-issued).total_seconds()>MAX_PROOF_AGE_SECONDS or expires<=ref_now:
+        raise ValueError(f"stale or expired approval proof for {role}")
+    registry=TRUSTED_REVIEWER_KEYS if trusted_keys is None else trusted_keys
+    key_id=proof.get("key_id")
+    role_keys=registry.get(role,{}) if isinstance(registry,dict) else {}
+    pub_hex=role_keys.get(key_id) if isinstance(key_id,str) else None
+    if not isinstance(pub_hex,str) or len(pub_hex)!=64:
+        raise ValueError(f"untrusted reviewer key for {role}")
+    for other in REVIEWER_ROLES:
+        if other!=role and any(str(key).lower()==pub_hex.lower() for key in registry.get(other,{}).values()):
+            raise ValueError("reviewer keys must be role-distinct")
+    sig_hex=proof.get("signature")
+    if not isinstance(sig_hex,str) or len(sig_hex)!=128:
+        raise ValueError(f"invalid approval signature format for {role}")
+    canonical={k:v for k,v in proof.items() if k!="signature"}
+    try:
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(pub_hex)).verify(bytes.fromhex(sig_hex),approval_signing_message(canonical))
+    except (ValueError,InvalidSignature):
+        raise ValueError(f"invalid approval signature for {role}")
+    return dict(proof)
+
+
+def normalize_native_payload(asset,*,expected_scope="native_campaign",now=None,trusted_keys=None):
     """Keep only bounded, content-addressed metadata. No inline bytes or arbitrary URLs."""
     n=asset.get("native_payload")
     if n is None:
@@ -79,11 +205,10 @@ def normalize_native_payload(asset):
         raise ValueError("synthetic disclosure required")
     if digest({"channel":asset["channel"],"kind":"video","native_payload":n})!=asset["fingerprint"]:
         raise ValueError("native metadata not bound to approval fingerprint")
-    if asset.get("pepper_review")!=asset["fingerprint"]:
-        raise ValueError("Pepper review required")
+    verify_reviewer_proof(asset,"pepper_review",expected_scope=expected_scope,now=now,trusted_keys=trusted_keys)
     return n
 
-def validate_approved_assets(assets):
+def validate_approved_assets(assets,*,expected_scope="native_campaign",now=None,trusted_keys=None):
     if not isinstance(assets,list) or len(assets)>200:
         raise ValueError("invalid assets list")
     normalized=[];seen=set()
@@ -96,15 +221,18 @@ def validate_approved_assets(assets):
             raise ValueError("invalid asset fingerprint, channel or kind")
         if kind=="text" and ch!="LinkedIn":
             raise ValueError("text asset only allowed on LinkedIn")
-        if asset.get("rights_clear") is not True or asset.get("technical_review")!=fp or asset.get("owner_approval")!=fp:
-            raise ValueError("asset missing required review or rights bindings")
-        item={"fingerprint":fp,"channel":ch,"kind":kind,"rights_clear":True,"technical_review":fp,"owner_approval":fp}
+        if asset.get("rights_clear") is not True:
+            raise ValueError("asset missing required rights attestation")
+        tech_proof=verify_reviewer_proof(asset,"technical_review",expected_scope=expected_scope,now=now,trusted_keys=trusted_keys)
+        owner_proof=verify_reviewer_proof(asset,"owner_approval",expected_scope=expected_scope,now=now,trusted_keys=trusted_keys)
+        item={"fingerprint":fp,"channel":ch,"kind":kind,"rights_clear":True,"technical_review":tech_proof,"owner_approval":owner_proof}
         if isinstance(asset.get("approved_at"),str) and asset["approved_at"].strip():
             item["approved_at"]=asset["approved_at"].strip()[:40]
         if kind=="video":
             ts=asset.get("thor_score");opening=asset.get("thor_opening_review")
-            if asset.get("thor_final_review")!=fp or type(ts) is not int or not 95<=ts<=100:
+            if type(ts) is not int or not 95<=ts<=100:
                 raise ValueError("video asset requires THOR final score >=95")
+            thor_proof=verify_reviewer_proof(asset,"thor_final_review",expected_scope=expected_scope,now=now,trusted_keys=trusted_keys)
             if (not isinstance(opening,dict) or opening.get("fingerprint")!=fp
                 or opening.get("reviewer")!="THOR" or opening.get("stage")!="FINAL_MEDIA"
                 or opening.get("critical_defects") is not False):
@@ -114,13 +242,18 @@ def validate_approved_assets(assets):
                 or any(type(scores[k]) is not int or not 0<=scores[k]<=4 for k in HOOK_RUBRIC)
                 or sum(scores.values())<18):
                 raise ValueError("video asset requires THOR opening rubric >=18/20")
-            item["thor_final_review"]=fp
+            item["thor_final_review"]=thor_proof
             item["thor_score"]=ts
             item["thor_opening_review"]={"fingerprint":fp,"reviewer":"THOR","stage":"FINAL_MEDIA","critical_defects":False,"scores":{k:scores[k] for k in HOOK_RUBRIC}}
-        native=normalize_native_payload(asset)
+        native=normalize_native_payload(asset,expected_scope=expected_scope,now=now,trusted_keys=trusted_keys)
         if native is not None:
-            item.update(native_payload=native,pepper_review=fp,synthetic_media=True,synthetic_disclosure=native['synthetic_disclosure'])
+            pepper_proof=verify_reviewer_proof(asset,"pepper_review",expected_scope=expected_scope,now=now,trusted_keys=trusted_keys)
+            item.update(native_payload=native,pepper_review=pepper_proof,synthetic_media=True,synthetic_disclosure=native['synthetic_disclosure'])
             if native["schema"]==2:item["thor_experiment_review"]=asset["thor_experiment_review"]
+        if "managed_review" in asset:
+            item["managed_review"]=asset["managed_review"]
+            for role in REVIEWER_ROLES:
+                del item[role]
         seen.add(fp)
         normalized.append(item)
     return normalized
@@ -201,7 +334,7 @@ def save_used_fingerprint(table,channel,fp,now):
 def sync_approved_assets(table,day,now,assets,assets_sha256):
     if digest(assets)!=assets_sha256:
         raise ValueError("assets digest mismatch")
-    normalized=validate_approved_assets(assets)
+    normalized=validate_approved_assets(assets,expected_scope="approved_assets",now=now)
     if len(json.dumps(normalized,ensure_ascii=False).encode())>160000:
         raise ValueError("approved assets capacity exceeded")
     used,urev=load_used_assets(table,now)
@@ -237,7 +370,7 @@ def reserve_asset(table,day,now,channel,fp):
     arow=table.get_item(Key={"pk":APPROVED_ASSETS_KEY},ConsistentRead=True).get("Item",{})
     adata=json.loads(arow.get("data","{}"))
     try:
-        assets=validate_approved_assets(adata.get("assets")) if adata.get("schema")==1 else []
+        assets=validate_approved_assets(adata.get("assets"),expected_scope="approved_assets",now=now) if adata.get("schema")==1 else []
     except ValueError:
         assets=[]
     asset=next((a for a in assets if a["channel"]==channel and a["fingerprint"]==fp),None)
@@ -574,42 +707,26 @@ def handler(event,context):
     if not isinstance(event,dict) or event.get("day") not in days:
         return {"status":"REJECTED"}
     action=event.get("action")
+    if managed_only() and action not in ("hawkeye_native_campaign_status","hawkeye_stage_approved_reserve",
+                                        "hawkeye_record_budget","hawkeye_auto_publish","hawkeye_community_auth_status"):
+        return {"status":"REJECTED","publication_authorized":False}
     if action=="hawkeye_community_auth_status":
         if set(event)!={"action","day"}:
             return {"status":"REJECTED","publication_authorized":False}
         return community_auth_status(boto3.client("ssm"))
+    if action in ("hawkeye_ingest_managed_pair","hawkeye_ingest_reviewed_native","hawkeye_stage_native_campaign","hawkeye_sync_approved_assets"):
+        return {"status":"REJECTED","reason":"restricted_to_intake_entrypoint","publication_authorized":False}
     table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
     if action=="hawkeye_native_campaign_status" and set(event)=={"action","day"}:
         try:
             return native_campaign_status(table,now)
         except Exception as exc:
             return {"status":"UNAVAILABLE","reason":type(exc).__name__,"publication_authorized":False}
-    if action=="hawkeye_ingest_reviewed_native" and set(event)=={"action","day","assets","assets_sha256"}:
-        try:
-            return ingest_reviewed_native(table,event["day"],now,event["assets"],event["assets_sha256"],boto3.client("s3"))
-        except Exception as exc:
-            return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
     if action=="hawkeye_stage_approved_reserve" and set(event)=={"action","day"}:
         try:
             return stage_approved_reserve(table,event["day"],now)
         except Exception as exc:
             return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
-    if action=="hawkeye_stage_native_campaign":
-        if set(event)!={"action","day","assets","assets_sha256"}:
-            return {"status":"REJECTED"}
-        try:
-            return stage_native_campaign(table,event["day"],now,event["assets"],event["assets_sha256"])
-        except Exception as exc:
-            return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
-    if action=="hawkeye_sync_approved_assets":
-        if set(event)!={"action","day","assets","assets_sha256"}:
-            return {"status":"REJECTED"}
-        try:
-            result=sync_approved_assets(table,event["day"],now,event["assets"],event["assets_sha256"])
-        except Exception as exc:
-            result={"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
-        print(json.dumps({"status":result.get("status"),"action":action}))
-        return result
     if action=="hawkeye_record_budget":
         if set(event)!={"action","day","budget_ok","source","spend_note","observed_at"}:
             return {"status":"REJECTED"}
@@ -675,13 +792,49 @@ NATIVE_BUCKET="launchlayer-sales-dev-197517025619-ap-south-1"
 NATIVE_ACCOUNT="197517025619"
 NATIVE_PREFIX="hawkeye-campaign/"
 
+def intake_handler(event,context):
+    """Restricted intake only. Staging belongs to the budget-gated publisher."""
+    import boto3
+    now=datetime.now(IST)
+    today=now.astimezone(IST).date()
+    if not isinstance(event,dict) or event.get("day")!=today.isoformat():
+        return {"status":"REJECTED","publication_authorized":False}
+    action=event.get("action")
+    table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
+    if managed_only() and action!="hawkeye_ingest_managed_pair":
+        return {"status":"REJECTED","publication_authorized":False}
+    if action=="hawkeye_ingest_managed_pair" and set(event)=={"action","day","record"}:
+        try:
+            if not native_budget_ok(table,now):
+                raise ValueError("fresh budget required")
+            rows=managed_pair(event["record"],now)
+            if managed_only():require_managed_pair(rows)
+            return ingest_reviewed_native(table,event["day"],now,rows,digest(rows),boto3.client("s3"))
+        except Exception as exc:
+            return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
+    if action=="hawkeye_ingest_reviewed_native" and set(event)=={"action","day","assets","assets_sha256"}:
+        try:
+            if not native_budget_ok(table,now) or any("managed_review" in a for a in event["assets"]):
+                raise ValueError("restricted intake")
+            return ingest_reviewed_native(table,event["day"],now,event["assets"],event["assets_sha256"],boto3.client("s3"))
+        except Exception as exc:
+            return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
+    if action=="hawkeye_sync_approved_assets" and set(event)=={"action","day","assets","assets_sha256"}:
+        try:
+            return sync_approved_assets(table,event["day"],now,event["assets"],event["assets_sha256"])
+        except Exception as exc:
+            return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
+    return {"status":"REJECTED","publication_authorized":False}
+
 def stage_native_campaign(table,day,now,assets,assets_sha256):
     if digest(assets)!=assets_sha256:
         raise ValueError("campaign digest mismatch")
-    rows=validate_approved_assets(assets)
+    rows=validate_approved_assets(assets,now=now)
     if not rows or len(rows)>40 or any("native_payload" not in a for a in rows):
         raise ValueError("only fully reviewed native campaign assets")
     slots={(a["channel"],datetime.fromisoformat(a["native_payload"]["publish_at"]).astimezone(IST).date()) for a in rows}
+    if len({(a["channel"],a["native_payload"]["video"]["sha256"]) for a in rows})!=len(rows):
+        raise ValueError("duplicate native video in campaign")
     if len(slots)!=len(rows):
         raise ValueError("one campaign asset per channel per day")
     times=[datetime.fromisoformat(a["native_payload"]["publish_at"]) for a in rows]
@@ -703,14 +856,27 @@ def stage_native_campaign(table,day,now,assets,assets_sha256):
                    ConditionExpression="attribute_not_exists(pk)")
     return {"status":"STAGED","count":len(rows),"assets_sha256":data["assets_sha256"],"publication_authorized":False}
 
-def load_reviewed_native_intake(table):
+def checked_ledger(rows,now):
+    """Elapsed slots are evidence only. Verify at due time once delivery is closed."""
+    if not isinstance(rows,list) or len(rows)>200:
+        raise ValueError("invalid ledger")
+    result=[]
+    for row in rows:
+        due=datetime.fromisoformat(row["native_payload"]["publish_at"]) if "native_payload" in row else now
+        clock=due if now>=due+timedelta(minutes=30) else now
+        result.extend(validate_approved_assets([row],now=clock))
+    if len({a["fingerprint"] for a in result})!=len(result):
+        raise ValueError("duplicate ledger fingerprint")
+    return result
+
+def load_reviewed_native_intake(table,now):
     row=table.get_item(Key={"pk":NATIVE_INTAKE_KEY},ConsistentRead=True).get("Item",{})
     if not row:
         return row,[]
     data=json.loads(row["data"])
     if data.get("schema")!=1 or data.get("kind")!="reviewed_native_intake" or not isinstance(data.get("assets"),list):
         raise ValueError("invalid native intake")
-    assets=validate_approved_assets(data["assets"])
+    assets=checked_ledger(data["assets"],now)
     if any("native_payload" not in a for a in assets) or digest(assets)!=data.get("assets_sha256"):
         raise ValueError("native intake integrity failed")
     return row,assets
@@ -719,10 +885,13 @@ def ingest_reviewed_native(table,day,now,assets,assets_sha256,s3):
     """Register a bounded, independently reviewed private native pair. Never publish."""
     if digest(assets)!=assets_sha256 or not isinstance(assets,list) or not 1<=len(assets)<=2:
         raise ValueError("invalid native intake batch")
-    rows=validate_approved_assets(assets)
+    if any("managed_review" in a for a in assets):
+        if assets!=managed_pair(assets[0]["managed_review"],now):
+            raise ValueError("complete managed pair required")
+    rows=validate_approved_assets(assets,now=now)
     if any("native_payload" not in a for a in rows):
         raise ValueError("native payload required")
-    row,existing=load_reviewed_native_intake(table)
+    row,existing=load_reviewed_native_intake(table,now)
     by_fp={a["fingerprint"]:a for a in existing}
     # Reconcile legacy approved records and the immutable active campaign by
     # exact content identity. Never create alternate fingerprints for an
@@ -735,7 +904,7 @@ def ingest_reviewed_native(table,day,now,assets,assets_sha256,s3):
             if data.get("schema")!=1 or not isinstance(data.get("assets"),list):
                 raise ValueError("invalid prior native reserve")
             if any(isinstance(a,dict) and "native_payload" in a for a in data["assets"]):
-                checked=validate_approved_assets(data["assets"])
+                checked=checked_ledger(data["assets"],now)
                 if digest(checked)!=data.get("assets_sha256"):
                     raise ValueError("prior native reserve integrity failed")
                 prior_native.extend(a for a in checked if "native_payload" in a)
@@ -756,8 +925,11 @@ def ingest_reviewed_native(table,day,now,assets,assets_sha256,s3):
         receipt=table.get_item(Key={"pk":f"nickfury#autonomy#published-fp-v1#{fp}"},ConsistentRead=True).get("Item",{})
         if receipt and receipt.get("status")!="RELEASED":
             raise ValueError("native publication reconciliation required")
+        if managed_only() and table.get_item(Key={"pk":native_media_key(a)},ConsistentRead=True).get("Item"):
+            raise ValueError("prior native media claim requires reconciliation")
         additions.append(a)
     combined=existing+additions
+    if managed_only():require_managed_pair(combined)
     slots=[(a["channel"],datetime.fromisoformat(a["native_payload"]["publish_at"]).astimezone(IST).date()) for a in combined]
     prior_slots={(a["channel"],datetime.fromisoformat(a["native_payload"]["publish_at"]).astimezone(IST).date()) for a in prior_native}
     new_slots={(a["channel"],datetime.fromisoformat(a["native_payload"]["publish_at"]).astimezone(IST).date()) for a in additions}
@@ -792,12 +964,12 @@ def stage_approved_reserve(table,day,now):
     prior=[]
     if current:
         prior_data=json.loads(current["data"])
-        prior=validate_approved_assets(prior_data["assets"])
+        prior=checked_ledger(prior_data["assets"],now)
         if (prior_data.get("schema")!=1 or not 1<=len(prior)<=40
                 or any("native_payload" not in a for a in prior)
                 or digest(prior)!=prior_data.get("assets_sha256")):
             raise ValueError("campaign integrity failed")
-    _,intake=load_reviewed_native_intake(table)
+    _,intake=load_reviewed_native_intake(table,now)
     row=table.get_item(Key={"pk":APPROVED_ASSETS_KEY},ConsistentRead=True).get("Item",{})
     native=[]
     if row:
@@ -805,7 +977,7 @@ def stage_approved_reserve(table,day,now):
         if data.get("schema")!=1 or not isinstance(data.get("assets"),list):
             raise ValueError("invalid reserve")
         if any(isinstance(a,dict) and "native_payload" in a for a in data["assets"]):
-            normalized=validate_approved_assets(data["assets"])
+            normalized=checked_ledger(data["assets"],now)
             if data.get("kind")!="approved_assets" or data.get("assets_sha256")!=digest(normalized):
                 raise ValueError("reserve integrity failed")
             native=[a for a in normalized if "native_payload" in a]
@@ -830,12 +1002,17 @@ def stage_approved_reserve(table,day,now):
             return {**result,"status":"NO_APPROVED_NATIVE_ASSETS"}
         return {**result,"status":"NO_FUTURE_APPROVED_NATIVE_ASSETS","elapsed":elapsed}
     combined=prior+future
+    if managed_only():require_managed_pair(combined)
     media_ids=[(a["channel"],a["native_payload"]["video"]["sha256"]) for a in combined]
     if len(set(media_ids))!=len(media_ids):
         raise ValueError("duplicate native video in campaign")
     if not native_budget_ok(table,now):
         return {**result,"status":"BLOCKED","reason":"fresh verified budget required"}
     if not current:
+        for a in future:
+            receipt=table.get_item(Key={"pk":"nickfury#autonomy#published-fp-v1#"+a["fingerprint"]},ConsistentRead=True).get("Item",{})
+            if receipt and receipt.get("status")!="RELEASED":
+                raise ValueError("native publication reconciliation required")
         staged=stage_native_campaign(table,day,now,future,digest(future))
         return {**staged,"elapsed":elapsed}
 
@@ -874,7 +1051,7 @@ def native_campaign_assets(table,now):
     if not row:
         return None
     data=json.loads(row["data"])
-    assets=validate_approved_assets(data["assets"])
+    assets=checked_ledger(data["assets"],now)
     if data.get("schema")!=1 or digest(assets)!=data.get("assets_sha256") or not assets:
         raise ValueError("campaign integrity failed")
     days=[datetime.fromisoformat(a["native_payload"]["publish_at"]).astimezone(IST).date() for a in assets]
@@ -892,7 +1069,7 @@ def native_campaign_status(table,now):
     if not row:
         return {"status":"NOT_STAGED","budget_fresh":native_budget_ok(table,now),"publication_authorized":False}
     data=json.loads(row["data"])
-    assets=validate_approved_assets(data["assets"])
+    assets=checked_ledger(data["assets"],now)
     if data.get("schema")!=1 or digest(assets)!=data.get("assets_sha256") or not 1<=len(assets)<=40:
         raise ValueError("campaign integrity failed")
     slots=[]; counts={}
@@ -955,7 +1132,16 @@ def native_budget_ok(table,now):
     try:
         r=table.get_item(Key={"pk":BUDGET_CHECK_KEY},ConsistentRead=True).get("Item",{})
         d=json.loads(r["data"]); obs=datetime.fromisoformat(d["observed_at"])
-        return d.get("schema")==1 and d.get("kind")=="budget_check" and d.get("budget_ok") is True and timedelta(0)<=now-obs<=timedelta(hours=24)
+        if (d.get("schema")!=1 or d.get("kind")!="budget_check" or d.get("budget_ok") is not True
+                or d.get("source")!="AWS Budgets DescribeBudget" or not timedelta(0)<=now-obs<=timedelta(hours=24)):
+            return False
+        from decimal import Decimal
+        evidence=re.fullmatch(r"USD actual=([0-9]+(?:\.[0-9]+)?); limit=([0-9]+(?:\.[0-9]+)?); forecast=([0-9]+(?:\.[0-9]+)?)",d["spend_note"])
+        if not evidence:
+            return False
+        spent,cap,forecast=map(Decimal,evidence.groups())
+        # Existing USD 2.50 cap, with an all-in planning ceiling of INR 120/USD.
+        return spent<cap and forecast<=cap and cap*120<=300
     except (KeyError,TypeError,ValueError):
         return False
 
@@ -963,7 +1149,8 @@ def native_object(s3,ref,extension):
     key=NATIVE_PREFIX+ref["sha256"]+extension
     args={"Bucket":NATIVE_BUCKET,"Key":key,"VersionId":ref["version_id"]}
     obj=s3.get_object(**args,ExpectedBucketOwner=NATIVE_ACCOUNT)
-    if obj.get("ContentLength")!=ref["bytes"]:
+    if obj.get("VersionId")!=ref["version_id"] or obj.get("ContentLength")!=ref["bytes"]:
+        obj["Body"].close()
         raise ValueError("native media size mismatch")
     body=obj["Body"]
     try:
@@ -974,9 +1161,9 @@ def native_object(s3,ref,extension):
         raise ValueError("native media hash mismatch")
     return raw,args
 
-def hydrate_native_asset(asset,s3):
+def hydrate_native_asset(asset,s3,now=None):
     import base64
-    n=normalize_native_payload(asset)
+    n=normalize_native_payload(asset,now=now)
     video,video_args=native_object(s3,n["video"],".mp4")
     cover,cover_args=native_object(s3,n["cover"],".jpg")
     if not cover.startswith(b"\xff\xd8"):
@@ -1093,14 +1280,19 @@ def community_auth_status(ssm,http_fn=_official_http):
         return status("PROVIDER_AUTH_CHECK_UNAVAILABLE")
 
 
-def _asset_eligible(asset,channel):
+def _asset_eligible(asset,channel,now=None,expected_scope="native_campaign"):
     fp=asset.get("fingerprint")
     if not isinstance(fp,str) or len(fp)!=64 or any(c not in "0123456789abcdef" for c in fp):
         return False,"invalid_fingerprint"
     if asset.get("channel")!=channel or asset.get("rights_clear") is not True:
         return False,"missing_rights_or_channel"
-    if asset.get("technical_review")!=fp or asset.get("owner_approval")!=fp:
-        return False,"missing_review_or_approval"
+    try:
+        verify_reviewer_proof(asset,"technical_review",expected_scope=expected_scope,now=now)
+        verify_reviewer_proof(asset,"owner_approval",expected_scope=expected_scope,now=now)
+        if "native_payload" in asset:
+            verify_reviewer_proof(asset,"pepper_review",expected_scope=expected_scope,now=now)
+    except ValueError:
+        return False,"missing_or_invalid_cryptographic_approval"
     synth=asset.get("synthetic_media")
     if synth is True:
         disc=asset.get("synthetic_disclosure")
@@ -1113,7 +1305,11 @@ def _asset_eligible(asset,channel):
         return False,"SYNTHETIC_DISCLOSURE_REQUIRED"
     kind=asset.get("kind")
     if kind=="video":
-        if asset.get("thor_final_review")!=fp or type(asset.get("thor_score")) is not int or not 95<=asset["thor_score"]<=100:
+        if type(asset.get("thor_score")) is not int or not 95<=asset["thor_score"]<=100:
+            return False,"thor_final_review_required"
+        try:
+            verify_reviewer_proof(asset,"thor_final_review",expected_scope=expected_scope,now=now)
+        except ValueError:
             return False,"thor_final_review_required"
         opening=asset.get("thor_opening_review")
         if (not isinstance(opening,dict) or opening.get("fingerprint")!=fp or opening.get("reviewer")!="THOR"
@@ -1406,12 +1602,13 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
         print(json.dumps({"action":"native_reserve_staging","status":"BLOCKED","reason":type(exc).__name__}))
     try:
         campaign=native_campaign_assets(table,now)
+        if managed_only():require_managed_pair(campaign or [])
     except Exception:
         return {"status":"BLOCKED","reason":"native campaign ledger invalid","published":0,"channels":{}}
     # Reconcile pending LinkedIn delivery first; uncertain channels stay isolated.
     li_row=table.get_item(Key={"pk":delivery_key(day)},ConsistentRead=True).get("Item") or {}
     linkedin_reconciliation_failed=False
-    if li_row.get("status")=="SUBMITTED":
+    if not campaign and li_row.get("status")=="SUBMITTED":
         try:
             api=publora_api or provider(ssm)
             reconcile(table,day,now,api)
@@ -1426,6 +1623,8 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
     http_fn=http_request or _official_http
     sleep=sleep or time.sleep
     for channel in ("LinkedIn","Instagram","YouTube"):
+        if campaign and channel=="LinkedIn":
+            continue
         if channel=="LinkedIn" and linkedin_reconciliation_failed:
             continue
         ch_cfg=config.get("social",{}).get("channels",{}).get(channel,{})
@@ -1441,6 +1640,10 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
             ch_state={"status":"PUBLISHED"}
         if ch_state.get("status") in ("SUBMITTED","UNCERTAIN"):
             results[channel]={"status":"RECONCILIATION_REQUIRED","reason":"uncertain prior delivery"};continue
+        if managed_only() and ch_state.get("status")=="CONTAINER_PENDING" and not any(
+                a["channel"]==channel and a["fingerprint"]==ch_state.get("fingerprint")
+                and a["native_payload"]["publish_at"]==ch_state.get("publish_at") for a in campaign):
+            results[channel]={"status":"RECONCILIATION_REQUIRED"};continue
         if channel=="Instagram" and ch_state.get("status")=="CONTAINER_PENDING":
             results[channel]=_resume_instagram(table,ssm,day,now,ch_state,http_fn,sleep)
             if results[channel].get("status")=="PUBLISHED":published+=1
@@ -1457,7 +1660,7 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
             fp=asset.get("fingerprint","")
             if fp and (fp in used_assets.get(channel,()) or (table.get_item(Key={"pk":f"nickfury#autonomy#published-fp-v1#{fp}"},ConsistentRead=True).get("Item") or {"status":"RELEASED"}).get("status")!="RELEASED"):
                 continue
-            ok,why=_asset_eligible(asset,channel)
+            ok,why=_asset_eligible(asset,channel,now=now,expected_scope="native_campaign" if candidates is campaign else "approved_assets")
             if ok:chosen=asset;break
             reject_reasons.append(why)
         if not chosen:
@@ -1473,7 +1676,7 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
                 if s3 is None:
                     import boto3
                     s3=boto3.client("s3",region_name="ap-south-1")
-                chosen=hydrate_native_asset(chosen,s3)
+                chosen=hydrate_native_asset(chosen,s3,now)
             except Exception as exc:
                 results[channel]={"status":"MISSING_MEDIA","reason":type(exc).__name__}
                 continue
@@ -1527,6 +1730,15 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
             table.put_item(Item={"pk":fp_pk,"status":"RESERVED","channel":channel,"day":day,"expires":int(now.timestamp())+TTL},**lock)
         except ClientError:
             results[channel]={"status":"ALREADY_RESERVED"};continue
+        if managed_only():
+            # Durable per-channel media fence survives the expiring slot ledger.
+            # Any ambiguous write freezes this channel before provider submission.
+            try:
+                table.put_item(Item={"pk":native_media_key(chosen),"fingerprint":fp,"day":day},
+                               ConditionExpression="attribute_not_exists(pk)")
+            except Exception:
+                results[channel]={"status":"RECONCILIATION_REQUIRED","reason":"native media claim unconfirmed"}
+                continue
         if channel!="Instagram":
             try:
                 save_used_fingerprint(table,channel,fp,now)

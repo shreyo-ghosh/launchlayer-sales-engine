@@ -29,7 +29,7 @@ class ScheduleTests(unittest.TestCase):
 class CampaignObservationTests(unittest.TestCase):
     def staged(self):
         t=Table(); a=asset()
-        h.stage_native_campaign(t,NOW.date().isoformat(),NOW-timedelta(hours=2),[a],h.digest([a]))
+        h.stage_native_campaign(t,NOW.date().isoformat(),NOW-timedelta(minutes=30),[a],h.digest([a]))
         return t,a
 
     def test_not_staged_and_elapsed_do_not_write(self):
