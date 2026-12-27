@@ -7,9 +7,14 @@ import time
 import urllib.request
 from datetime import datetime,timedelta,timezone
 from botocore.exceptions import ClientError
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 IST=timezone(timedelta(hours=5,minutes=30))
 TTL=45*86400
+MAX_PROOF_AGE_SECONDS=14*86400
+REVIEWER_ROLES=("technical_review","owner_approval","pepper_review","thor_final_review")
+TRUSTED_REVIEWER_KEYS={role:{} for role in REVIEWER_ROLES}
 PAGES={"LinkedIn":"linkedin-143744064","Instagram":"instagram-17841476097716229","YouTube":"youtube-UCOafZATka7QRig0GFKX9n6w"}
 LINKEDIN=PAGES["LinkedIn"]
 PEPPER_CHANNELS=("LinkedIn","Instagram","YouTube")
@@ -27,8 +32,75 @@ def digest(value):
 def valid_fp(value):
     return isinstance(value,str) and len(value)==64 and all(c in "0123456789abcdef" for c in value)
 
+def approval_signing_message(payload):
+    """Build canonical Ed25519 signing bytes for a reviewer approval proof."""
+    return b"HAWKEYE-APPROVAL-V1:"+json.dumps(payload,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")
 
-def normalize_native_payload(asset):
+def verify_reviewer_proof(asset,role,*,expected_scope="native_campaign",now=None,trusted_keys=None):
+    """Independently verify an Ed25519 reviewer proof against the trusted enrolled key registry."""
+    proof=asset.get(role)
+    if not isinstance(proof,dict):
+        raise ValueError(f"cryptographic approval proof required for {role}")
+    if "public_key" in proof or "trust_root" in proof:
+        raise ValueError("caller-supplied trust root forbidden")
+    fp=asset.get("fingerprint")
+    ch=asset.get("channel")
+    kind=asset.get("kind")
+    required={"schema","role","key_id","fingerprint","channel","kind","scope","rights_clear","issued_at","expires_at","ballot_digest","signature"}
+    if kind=="video" and "native_payload" in asset:
+        required|={"publish_at","media"}
+    if role=="thor_final_review" or kind=="video":
+        required|={"thor_score"}
+    if set(proof)!=required or proof.get("schema")!=1:
+        raise ValueError(f"invalid proof schema for {role}")
+    if proof.get("role")!=role:
+        raise ValueError(f"wrong reviewer role for {role}")
+    if proof.get("scope")!=expected_scope:
+        raise ValueError(f"wrong approval scope for {role}")
+    if proof.get("fingerprint")!=fp or proof.get("channel")!=ch or proof.get("kind")!=kind or proof.get("rights_clear") is not True:
+        raise ValueError(f"proof binding mismatch for {role}")
+    if not valid_fp(proof.get("ballot_digest")):
+        raise ValueError(f"invalid ballot digest for {role}")
+    if "native_payload" in asset and kind=="video":
+        n=asset["native_payload"]
+        expected_media={
+            "video_sha256":n["video"]["sha256"],"video_version_id":n["video"]["version_id"],"video_bytes":n["video"]["bytes"],
+            "cover_sha256":n["cover"]["sha256"],"cover_version_id":n["cover"]["version_id"],"cover_bytes":n["cover"]["bytes"],
+        }
+        if proof.get("publish_at")!=n["publish_at"] or proof.get("media")!=expected_media:
+            raise ValueError(f"proof media or slot mismatch for {role}")
+    if "thor_score" in required:
+        ts=asset.get("thor_score")
+        if type(ts) is not int or not 95<=ts<=100 or proof.get("thor_score")!=ts:
+            raise ValueError(f"proof thor_score mismatch for {role}")
+    ref_now=now if now is not None else datetime.now(IST)
+    try:
+        issued=datetime.fromisoformat(proof["issued_at"])
+        expires=datetime.fromisoformat(proof["expires_at"])
+    except (ValueError,TypeError):
+        raise ValueError(f"invalid proof timestamp for {role}")
+    if issued.utcoffset() is None or expires.utcoffset() is None:
+        raise ValueError(f"timezone required in proof timestamp for {role}")
+    if issued>ref_now+timedelta(seconds=60) or (ref_now-issued).total_seconds()>MAX_PROOF_AGE_SECONDS or expires<=ref_now:
+        raise ValueError(f"stale or expired approval proof for {role}")
+    registry=TRUSTED_REVIEWER_KEYS if trusted_keys is None else trusted_keys
+    key_id=proof.get("key_id")
+    role_keys=registry.get(role,{}) if isinstance(registry,dict) else {}
+    pub_hex=role_keys.get(key_id) if isinstance(key_id,str) else None
+    if not isinstance(pub_hex,str) or len(pub_hex)!=64:
+        raise ValueError(f"untrusted reviewer key for {role}")
+    sig_hex=proof.get("signature")
+    if not isinstance(sig_hex,str) or len(sig_hex)!=128:
+        raise ValueError(f"invalid approval signature format for {role}")
+    canonical={k:v for k,v in proof.items() if k!="signature"}
+    try:
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(pub_hex)).verify(bytes.fromhex(sig_hex),approval_signing_message(canonical))
+    except (ValueError,InvalidSignature):
+        raise ValueError(f"invalid approval signature for {role}")
+    return dict(proof)
+
+
+def normalize_native_payload(asset,*,expected_scope="native_campaign",now=None,trusted_keys=None):
     """Keep only bounded, content-addressed metadata. No inline bytes or arbitrary URLs."""
     n=asset.get("native_payload")
     if n is None:
@@ -79,11 +151,10 @@ def normalize_native_payload(asset):
         raise ValueError("synthetic disclosure required")
     if digest({"channel":asset["channel"],"kind":"video","native_payload":n})!=asset["fingerprint"]:
         raise ValueError("native metadata not bound to approval fingerprint")
-    if asset.get("pepper_review")!=asset["fingerprint"]:
-        raise ValueError("Pepper review required")
+    verify_reviewer_proof(asset,"pepper_review",expected_scope=expected_scope,now=now,trusted_keys=trusted_keys)
     return n
 
-def validate_approved_assets(assets):
+def validate_approved_assets(assets,*,expected_scope="native_campaign",now=None,trusted_keys=None):
     if not isinstance(assets,list) or len(assets)>200:
         raise ValueError("invalid assets list")
     normalized=[];seen=set()
@@ -96,15 +167,18 @@ def validate_approved_assets(assets):
             raise ValueError("invalid asset fingerprint, channel or kind")
         if kind=="text" and ch!="LinkedIn":
             raise ValueError("text asset only allowed on LinkedIn")
-        if asset.get("rights_clear") is not True or asset.get("technical_review")!=fp or asset.get("owner_approval")!=fp:
-            raise ValueError("asset missing required review or rights bindings")
-        item={"fingerprint":fp,"channel":ch,"kind":kind,"rights_clear":True,"technical_review":fp,"owner_approval":fp}
+        if asset.get("rights_clear") is not True:
+            raise ValueError("asset missing required rights attestation")
+        tech_proof=verify_reviewer_proof(asset,"technical_review",expected_scope=expected_scope,now=now,trusted_keys=trusted_keys)
+        owner_proof=verify_reviewer_proof(asset,"owner_approval",expected_scope=expected_scope,now=now,trusted_keys=trusted_keys)
+        item={"fingerprint":fp,"channel":ch,"kind":kind,"rights_clear":True,"technical_review":tech_proof,"owner_approval":owner_proof}
         if isinstance(asset.get("approved_at"),str) and asset["approved_at"].strip():
             item["approved_at"]=asset["approved_at"].strip()[:40]
         if kind=="video":
             ts=asset.get("thor_score");opening=asset.get("thor_opening_review")
-            if asset.get("thor_final_review")!=fp or type(ts) is not int or not 95<=ts<=100:
+            if type(ts) is not int or not 95<=ts<=100:
                 raise ValueError("video asset requires THOR final score >=95")
+            thor_proof=verify_reviewer_proof(asset,"thor_final_review",expected_scope=expected_scope,now=now,trusted_keys=trusted_keys)
             if (not isinstance(opening,dict) or opening.get("fingerprint")!=fp
                 or opening.get("reviewer")!="THOR" or opening.get("stage")!="FINAL_MEDIA"
                 or opening.get("critical_defects") is not False):
@@ -114,12 +188,13 @@ def validate_approved_assets(assets):
                 or any(type(scores[k]) is not int or not 0<=scores[k]<=4 for k in HOOK_RUBRIC)
                 or sum(scores.values())<18):
                 raise ValueError("video asset requires THOR opening rubric >=18/20")
-            item["thor_final_review"]=fp
+            item["thor_final_review"]=thor_proof
             item["thor_score"]=ts
             item["thor_opening_review"]={"fingerprint":fp,"reviewer":"THOR","stage":"FINAL_MEDIA","critical_defects":False,"scores":{k:scores[k] for k in HOOK_RUBRIC}}
-        native=normalize_native_payload(asset)
+        native=normalize_native_payload(asset,expected_scope=expected_scope,now=now,trusted_keys=trusted_keys)
         if native is not None:
-            item.update(native_payload=native,pepper_review=fp,synthetic_media=True,synthetic_disclosure=native['synthetic_disclosure'])
+            pepper_proof=verify_reviewer_proof(asset,"pepper_review",expected_scope=expected_scope,now=now,trusted_keys=trusted_keys)
+            item.update(native_payload=native,pepper_review=pepper_proof,synthetic_media=True,synthetic_disclosure=native['synthetic_disclosure'])
             if native["schema"]==2:item["thor_experiment_review"]=asset["thor_experiment_review"]
         seen.add(fp)
         normalized.append(item)
@@ -201,7 +276,7 @@ def save_used_fingerprint(table,channel,fp,now):
 def sync_approved_assets(table,day,now,assets,assets_sha256):
     if digest(assets)!=assets_sha256:
         raise ValueError("assets digest mismatch")
-    normalized=validate_approved_assets(assets)
+    normalized=validate_approved_assets(assets,expected_scope="approved_assets",now=now)
     if len(json.dumps(normalized,ensure_ascii=False).encode())>160000:
         raise ValueError("approved assets capacity exceeded")
     used,urev=load_used_assets(table,now)
@@ -578,17 +653,14 @@ def handler(event,context):
         if set(event)!={"action","day"}:
             return {"status":"REJECTED","publication_authorized":False}
         return community_auth_status(boto3.client("ssm"))
+    if action in ("hawkeye_ingest_reviewed_native","hawkeye_stage_native_campaign","hawkeye_sync_approved_assets"):
+        return {"status":"REJECTED","reason":"restricted_to_intake_entrypoint","publication_authorized":False}
     table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
     if action=="hawkeye_native_campaign_status" and set(event)=={"action","day"}:
         try:
             return native_campaign_status(table,now)
         except Exception as exc:
             return {"status":"UNAVAILABLE","reason":type(exc).__name__,"publication_authorized":False}
-    if action=="hawkeye_ingest_reviewed_native" and set(event)=={"action","day","assets","assets_sha256"}:
-        try:
-            return ingest_reviewed_native(table,event["day"],now,event["assets"],event["assets_sha256"],boto3.client("s3"))
-        except Exception as exc:
-            return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
     if action=="hawkeye_stage_approved_reserve" and set(event)=={"action","day"}:
         try:
             return stage_approved_reserve(table,event["day"],now)
@@ -674,6 +746,32 @@ NATIVE_INTAKE_KEY="nickfury#delivery#native-reviewed-intake-v1"
 NATIVE_BUCKET="launchlayer-sales-dev-197517025619-ap-south-1"
 NATIVE_ACCOUNT="197517025619"
 NATIVE_PREFIX="hawkeye-campaign/"
+
+def intake_handler(event,context):
+    """Restricted entry point for cryptographically signed asset intake and staging only."""
+    import boto3
+    now=datetime.now(IST)
+    today=now.astimezone(IST).date()
+    if not isinstance(event,dict) or event.get("day")!=today.isoformat():
+        return {"status":"REJECTED","publication_authorized":False}
+    action=event.get("action")
+    table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
+    if action=="hawkeye_ingest_reviewed_native" and set(event)=={"action","day","assets","assets_sha256"}:
+        try:
+            return ingest_reviewed_native(table,event["day"],now,event["assets"],event["assets_sha256"],boto3.client("s3"))
+        except Exception as exc:
+            return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
+    if action=="hawkeye_stage_native_campaign" and set(event)=={"action","day","assets","assets_sha256"}:
+        try:
+            return stage_native_campaign(table,event["day"],now,event["assets"],event["assets_sha256"])
+        except Exception as exc:
+            return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
+    if action=="hawkeye_sync_approved_assets" and set(event)=={"action","day","assets","assets_sha256"}:
+        try:
+            return sync_approved_assets(table,event["day"],now,event["assets"],event["assets_sha256"])
+        except Exception as exc:
+            return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
+    return {"status":"REJECTED","publication_authorized":False}
 
 def stage_native_campaign(table,day,now,assets,assets_sha256):
     if digest(assets)!=assets_sha256:
@@ -1093,14 +1191,19 @@ def community_auth_status(ssm,http_fn=_official_http):
         return status("PROVIDER_AUTH_CHECK_UNAVAILABLE")
 
 
-def _asset_eligible(asset,channel):
+def _asset_eligible(asset,channel,now=None,expected_scope="native_campaign"):
     fp=asset.get("fingerprint")
     if not isinstance(fp,str) or len(fp)!=64 or any(c not in "0123456789abcdef" for c in fp):
         return False,"invalid_fingerprint"
     if asset.get("channel")!=channel or asset.get("rights_clear") is not True:
         return False,"missing_rights_or_channel"
-    if asset.get("technical_review")!=fp or asset.get("owner_approval")!=fp:
-        return False,"missing_review_or_approval"
+    try:
+        verify_reviewer_proof(asset,"technical_review",expected_scope=expected_scope,now=now)
+        verify_reviewer_proof(asset,"owner_approval",expected_scope=expected_scope,now=now)
+        if "native_payload" in asset:
+            verify_reviewer_proof(asset,"pepper_review",expected_scope=expected_scope,now=now)
+    except ValueError:
+        return False,"missing_or_invalid_cryptographic_approval"
     synth=asset.get("synthetic_media")
     if synth is True:
         disc=asset.get("synthetic_disclosure")
@@ -1113,7 +1216,11 @@ def _asset_eligible(asset,channel):
         return False,"SYNTHETIC_DISCLOSURE_REQUIRED"
     kind=asset.get("kind")
     if kind=="video":
-        if asset.get("thor_final_review")!=fp or type(asset.get("thor_score")) is not int or not 95<=asset["thor_score"]<=100:
+        if type(asset.get("thor_score")) is not int or not 95<=asset["thor_score"]<=100:
+            return False,"thor_final_review_required"
+        try:
+            verify_reviewer_proof(asset,"thor_final_review",expected_scope=expected_scope,now=now)
+        except ValueError:
             return False,"thor_final_review_required"
         opening=asset.get("thor_opening_review")
         if (not isinstance(opening,dict) or opening.get("fingerprint")!=fp or opening.get("reviewer")!="THOR"
