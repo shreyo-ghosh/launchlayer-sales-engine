@@ -7,8 +7,16 @@ from datetime import datetime, timedelta, timezone
 from typing import Mapping
 from botocore.exceptions import ClientError
 
-IST = timezone(timedelta(hours=5, minutes=30))
+IST_ZONE_NAME = "Asia/Kolkata"
+try:
+    from zoneinfo import ZoneInfo as _ZoneInfo
+    IST = _ZoneInfo(IST_ZONE_NAME)
+except Exception:
+    IST = timezone(timedelta(hours=5, minutes=30))
 TTL = 45 * 86400
+CONTENT_TYPES = {"YouTube": ("long_form", "short"), "Instagram": ("reel",)}
+MAX_VIDEO_BYTES = {"long_form": 512_000_000, "short": 100_000_000, "reel": 100_000_000}
+SLUG_RE = re.compile(r"[A-Za-z0-9._-]{1,80}")
 # Stage, owner, earliest start, deadline, prerequisite stages.
 STAGES = (
     ("research", "Black Widow", "07:15", "08:00", ()),
@@ -886,39 +894,82 @@ PEPPER_TARGETS={"LinkedIn":"linkedin-143744064","Instagram":"instagram-178414760
 PEPPER_RUBRIC=("specificity","curiosity","visible_proof","truthfulness","audience_fit")
 
 
+def _validate_experiment(asset,e):
+    if (not isinstance(e,dict) or set(e)!={"brief_sha256","topic","variable","baseline_video_id"} or not valid_hash(e["brief_sha256"])
+        or not isinstance(e["topic"],str) or not re.fullmatch(r"[A-Za-z0-9 /_-]{1,60}",e["topic"])
+        or e["variable"] not in ("Opening hook","Pacing","Format","CTA")
+        or (e["baseline_video_id"] is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",str(e["baseline_video_id"])))):
+        raise ValueError("invalid fingerprint-bound experiment")
+    review=asset.get("thor_experiment_review")
+    if (not isinstance(review,dict) or set(review)!={"fingerprint","experiment_sha256","reviewer","stage","conforms","evidence"}
+        or review["fingerprint"]!=asset["fingerprint"] or review["experiment_sha256"]!=digest(e)
+        or review["reviewer"]!="THOR" or review["stage"]!="FINAL_MEDIA" or review["conforms"] is not True
+        or not isinstance(review["evidence"],str) or not 12<=len(review["evidence"].strip())<=500):
+        raise ValueError("independent final-media experiment review required")
+
+
 def normalize_native_payload(asset):
     """Keep only bounded, content-addressed metadata. No inline bytes or arbitrary URLs."""
     n=asset.get("native_payload")
     if n is None:
         return None
-    if asset.get("channel") not in ("Instagram","YouTube") or asset.get("kind")!="video":
+    channel=asset.get("channel")
+    if channel not in ("Instagram","YouTube") or asset.get("kind")!="video":
         raise ValueError("native payload requires a video channel")
-    fields={"schema","publish_at","video","cover","title","copy","tags","synthetic_disclosure"}
-    if not isinstance(n,dict) or n.get("schema") not in (1,2) or set(n)!=(fields if n["schema"]==1 else fields|{"experiment"}):
+    if not isinstance(n,dict) or n.get("schema") not in (1,2,3):
         raise ValueError("invalid native payload schema")
-    if n["schema"]==2:
-        e=n["experiment"]
-        if (not isinstance(e,dict) or set(e)!={"brief_sha256","topic","variable","baseline_video_id"} or not valid_hash(e["brief_sha256"])
-            or not isinstance(e["topic"],str) or not re.fullmatch(r"[A-Za-z0-9 /_-]{1,60}",e["topic"])
-            or e["variable"] not in ("Opening hook","Pacing","Format","CTA")
-            or (e["baseline_video_id"] is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",str(e["baseline_video_id"])))):
-            raise ValueError("invalid fingerprint-bound experiment")
-        review=asset.get("thor_experiment_review")
-        if (not isinstance(review,dict) or set(review)!={"fingerprint","experiment_sha256","reviewer","stage","conforms","evidence"}
-            or review["fingerprint"]!=asset["fingerprint"] or review["experiment_sha256"]!=digest(e)
-            or review["reviewer"]!="THOR" or review["stage"]!="FINAL_MEDIA" or review["conforms"] is not True
-            or not isinstance(review["evidence"],str) or not 12<=len(review["evidence"].strip())<=500):
-            raise ValueError("independent final-media experiment review required")
-    try:
-        at=datetime.fromisoformat(n["publish_at"])
-    except (ValueError,TypeError):
-        raise ValueError("invalid native publication time")
-    if at.utcoffset() is None or at.second or at.microsecond or at.minute not in (0,30):
-        raise ValueError("native slot must align to half-hour scheduler")
-    local=at.astimezone(IST)
-    if not 7<=local.hour<=19 or (local.hour==19 and local.minute>30):
-        raise ValueError("native slot outside existing scheduler")
-    for name,maxbytes in (("video",12_000_000),("cover",2_000_000)):
+    schema=n["schema"]
+    if schema in (1,2):
+        fields={"schema","publish_at","video","cover","title","copy","tags","synthetic_disclosure"}
+        if set(n)!=(fields if schema==1 else fields|{"experiment"}):
+            raise ValueError("invalid native payload schema")
+        if schema==2:
+            _validate_experiment(asset,n["experiment"])
+        try:
+            at=datetime.fromisoformat(n["publish_at"])
+        except (ValueError,TypeError):
+            raise ValueError("invalid native publication time")
+        if at.utcoffset() is None or at.second or at.microsecond or at.minute not in (0,30):
+            raise ValueError("native slot must align to half-hour scheduler")
+        local=at.astimezone(IST)
+        if not 7<=local.hour<=19 or (local.hour==19 and local.minute>30):
+            raise ValueError("native slot outside existing scheduler")
+        video_cap=12_000_000
+        title_cap,copy_cap,tag_count_cap,tag_len_cap,disc_cap=95,1900,20,450,150
+    else:
+        required={"schema","content_type","timezone","publish_at","video","cover","title","copy","tags","synthetic_disclosure"}
+        optional={"asset_id","package_id","recovery_window_minutes","experiment"}
+        if not required<=set(n) or not set(n)<=required|optional:
+            raise ValueError("invalid native payload schema")
+        ctype=n["content_type"]
+        if ctype not in CONTENT_TYPES[channel]:
+            raise ValueError("content_type incompatible with channel")
+        if n["timezone"]!=IST_ZONE_NAME:
+            raise ValueError("timezone must be Asia/Kolkata")
+        raw_ts=n["publish_at"].strip() if isinstance(n["publish_at"],str) else ""
+        if raw_ts.endswith("Z"):
+            raw_ts=raw_ts[:-1]+"+00:00"
+        try:
+            at=datetime.fromisoformat(raw_ts)
+        except (ValueError,TypeError):
+            raise ValueError("invalid native publication time")
+        if at.utcoffset() is None or at.second or at.microsecond:
+            raise ValueError("native slot must align to whole minute")
+        if "asset_id" in n and (not isinstance(n["asset_id"],str) or not SLUG_RE.fullmatch(n["asset_id"])):
+            raise ValueError("invalid asset_id")
+        if "package_id" in n and (not isinstance(n["package_id"],str) or not SLUG_RE.fullmatch(n["package_id"])):
+            raise ValueError("invalid package_id")
+        if "recovery_window_minutes" in n:
+            rw=n["recovery_window_minutes"]
+            if type(rw) is not int or not 30<=rw<=1440:
+                raise ValueError("invalid recovery_window_minutes")
+        if "experiment" in n:
+            _validate_experiment(asset,n["experiment"])
+        video_cap=MAX_VIDEO_BYTES[ctype]
+        title_cap=100
+        copy_cap=5000 if channel=="YouTube" else 2200
+        tag_count_cap,tag_len_cap,disc_cap=30,500,200
+    for name,maxbytes in (("video",video_cap),("cover",2_000_000)):
         ref=n[name]
         if not isinstance(ref,dict) or set(ref)!={"sha256","bytes","version_id"}:
             raise ValueError("invalid media reference")
@@ -929,13 +980,13 @@ def normalize_native_payload(asset):
             raise ValueError("media size exceeds native cap")
         if not isinstance(version,str) or not 1<=len(version)<=1024 or version=="null":
             raise ValueError("versioned private object required")
-    if not isinstance(n["title"],str) or not 1<=len(n["title"])<=95 or not isinstance(n["copy"],str) or not 1<=len(n["copy"])<=1900:
+    if not isinstance(n["title"],str) or not 1<=len(n["title"].strip())<=title_cap or len(n["title"])>title_cap or not isinstance(n["copy"],str) or not 1<=len(n["copy"].strip())<=copy_cap or len(n["copy"])>copy_cap:
         raise ValueError("invalid native metadata")
-    if not isinstance(n["tags"],list) or len(n["tags"])>20 or any(not isinstance(t,str) or not 1<=len(t)<=50 for t in n["tags"]) or len(",".join(n["tags"]))>450:
+    if not isinstance(n["tags"],list) or len(n["tags"])>tag_count_cap or any(not isinstance(t,str) or not 1<=len(t.strip())<=50 or len(t)>50 for t in n["tags"]) or len(",".join(n["tags"]))>tag_len_cap:
         raise ValueError("invalid native tags")
-    if not isinstance(n["synthetic_disclosure"],str) or not 10<=len(n["synthetic_disclosure"])<=150:
+    if not isinstance(n["synthetic_disclosure"],str) or not 10<=len(n["synthetic_disclosure"].strip())<=disc_cap or len(n["synthetic_disclosure"])>disc_cap:
         raise ValueError("synthetic disclosure required")
-    if digest({"channel":asset["channel"],"kind":"video","native_payload":n})!=asset["fingerprint"]:
+    if digest({"channel":channel,"kind":"video","native_payload":n})!=asset["fingerprint"]:
         raise ValueError("native metadata not bound to approval fingerprint")
     if asset.get("pepper_review")!=asset["fingerprint"]:
         raise ValueError("Pepper review required")
@@ -977,7 +1028,7 @@ def validate_pepper_assets(assets):
         native=normalize_native_payload(a)
         if native is not None:
             item.update(native_payload=native,pepper_review=fp,synthetic_media=True,synthetic_disclosure=native['synthetic_disclosure'])
-            if native["schema"]==2:item["thor_experiment_review"]=a["thor_experiment_review"]
+            if native.get("experiment") is not None:item["thor_experiment_review"]=a["thor_experiment_review"]
         seen.add(fp)
         normalized.append(item)
     return normalized
