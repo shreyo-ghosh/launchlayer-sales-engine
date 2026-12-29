@@ -1,14 +1,22 @@
 """Hawkeye: exact company-page delivery with private readiness and explicit owner action."""
 import hashlib
+import io
 import json
 import os
 import re
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime,timedelta,timezone
 from botocore.exceptions import ClientError
 
-IST=timezone(timedelta(hours=5,minutes=30))
+IST_ZONE_NAME="Asia/Kolkata"
+try:
+    from zoneinfo import ZoneInfo as _ZoneInfo
+    IST=_ZoneInfo(IST_ZONE_NAME)
+except Exception:
+    IST=timezone(timedelta(hours=5,minutes=30))
 TTL=45*86400
 PAGES={"LinkedIn":"linkedin-143744064","Instagram":"instagram-17841476097716229","YouTube":"youtube-UCOafZATka7QRig0GFKX9n6w"}
 LINKEDIN=PAGES["LinkedIn"]
@@ -18,8 +26,38 @@ APPROVED_ASSETS_KEY="nickfury#delivery#approved-assets-v1"
 USED_ASSETS_KEY="nickfury#delivery#used-assets-v1"
 BUDGET_CHECK_KEY="nickfury#delivery#budget-v1"
 RESERVE_PREFIX="nickfury#delivery#reserve#"
+SCHEDULE_INDEX_KEY="nickfury#autonomy#schedule-index-v1"
+SCHEDULE_ITEM_PREFIX="nickfury#autonomy#schedule-v1#"
+MEDIA_CLAIM_PREFIX="nickfury#autonomy#published-media-v1#"
+ALERT_PREFIX="nickfury#autonomy#alerts-v1#"
+DEFAULT_RECOVERY_WINDOW_MINUTES=360
+DEFAULT_MAX_RETRY_ATTEMPTS=3
+RETRY_BASE_BACKOFF_SECONDS=300
+RETRY_MAX_BACKOFF_SECONDS=3600
+SCHEDULE_HORIZON_DAYS=30
+CONTENT_TYPES={"YouTube":("long_form","short"),"Instagram":("reel",)}
+MAX_VIDEO_BYTES={"long_form":512_000_000,"short":100_000_000,"reel":100_000_000}
+MAX_COVER_BYTES=2_000_000
+SLUG_RE=re.compile(r"[A-Za-z0-9._-]{1,80}")
 BASE="https://api.publora.com/api/v1/"
 GROUP=re.compile(r"[0-9a-f]{24}")
+
+def parse_ist_schedule(publish_at,tz_name=IST_ZONE_NAME):
+    """Parse an explicit-offset ISO timestamp and return canonical (utc_dt, ist_dt)."""
+    if tz_name!=IST_ZONE_NAME:
+        raise ValueError("timezone must be Asia/Kolkata")
+    if not isinstance(publish_at,str) or not publish_at.strip():
+        raise ValueError("invalid publication timestamp")
+    raw=publish_at.strip()
+    if raw.endswith("Z"):
+        raw=raw[:-1]+"+00:00"
+    try:
+        at=datetime.fromisoformat(raw)
+    except (ValueError,TypeError):
+        raise ValueError("invalid publication timestamp")
+    if at.utcoffset() is None:
+        raise ValueError("explicit timezone offset required")
+    return at.astimezone(timezone.utc),at.astimezone(IST)
 
 def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
@@ -28,39 +66,74 @@ def valid_fp(value):
     return isinstance(value,str) and len(value)==64 and all(c in "0123456789abcdef" for c in value)
 
 
+def _validate_experiment(asset,e):
+    if (not isinstance(e,dict) or set(e)!={"brief_sha256","topic","variable","baseline_video_id"} or not valid_fp(e["brief_sha256"])
+        or not isinstance(e["topic"],str) or not re.fullmatch(r"[A-Za-z0-9 /_-]{1,60}",e["topic"])
+        or e["variable"] not in ("Opening hook","Pacing","Format","CTA")
+        or (e["baseline_video_id"] is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",str(e["baseline_video_id"])))):
+        raise ValueError("invalid fingerprint-bound experiment")
+    review=asset.get("thor_experiment_review")
+    if (not isinstance(review,dict) or set(review)!={"fingerprint","experiment_sha256","reviewer","stage","conforms","evidence"}
+        or review["fingerprint"]!=asset["fingerprint"] or review["experiment_sha256"]!=digest(e)
+        or review["reviewer"]!="THOR" or review["stage"]!="FINAL_MEDIA" or review["conforms"] is not True
+        or not isinstance(review["evidence"],str) or not 12<=len(review["evidence"].strip())<=500):
+        raise ValueError("independent final-media experiment review required")
+
+
 def normalize_native_payload(asset):
     """Keep only bounded, content-addressed metadata. No inline bytes or arbitrary URLs."""
     n=asset.get("native_payload")
     if n is None:
         return None
-    if asset.get("channel") not in ("Instagram","YouTube") or asset.get("kind")!="video":
+    channel=asset.get("channel")
+    if channel not in ("Instagram","YouTube") or asset.get("kind")!="video":
         raise ValueError("native payload requires a video channel")
-    fields={"schema","publish_at","video","cover","title","copy","tags","synthetic_disclosure"}
-    if not isinstance(n,dict) or n.get("schema") not in (1,2) or set(n)!=(fields if n["schema"]==1 else fields|{"experiment"}):
+    if not isinstance(n,dict) or n.get("schema") not in (1,2,3):
         raise ValueError("invalid native payload schema")
-    if n["schema"]==2:
-        e=n["experiment"]
-        if (not isinstance(e,dict) or set(e)!={"brief_sha256","topic","variable","baseline_video_id"} or not valid_fp(e["brief_sha256"])
-            or not isinstance(e["topic"],str) or not re.fullmatch(r"[A-Za-z0-9 /_-]{1,60}",e["topic"])
-            or e["variable"] not in ("Opening hook","Pacing","Format","CTA")
-            or (e["baseline_video_id"] is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",str(e["baseline_video_id"])))):
-            raise ValueError("invalid fingerprint-bound experiment")
-        review=asset.get("thor_experiment_review")
-        if (not isinstance(review,dict) or set(review)!={"fingerprint","experiment_sha256","reviewer","stage","conforms","evidence"}
-            or review["fingerprint"]!=asset["fingerprint"] or review["experiment_sha256"]!=digest(e)
-            or review["reviewer"]!="THOR" or review["stage"]!="FINAL_MEDIA" or review["conforms"] is not True
-            or not isinstance(review["evidence"],str) or not 12<=len(review["evidence"].strip())<=500):
-            raise ValueError("independent final-media experiment review required")
-    try:
-        at=datetime.fromisoformat(n["publish_at"])
-    except (ValueError,TypeError):
-        raise ValueError("invalid native publication time")
-    if at.utcoffset() is None or at.second or at.microsecond or at.minute not in (0,30):
-        raise ValueError("native slot must align to half-hour scheduler")
-    local=at.astimezone(IST)
-    if not 7<=local.hour<=19 or (local.hour==19 and local.minute>30):
-        raise ValueError("native slot outside existing scheduler")
-    for name,maxbytes in (("video",12_000_000),("cover",2_000_000)):
+    schema=n["schema"]
+    if schema in (1,2):
+        fields={"schema","publish_at","video","cover","title","copy","tags","synthetic_disclosure"}
+        if set(n)!=(fields if schema==1 else fields|{"experiment"}):
+            raise ValueError("invalid native payload schema")
+        if schema==2:
+            _validate_experiment(asset,n["experiment"])
+        try:
+            at=datetime.fromisoformat(n["publish_at"])
+        except (ValueError,TypeError):
+            raise ValueError("invalid native publication time")
+        if at.utcoffset() is None or at.second or at.microsecond or at.minute not in (0,30):
+            raise ValueError("native slot must align to half-hour scheduler")
+        local=at.astimezone(IST)
+        if not 7<=local.hour<=19 or (local.hour==19 and local.minute>30):
+            raise ValueError("native slot outside existing scheduler")
+        video_cap=12_000_000
+        title_cap,copy_cap,tag_count_cap,tag_len_cap,disc_cap=95,1900,20,450,150
+    else:
+        required={"schema","content_type","timezone","publish_at","video","cover","title","copy","tags","synthetic_disclosure"}
+        optional={"asset_id","package_id","recovery_window_minutes","experiment"}
+        if not required<=set(n) or not set(n)<=required|optional:
+            raise ValueError("invalid native payload schema")
+        ctype=n["content_type"]
+        if ctype not in CONTENT_TYPES[channel]:
+            raise ValueError("content_type incompatible with channel")
+        utc_at,ist_at=parse_ist_schedule(n["publish_at"],n["timezone"])
+        if utc_at.second or utc_at.microsecond:
+            raise ValueError("native slot must align to whole minute")
+        if "asset_id" in n and (not isinstance(n["asset_id"],str) or not SLUG_RE.fullmatch(n["asset_id"])):
+            raise ValueError("invalid asset_id")
+        if "package_id" in n and (not isinstance(n["package_id"],str) or not SLUG_RE.fullmatch(n["package_id"])):
+            raise ValueError("invalid package_id")
+        if "recovery_window_minutes" in n:
+            rw=n["recovery_window_minutes"]
+            if type(rw) is not int or not 30<=rw<=1440:
+                raise ValueError("invalid recovery_window_minutes")
+        if "experiment" in n:
+            _validate_experiment(asset,n["experiment"])
+        video_cap=MAX_VIDEO_BYTES[ctype]
+        title_cap=100
+        copy_cap=5000 if channel=="YouTube" else 2200
+        tag_count_cap,tag_len_cap,disc_cap=30,500,200
+    for name,maxbytes in (("video",video_cap),("cover",MAX_COVER_BYTES)):
         ref=n[name]
         if not isinstance(ref,dict) or set(ref)!={"sha256","bytes","version_id"}:
             raise ValueError("invalid media reference")
@@ -71,13 +144,13 @@ def normalize_native_payload(asset):
             raise ValueError("media size exceeds native cap")
         if not isinstance(version,str) or not 1<=len(version)<=1024 or version=="null":
             raise ValueError("versioned private object required")
-    if not isinstance(n["title"],str) or not 1<=len(n["title"])<=95 or not isinstance(n["copy"],str) or not 1<=len(n["copy"])<=1900:
+    if not isinstance(n["title"],str) or not 1<=len(n["title"].strip())<=title_cap or len(n["title"])>title_cap or not isinstance(n["copy"],str) or not 1<=len(n["copy"].strip())<=copy_cap or len(n["copy"])>copy_cap:
         raise ValueError("invalid native metadata")
-    if not isinstance(n["tags"],list) or len(n["tags"])>20 or any(not isinstance(t,str) or not 1<=len(t)<=50 for t in n["tags"]) or len(",".join(n["tags"]))>450:
+    if not isinstance(n["tags"],list) or len(n["tags"])>tag_count_cap or any(not isinstance(t,str) or not 1<=len(t.strip())<=50 or len(t)>50 for t in n["tags"]) or len(",".join(n["tags"]))>tag_len_cap:
         raise ValueError("invalid native tags")
-    if not isinstance(n["synthetic_disclosure"],str) or not 10<=len(n["synthetic_disclosure"])<=150:
+    if not isinstance(n["synthetic_disclosure"],str) or not 10<=len(n["synthetic_disclosure"].strip())<=disc_cap or len(n["synthetic_disclosure"])>disc_cap:
         raise ValueError("synthetic disclosure required")
-    if digest({"channel":asset["channel"],"kind":"video","native_payload":n})!=asset["fingerprint"]:
+    if digest({"channel":channel,"kind":"video","native_payload":n})!=asset["fingerprint"]:
         raise ValueError("native metadata not bound to approval fingerprint")
     if asset.get("pepper_review")!=asset["fingerprint"]:
         raise ValueError("Pepper review required")
@@ -120,7 +193,7 @@ def validate_approved_assets(assets):
         native=normalize_native_payload(asset)
         if native is not None:
             item.update(native_payload=native,pepper_review=fp,synthetic_media=True,synthetic_disclosure=native['synthetic_disclosure'])
-            if native["schema"]==2:item["thor_experiment_review"]=asset["thor_experiment_review"]
+            if native.get("experiment") is not None:item["thor_experiment_review"]=asset["thor_experiment_review"]
         seen.add(fp)
         normalized.append(item)
     return normalized
@@ -569,16 +642,54 @@ def handler(event,context):
     import boto3
     now=datetime.now(IST)
     today=now.astimezone(IST).date()
-    # Manager dispatches reconcile for yesterday's still-SUBMITTED delivery; everything else is today only.
-    days={today.isoformat(),(today-timedelta(days=1)).isoformat()} if isinstance(event,dict) and event.get("action")=="hawkeye_reconcile" else {today.isoformat()}
-    if not isinstance(event,dict) or event.get("day") not in days:
+    if not isinstance(event,dict):
         return {"status":"REJECTED"}
     action=event.get("action")
+    # Static EventBridge scheduler rules may omit "day"; resolve current IST date.
+    if action=="hawkeye_run_scheduler" and set(event) in ({"action"},{"action","day"}):
+        day=event.get("day",today.isoformat())
+        if day!=today.isoformat():
+            return {"status":"REJECTED"}
+    else:
+        # Manager dispatches reconcile for yesterday's still-SUBMITTED delivery; everything else is today only.
+        days={today.isoformat(),(today-timedelta(days=1)).isoformat()} if action=="hawkeye_reconcile" else {today.isoformat()}
+        if event.get("day") not in days:
+            return {"status":"REJECTED"}
+        day=event["day"]
     if action=="hawkeye_community_auth_status":
         if set(event)!={"action","day"}:
             return {"status":"REJECTED","publication_authorized":False}
         return community_auth_status(boto3.client("ssm"))
     table=boto3.resource("dynamodb").Table(os.environ["WORKFLOW_TABLE"])
+    if action=="hawkeye_schedule_status" and set(event)=={"action","day"}:
+        try:
+            return schedule_status(table,now)
+        except Exception as exc:
+            return {"status":"UNAVAILABLE","reason":type(exc).__name__,"publication_authorized":False}
+    if action=="hawkeye_schedule_package" and set(event)=={"action","day","assets","assets_sha256"}:
+        try:
+            return schedule_approved_assets(table,day,now,event["assets"],event["assets_sha256"],s3=boto3.client("s3",region_name="ap-south-1"))
+        except Exception as exc:
+            return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
+    if action=="hawkeye_ingest_s3_package" and set(event) in ({"action","day","manifest_key"},{"action","day","manifest_key","manifest_version_id"}):
+        try:
+            return ingest_s3_content_package(table,day,now,boto3.client("s3",region_name="ap-south-1"),event["manifest_key"],event.get("manifest_version_id"))
+        except Exception as exc:
+            return {"status":"BLOCKED","reason":type(exc).__name__,"publication_authorized":False}
+    if action=="hawkeye_reconcile_native" and set(event)=={"action","day"}:
+        try:
+            return reconcile_scheduled_queue(table,boto3.client("ssm"),day,now,allow_publish=False)
+        except Exception as exc:
+            return {"status":"UNAVAILABLE","reason":type(exc).__name__,"publication_authorized":False}
+    if action=="hawkeye_run_scheduler":
+        try:
+            disabled=boto3.client("events").describe_rule(Name="launchlayer-friday").get("State")=="DISABLED"
+        except Exception:
+            disabled=False
+        res=run_scheduled_queue(table,boto3.client("ssm"),day,now,legacy_disabled=disabled,s3=boto3.client("s3",region_name="ap-south-1"))
+        print(json.dumps({"status":res.get("status"),"action":action,"published":res.get("published",0),
+                          "channels":{ch:v.get("status") for ch,v in res.get("channels",{}).items() if isinstance(v,dict)}}))
+        return res
     if action=="hawkeye_native_campaign_status" and set(event)=={"action","day"}:
         try:
             return native_campaign_status(table,now)
@@ -1043,8 +1154,8 @@ def _reserve_channel_quota(table,day,channel,daily_cap,now):
     if used>=daily_cap:
         return False
     args={"Item":{"pk":pk,"count":used+1,"expires":int(now.timestamp())+7*86400},
-          "ConditionExpression":"attribute_not_exists(pk)" if used==0 else "count = :c"}
-    if used:args["ExpressionAttributeValues"]={":c":used}
+          "ConditionExpression":"attribute_not_exists(pk)" if not row else "count = :c"}
+    if row:args["ExpressionAttributeValues"]={":c":used}
     try:
         table.put_item(**args)
         return True
@@ -1136,6 +1247,24 @@ def _with_disclosure(text,asset):
             t=f"{t}\n\n{disc}" if t else disc
     return t
 
+def _compose_platform_text(copy,asset,limit,*,suffix=""):
+    """Keep mandatory synthetic disclosure (and optional suffix like #Shorts) intact within platform cap."""
+    body=str(copy or "").strip()
+    extras=[]
+    if asset.get("synthetic_media") is True:
+        disc=str(asset.get("synthetic_disclosure","")).strip()
+        if disc and disc.casefold() not in body.casefold():
+            extras.append(disc)
+    if suffix and suffix.casefold() not in body.casefold():
+        extras.append(suffix)
+    tail=("\n\n"+"\n\n".join(extras)) if extras else ""
+    if len(tail)>=limit:
+        return tail.strip()[:limit]
+    max_body=limit-len(tail)
+    if len(body)>max_body:
+        body=body[:max_body].rstrip()
+    return (body+tail) if body else tail.strip()
+
 def _publish_youtube_official(ssm,asset,now,http_fn=_official_http):
     try:
         param=ssm.get_parameter(Name="/launchlayer/youtube/oauth",WithDecryption=True)["Parameter"]
@@ -1221,7 +1350,7 @@ def reconcile_native_youtube(table,ssm,day,now,state,http_fn):
         status=items[0].get("status",{})
         if status.get("uploadStatus")=="processed" and status.get("privacyStatus")=="public":
             expires=int(now.timestamp())+TTL
-            table.put_item(Item={"pk":f"nickfury#autonomy#published-fp-v1#{fp}","status":"PUBLISHED","channel":"YouTube","provider_post_id":vid,"day":state.get("day",day),"expires":expires})
+            table.put_item(Item={"pk":f"nickfury#autonomy#published-fp-v1#{fp}","status":"PUBLISHED","channel":"YouTube","provider_post_id":vid,"day":state.get("day",day)})
             table.put_item(Item={**state,"status":"PUBLISHED","expires":expires},ConditionExpression="#s = :s AND fingerprint = :f",
                            ExpressionAttributeNames={"#s":"status"},ExpressionAttributeValues={":s":"SUBMITTED",":f":fp})
             return {"status":"PUBLISHED","provider_post_id":vid}
@@ -1320,13 +1449,13 @@ def _settle_instagram(table,day,now,fp,out,idemp_key,created_at=None,publish_at=
     fp_pk=f"nickfury#autonomy#published-fp-v1#{fp}";state_pk=f"nickfury#autonomy#delivery-state-v1#{channel}"
     status=out["status"]
     if status=="PUBLISHED":
-        table.put_item(Item={"pk":fp_pk,"status":"PUBLISHED","channel":channel,"provider_post_id":out.get("provider_post_id"),"day":day,"expires":expires})
+        table.put_item(Item={"pk":fp_pk,"status":"PUBLISHED","channel":channel,"provider_post_id":out.get("provider_post_id"),"day":day})
         table.put_item(Item={"pk":state_pk,"status":"PUBLISHED","channel":channel,"fingerprint":fp,"day":day,"expires":expires})
         try:save_used_fingerprint(table,channel,fp,now)
         except Exception:pass
         _autonomy_log(table,now,idempotency_key=idemp_key,channel=channel,action="reserve_published",target_hash=fp,status="EXECUTED",detail="Published Instagram reserve asset")
     elif status=="CONTAINER_PENDING":
-        table.put_item(Item={"pk":fp_pk,"status":"CONTAINER_PENDING","channel":channel,"day":day,"expires":expires})
+        table.put_item(Item={"pk":fp_pk,"status":"CONTAINER_PENDING","channel":channel,"day":day})
         table.put_item(Item={"pk":state_pk,"status":"CONTAINER_PENDING","channel":channel,"fingerprint":fp,"container_id":out["container_id"],
                              "container_created_at":created_at or now.isoformat(),"day":day,"expires":expires,**({"publish_at":publish_at} if publish_at else {})})
         _autonomy_log(table,now,idempotency_key=idemp_key,channel=channel,action="publish_deferred",target_hash=fp,status="DEFERRED",detail=out["reason"])
@@ -1365,8 +1494,8 @@ def _resume_instagram(table,ssm,day,now,ch_state,http_fn,sleep):
     except Exception as exc:
         expires=int(now.timestamp())+TTL
         try:
-            table.put_item(Item={"pk":f"nickfury#autonomy#published-fp-v1#{fp}","status":"UNCERTAIN","channel":"Instagram","day":day,"expires":expires})
-            table.put_item(Item={"pk":"nickfury#autonomy#delivery-state-v1#Instagram","status":"UNCERTAIN","channel":"Instagram","fingerprint":fp,"day":day,"expires":expires})
+            table.put_item(Item={"pk":f"nickfury#autonomy#published-fp-v1#{fp}","status":"UNCERTAIN","channel":"Instagram","day":day})
+            table.put_item(Item={"pk":"nickfury#autonomy#delivery-state-v1#Instagram","status":"UNCERTAIN","channel":"Instagram","fingerprint":fp,"day":day})
         except Exception:
             pass
         _autonomy_log(table,now,idempotency_key=idemp_key,channel="Instagram",action="publish_uncertain",target_hash=fp,status="UNCERTAIN",detail=type(exc).__name__)
@@ -1524,7 +1653,7 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
         released=(table.get_item(Key={"pk":fp_pk},ConsistentRead=True).get("Item") or {}).get("status")=="RELEASED"
         lock={"ConditionExpression":"#s = :s","ExpressionAttributeNames":{"#s":"status"},"ExpressionAttributeValues":{":s":"RELEASED"}} if released else {"ConditionExpression":"attribute_not_exists(pk)"}
         try:
-            table.put_item(Item={"pk":fp_pk,"status":"RESERVED","channel":channel,"day":day,"expires":int(now.timestamp())+TTL},**lock)
+            table.put_item(Item={"pk":fp_pk,"status":"RESERVED","channel":channel,"day":day},**lock)
         except ClientError:
             results[channel]={"status":"ALREADY_RESERVED"};continue
         if channel!="Instagram":
@@ -1554,19 +1683,1267 @@ def auto_publish(table,ssm,day,now,*,publora_api=None,http_request=None,legacy_d
                 continue
 
             final_status=out["status"]
-            table.put_item(Item={"pk":fp_pk,"status":final_status,"channel":channel,"provider_post_id":out.get("provider_post_id"),"day":day,"expires":int(now.timestamp())+TTL})
+            fp_item={"pk":fp_pk,"status":final_status,"channel":channel,"provider_post_id":out.get("provider_post_id"),"day":day}
+            if final_status=="RELEASED":
+                fp_item["expires"]=int(now.timestamp())+TTL
+            table.put_item(Item=fp_item)
             table.put_item(Item={"pk":state_pk,"status":final_status,"channel":channel,"fingerprint":fp,"provider_post_id":out.get("provider_post_id"),"day":day,"expires":int(now.timestamp())+TTL})
             _autonomy_log(table,now,idempotency_key=idemp_key,channel=channel,action="reserve_published",target_hash=fp,status="EXECUTED" if final_status=="PUBLISHED" else final_status,detail=f"Published {channel} reserve asset")
             if final_status=="PUBLISHED":published+=1
             results[channel]=out
         except Exception as exc:
             try:
-                table.put_item(Item={"pk":fp_pk,"status":"UNCERTAIN","channel":channel,"day":day,"expires":int(now.timestamp())+TTL})
+                table.put_item(Item={"pk":fp_pk,"status":"UNCERTAIN","channel":channel,"day":day})
                 table.put_item(Item={"pk":state_pk,"status":"UNCERTAIN","channel":channel,"fingerprint":fp,"day":day,"expires":int(now.timestamp())+TTL})
             except Exception:
                 pass
             _autonomy_log(table,now,idempotency_key=idemp_key,channel=channel,action="publish_uncertain",target_hash=fp,status="UNCERTAIN",detail=type(exc).__name__)
             results[channel]={"status":"UNCERTAIN","reason":type(exc).__name__}
+    if table.get_item(Key={"pk":SCHEDULE_INDEX_KEY},ConsistentRead=True).get("Item"):
+        sched_res=run_scheduled_queue(table,ssm,day,now,http_request=http_fn,legacy_disabled=legacy_disabled,config=config,sleep=sleep,s3=s3)
+        published+=sched_res.get("published",0)
+        results["scheduled_queue"]=sched_res
     _autonomy_spend(table,now)
     return {"status":"EXECUTED","day":day,"published":published,"channels":results}
+
+
+# ---------------------------------------------------------------------------
+# Hawkeye P0 Autonomous Scheduling Engine (Schema 3, S3 Package Ingestion,
+# Asia/Kolkata -> UTC Scheduling, Missed-Schedule Recovery, Bounded Backoff,
+# Durable Duplicate Prevention, Native Resumable/Thumbnail Upload & Reconciliation)
+# ---------------------------------------------------------------------------
+
+YT_RESUMABLE_UPLOAD_URL="https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
+YT_THUMBNAIL_UPLOAD_URL="https://www.googleapis.com/upload/youtube/v3/thumbnails/set"
+YT_CHANNELS_URL="https://www.googleapis.com/youtube/v3/channels"
+YT_PLAYLIST_ITEMS_URL="https://www.googleapis.com/youtube/v3/playlistItems"
+PACKAGE_SCHEMA="launchlayer-hawkeye-package-v1"
+YOUTUBE_CHUNK_SIZE=8*1024*1024
+
+class PublishFailure(Exception):
+    def __init__(self,code,detail="",*,retryable=False,uncertain=False,provider_post_id=None,container_id=None):
+        super().__init__(detail or code)
+        self.code=code
+        self.detail=str(detail or code)[:240]
+        self.retryable=bool(retryable)
+        self.uncertain=bool(uncertain)
+        self.provider_post_id=provider_post_id
+        self.container_id=container_id
+
+
+def _release_channel_quota(table,day,channel,now):
+    """Release a reserved daily quota unit ONLY on verified pre-submission failure."""
+    pk=f"nickfury#autonomy#social-quota#{day}#{channel}"
+    try:
+        row=table.get_item(Key={"pk":pk},ConsistentRead=True).get("Item") or {}
+        used=int(row.get("count",0))
+        if used<=0:
+            return
+        table.put_item(
+            Item={"pk":pk,"count":used-1,"expires":int(now.timestamp())+7*86400},
+            ConditionExpression="count = :c",
+            ExpressionAttributeValues={":c":used},
+        )
+    except Exception:
+        pass
+
+
+def _parse_provider_ts(raw):
+    s=str(raw or "").strip()
+    if s.endswith("Z"):
+        s=s[:-1]+"+00:00"
+    elif re.search(r"[+-]\d{4}$",s):
+        s=s[:-2]+":"+s[-2:]
+    return datetime.fromisoformat(s).astimezone(timezone.utc)
+
+
+def _next_backoff_seconds(attempt,base=RETRY_BASE_BACKOFF_SECONDS,cap=RETRY_MAX_BACKOFF_SECONDS):
+    return min(cap,int(base)*(2**max(0,int(attempt)-1)))
+
+
+def _safe_http_error_info(exc):
+    code=getattr(exc,"code",None)
+    body={}
+    try:
+        raw=exc.read(4096) if hasattr(exc,"read") else b""
+        if raw:
+            parsed=json.loads(raw.decode("utf-8",errors="replace"))
+            if isinstance(parsed,dict):
+                body=parsed
+    except Exception:
+        body={}
+    return code,body
+
+
+def _classify_http_error(exc,*,stage="pre_submit",platform="generic"):
+    if isinstance(exc,PublishFailure):
+        return exc
+    if isinstance(exc,PermissionError):
+        return PublishFailure("INSUFFICIENT_PERMISSIONS",str(exc),retryable=False,uncertain=False)
+    if isinstance(exc,urllib.error.HTTPError):
+        status,body=_safe_http_error_info(exc)
+        err=body.get("error")
+        err_code=err.get("code") if isinstance(err,dict) else None
+        err_str=str(err if isinstance(err,str) else (err.get("status") if isinstance(err,dict) else "")).lower()
+        if status==401 or err_str=="invalid_grant" or (platform=="Instagram" and err_code==190):
+            return PublishFailure("CREDENTIALS_EXPIRED",f"{platform} credentials expired (HTTP {status})",retryable=False,uncertain=False)
+        if status==403 or (platform=="Instagram" and err_code in (10,200,294)):
+            return PublishFailure("INSUFFICIENT_PERMISSIONS",f"{platform} insufficient permissions (HTTP {status})",retryable=False,uncertain=False)
+        transient_meta=platform=="Instagram" and err_code in (4,17,32,613)
+        if status in (408,429) or (isinstance(status,int) and 500<=status<=599) or transient_meta:
+            if stage=="post_submit":
+                return PublishFailure("POST_SUBMIT_UNCERTAIN",f"{platform} uncertain after submission (HTTP {status})",retryable=False,uncertain=True)
+            return PublishFailure("TRANSIENT_PRE_SUBMIT",f"{platform} transient error (HTTP {status})",retryable=True,uncertain=False)
+        if stage=="post_submit":
+            return PublishFailure("POST_SUBMIT_UNCERTAIN",f"{platform} ambiguous post-submit HTTP {status}",retryable=False,uncertain=True)
+        return PublishFailure("PLATFORM_REJECTED",f"{platform} rejected request (HTTP {status})",retryable=False,uncertain=False)
+    if isinstance(exc,(urllib.error.URLError,TimeoutError,OSError)):
+        if stage=="post_submit":
+            return PublishFailure("POST_SUBMIT_UNCERTAIN",f"{platform} timeout/network error after submission: {type(exc).__name__}",retryable=False,uncertain=True)
+        return PublishFailure("TRANSIENT_PRE_SUBMIT",f"{platform} network error before submission: {type(exc).__name__}",retryable=True,uncertain=False)
+    if stage=="post_submit":
+        return PublishFailure("POST_SUBMIT_UNCERTAIN",f"{platform} unexpected post-submit error: {type(exc).__name__}",retryable=False,uncertain=True)
+    return PublishFailure("PLATFORM_REJECTED",f"{platform} error: {type(exc).__name__}",retryable=False,uncertain=False)
+
+
+def _official_http_raw(url,headers=None,data=None,method=None,timeout=30):
+    req=urllib.request.Request(url,headers=headers or {},data=data,method=method)
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req,timeout=timeout) as res:
+            raw=res.read(500001)
+            resp_headers={k.lower():v for k,v in res.headers.items()}
+            status=getattr(res,"status",200)
+    except urllib.error.HTTPError as exc:
+        # YouTube Resumable Upload API responds with HTTP 308 Resume Incomplete for non-final chunks.
+        if exc.code==308:
+            raw=exc.read(500001)
+            resp_headers={k.lower():v for k,v in (exc.headers.items() if exc.headers else [])}
+            status=308
+        else:
+            raise
+    if len(raw)>500000:
+        raise ValueError("provider response exceeds cap")
+    return status,resp_headers,raw
+
+
+def record_alert(table,now,*,code,severity,channel,fingerprint=None,detail="",metadata=None):
+    """Persist bounded structured alert in DynamoDB and emit alarmable CloudWatch JSON."""
+    day=now.astimezone(IST).date().isoformat()
+    pk=ALERT_PREFIX+day
+    entry={
+        "ts":now.astimezone(IST).isoformat(),
+        "ts_utc":now.astimezone(timezone.utc).isoformat(),
+        "code":str(code)[:64],
+        "severity":severity if severity in ("INFO","WARNING","CRITICAL") else "WARNING",
+        "channel":str(channel)[:32],
+        "fingerprint":fingerprint if valid_fp(fingerprint) else None,
+        "detail":str(detail)[:240],
+        **({"metadata":metadata} if isinstance(metadata,dict) else {}),
+    }
+    print(json.dumps({"alert":entry["code"],"severity":entry["severity"],"channel":entry["channel"],
+                      "fingerprint":entry["fingerprint"],"detail":entry["detail"]}))
+    for _ in range(3):
+        row=table.get_item(Key={"pk":pk},ConsistentRead=True).get("Item") or {}
+        rev=int(row.get("rev",0))
+        alerts=json.loads(row["data"]) if row.get("data") else []
+        if len(alerts)>=200:
+            return entry
+        alerts.append(entry)
+        args={"Item":{"pk":pk,"rev":rev+1,"data":json.dumps(alerts,ensure_ascii=False),"expires":int(now.timestamp())+90*86400},
+              "ConditionExpression":"attribute_not_exists(pk)" if rev==0 else "rev = :rev"}
+        if rev:
+            args["ExpressionAttributeValues"]={":rev":rev}
+        try:
+            table.put_item(**args)
+            return entry
+        except ClientError as exc:
+            if exc.response.get("Error",{}).get("Code")=="ConditionalCheckFailedException":
+                continue
+            raise
+    return entry
+
+
+def _cover_mime(header_bytes):
+    if header_bytes.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    if header_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    raise ValueError("JPEG or PNG cover required")
+
+
+def _media_key_for_ref(ref,kind,*,cover_ext=None):
+    if kind=="video":
+        return NATIVE_PREFIX+ref["sha256"]+".mp4"
+    ext=cover_ext or ".jpg"
+    return NATIVE_PREFIX+ref["sha256"]+ext
+
+
+def native_object_stream_verify(s3,ref,kind):
+    """Stream-verify exact private S3 object size and SHA-256 without loading huge files into RAM."""
+    exts=(".mp4",) if kind=="video" else (".jpg",".png")
+    last_exc=None
+    for ext in exts:
+        key=NATIVE_PREFIX+ref["sha256"]+ext
+        args={"Bucket":NATIVE_BUCKET,"Key":key,"VersionId":ref["version_id"]}
+        try:
+            obj=s3.get_object(**args,ExpectedBucketOwner=NATIVE_ACCOUNT)
+        except Exception as exc:
+            last_exc=exc
+            continue
+        if obj.get("ContentLength")!=ref["bytes"]:
+            raise ValueError("native media size mismatch")
+        body=obj["Body"]
+        h=hashlib.sha256()
+        total=0
+        header=b""
+        try:
+            while True:
+                chunk=body.read(1024*1024)
+                if not chunk:
+                    break
+                if len(header)<16:
+                    header+=chunk[:16-len(header)]
+                total+=len(chunk)
+                if total>ref["bytes"]:
+                    raise ValueError("native media size mismatch")
+                h.update(chunk)
+        finally:
+            body.close()
+        if total!=ref["bytes"] or h.hexdigest()!=ref["sha256"]:
+            raise ValueError("native media hash mismatch")
+        if kind=="cover":
+            _cover_mime(header)
+        return args,header,ext
+    raise last_exc or ValueError("native media object unavailable")
+
+
+def _read_verified_cover(s3,ref):
+    exts=(".jpg",".png")
+    last_exc=None
+    for ext in exts:
+        key=NATIVE_PREFIX+ref["sha256"]+ext
+        args={"Bucket":NATIVE_BUCKET,"Key":key,"VersionId":ref["version_id"]}
+        try:
+            obj=s3.get_object(**args,ExpectedBucketOwner=NATIVE_ACCOUNT)
+        except Exception as exc:
+            last_exc=exc
+            continue
+        if obj.get("ContentLength")!=ref["bytes"]:
+            raise ValueError("native cover size mismatch")
+        body=obj["Body"]
+        try:
+            raw=body.read(ref["bytes"]+1)
+        finally:
+            body.close()
+        if len(raw)!=ref["bytes"] or hashlib.sha256(raw).hexdigest()!=ref["sha256"]:
+            raise ValueError("native cover hash mismatch")
+        mime=_cover_mime(raw[:16])
+        return raw,mime,args
+    raise last_exc or ValueError("native cover object unavailable")
+
+
+def _schedule_item_key(fp):
+    return SCHEDULE_ITEM_PREFIX+fp
+
+
+def _media_claim_key(channel,video_sha256):
+    return f"{MEDIA_CLAIM_PREFIX}{channel.lower()}#{video_sha256}"
+
+
+def _load_schedule_index(table):
+    row=table.get_item(Key={"pk":SCHEDULE_INDEX_KEY},ConsistentRead=True).get("Item") or {}
+    if not row.get("data"):
+        return row,[]
+    data=json.loads(row["data"])
+    if data.get("schema")!=1 or not isinstance(data.get("fingerprints"),list):
+        raise ValueError("invalid schedule index")
+    return row,[fp for fp in data["fingerprints"] if valid_fp(fp)]
+
+
+def _save_schedule_index(table,row,fingerprints,now):
+    rev=int(row.get("rev",0)) if row else 0
+    payload={"schema":1,"fingerprints":list(dict.fromkeys(fingerprints)),"updated_at":now.astimezone(timezone.utc).isoformat()}
+    args={"Item":{"pk":SCHEDULE_INDEX_KEY,"rev":rev+1,"data":json.dumps(payload,ensure_ascii=False)},**cas_args(row,rev)}
+    table.put_item(**args)
+
+
+def _load_schedule_record(table,fp):
+    row=table.get_item(Key={"pk":_schedule_item_key(fp)},ConsistentRead=True).get("Item") or {}
+    if not row.get("data"):
+        return row,None
+    return row,json.loads(row["data"])
+
+
+def _save_schedule_record(table,fp,record,*,expected_rev=None):
+    rev=int(record.get("rev",0))+1
+    record["rev"]=rev
+    item={"pk":_schedule_item_key(fp),"rev":rev,"status":record["state"],"channel":record["channel"],
+          "publish_at_utc":record["publish_at_utc"],"data":json.dumps(record,ensure_ascii=False)}
+    if expected_rev is None:
+        table.put_item(Item=item,ConditionExpression="attribute_not_exists(pk)")
+    elif expected_rev==0:
+        table.put_item(Item=item)
+    else:
+        table.put_item(Item=item,ConditionExpression="rev = :r",ExpressionAttributeValues={":r":expected_rev})
+    return record
+
+
+def _check_durable_duplicate(table,channel,fp,video_sha256):
+    fp_row=table.get_item(Key={"pk":f"nickfury#autonomy#published-fp-v1#{fp}"},ConsistentRead=True).get("Item") or {}
+    if fp_row.get("status") not in (None,"RELEASED"):
+        return fp_row.get("status")
+    media_row=table.get_item(Key={"pk":_media_claim_key(channel,video_sha256)},ConsistentRead=True).get("Item") or {}
+    if media_row.get("status") not in (None,"RELEASED") and media_row.get("fingerprint")!=fp:
+        return "MEDIA_"+str(media_row.get("status"))
+    if media_row.get("status") not in (None,"RELEASED"):
+        return media_row.get("status")
+    return None
+
+
+def _claim_durable_locks(table,channel,fp,video_sha256,day,now):
+    fp_pk=f"nickfury#autonomy#published-fp-v1#{fp}"
+    media_pk=_media_claim_key(channel,video_sha256)
+    existing_fp=table.get_item(Key={"pk":fp_pk},ConsistentRead=True).get("Item") or {}
+    fp_cond={"ConditionExpression":"#s = :s","ExpressionAttributeNames":{"#s":"status"},"ExpressionAttributeValues":{":s":"RELEASED"}} if existing_fp.get("status")=="RELEASED" else {"ConditionExpression":"attribute_not_exists(pk)"}
+    try:
+        table.put_item(Item={"pk":fp_pk,"status":"RESERVED","channel":channel,"video_sha256":video_sha256,"day":day,"claimed_at":now.astimezone(timezone.utc).isoformat()},**fp_cond)
+    except ClientError:
+        return False,"ALREADY_RESERVED"
+    existing_media=table.get_item(Key={"pk":media_pk},ConsistentRead=True).get("Item") or {}
+    m_cond={"ConditionExpression":"#s = :s","ExpressionAttributeNames":{"#s":"status"},"ExpressionAttributeValues":{":s":"RELEASED"}} if existing_media.get("status")=="RELEASED" else {"ConditionExpression":"attribute_not_exists(pk)"}
+    try:
+        table.put_item(Item={"pk":media_pk,"status":"RESERVED","channel":channel,"fingerprint":fp,"day":day,"claimed_at":now.astimezone(timezone.utc).isoformat()},**m_cond)
+    except ClientError:
+        try:
+            table.put_item(Item={"pk":fp_pk,"status":"RELEASED","channel":channel,"video_sha256":video_sha256,"day":day})
+        except Exception:
+            pass
+        return False,"DUPLICATE_MEDIA_BLOCKED"
+    return True,None
+
+
+def _set_durable_locks(table,channel,fp,video_sha256,day,now,status,*,provider_post_id=None,container_id=None):
+    """Write permanent (non-expiring) claims for PUBLISHED/UNCERTAIN/SUBMITTED/CONTAINER_PENDING or RELEASED for pre-submit failures."""
+    fp_pk=f"nickfury#autonomy#published-fp-v1#{fp}"
+    media_pk=_media_claim_key(channel,video_sha256)
+    extra={}
+    if provider_post_id:
+        extra["provider_post_id"]=provider_post_id
+    if container_id:
+        extra["container_id"]=container_id
+    # Deliberately omit DynamoDB TTL (`expires`) on durable claims so duplicate protection never expires.
+    table.put_item(Item={"pk":fp_pk,"status":status,"channel":channel,"video_sha256":video_sha256,"day":day,"updated_at":now.astimezone(timezone.utc).isoformat(),**extra})
+    table.put_item(Item={"pk":media_pk,"status":status,"channel":channel,"fingerprint":fp,"day":day,"updated_at":now.astimezone(timezone.utc).isoformat(),**extra})
+
+
+def schedule_approved_assets(table,day,now,assets,assets_sha256,*,s3=None,verify_media=True):
+    """Persistently schedule multi-day, multi-platform approved native assets. Never publishes."""
+    if digest(assets)!=assets_sha256 or not isinstance(assets,list) or not 1<=len(assets)<=100:
+        raise ValueError("invalid approved schedule batch")
+    rows=validate_approved_assets(assets)
+    if any("native_payload" not in a for a in rows):
+        raise ValueError("native payload required for scheduled assets")
+    now_utc=now.astimezone(timezone.utc)
+    index_row,existing_fps=_load_schedule_index(table)
+    existing_records={}
+    for fp in existing_fps:
+        _,rec=_load_schedule_record(table,fp)
+        if rec:
+            existing_records[fp]=rec
+    scheduled=[]; already=[]; verified_media=set(); pending=[]
+    seen_media={(r["channel"],r["video_sha256"]) for r in existing_records.values() if r.get("state") not in ("FAILED_TERMINAL","MISSED_EXPIRED")}
+    seen_slots={(r["channel"],r["content_type"],r["publish_at_utc"]) for r in existing_records.values() if r.get("state") not in ("FAILED_TERMINAL","MISSED_EXPIRED")}
+    # Phase 1: Validate every asset, slot, duplicate claim, and S3 media object before writing anything.
+    for a in rows:
+        fp=a["fingerprint"]; channel=a["channel"]; n=a["native_payload"]
+        if fp in existing_records:
+            if existing_records[fp].get("asset")!=a:
+                raise ValueError("existing scheduled asset differs from incoming review record")
+            already.append(fp)
+            continue
+        tz_name=n.get("timezone",IST_ZONE_NAME)
+        utc_at,ist_at=parse_ist_schedule(n["publish_at"],tz_name)
+        if utc_at<now_utc-timedelta(minutes=5):
+            raise ValueError("cannot schedule already-elapsed slot")
+        if utc_at>now_utc+timedelta(days=SCHEDULE_HORIZON_DAYS):
+            raise ValueError("slot exceeds 30-day scheduling horizon")
+        ctype=n.get("content_type") or ("reel" if channel=="Instagram" else "short")
+        video_sha=n["video"]["sha256"]
+        dup=_check_durable_duplicate(table,channel,fp,video_sha)
+        if dup:
+            raise ValueError("asset or media already claimed: "+str(dup))
+        if (channel,video_sha) in seen_media:
+            raise ValueError("duplicate video already scheduled for channel")
+        if (channel,ctype,utc_at.isoformat()) in seen_slots:
+            raise ValueError("duplicate schedule slot for channel and content_type")
+        if verify_media:
+            if s3 is None:
+                raise ValueError("s3 client required for media verification")
+            for kind in ("video","cover"):
+                ref=n[kind]
+                mkey=(kind,ref["sha256"],ref["version_id"],ref["bytes"])
+                if mkey not in verified_media:
+                    native_object_stream_verify(s3,ref,kind)
+                    verified_media.add(mkey)
+        rw=int(n.get("recovery_window_minutes",DEFAULT_RECOVERY_WINDOW_MINUTES))
+        recovery_deadline=utc_at+timedelta(minutes=rw)
+        rec={
+            "schema":1,
+            "rev":0,
+            "fingerprint":fp,
+            "channel":channel,
+            "content_type":ctype,
+            "asset_id":n.get("asset_id") or fp[:12],
+            "package_id":n.get("package_id"),
+            "timezone":IST_ZONE_NAME,
+            "publish_at_ist":ist_at.isoformat(),
+            "publish_at_utc":utc_at.isoformat(),
+            "recovery_window_minutes":rw,
+            "recovery_deadline_utc":recovery_deadline.isoformat(),
+            "video_sha256":video_sha,
+            "cover_sha256":n["cover"]["sha256"],
+            "state":"DUE" if utc_at<=now_utc else "SCHEDULED",
+            "attempt_count":0,
+            "max_attempts":DEFAULT_MAX_RETRY_ATTEMPTS,
+            "next_retry_at_utc":None,
+            "last_attempt_at_utc":None,
+            "last_error_code":None,
+            "last_error_detail":None,
+            "provider_post_id":None,
+            "thumbnail_applied":None,
+            "container_id":None,
+            "container_created_at_utc":None,
+            "recovered_from_missed":False,
+            "reconciled_at_utc":None,
+            "created_at_utc":now_utc.isoformat(),
+            "updated_at_utc":now_utc.isoformat(),
+            "asset":a,
+        }
+        seen_media.add((channel,video_sha))
+        seen_slots.add((channel,ctype,utc_at.isoformat()))
+        pending.append((fp,rec))
+    # Phase 2: Persist validated records (recovering cleanly if an identical unindexed orphan exists).
+    for fp,rec in pending:
+        try:
+            _save_schedule_record(table,fp,rec,expected_rev=None)
+        except ClientError as exc:
+            if exc.response.get("Error",{}).get("Code")!="ConditionalCheckFailedException":
+                raise
+            _,orphan=_load_schedule_record(table,fp)
+            if not orphan or orphan.get("asset")!=rec["asset"]:
+                raise ValueError("existing unindexed schedule record conflicts with incoming asset")
+        scheduled.append(fp)
+    if scheduled:
+        _save_schedule_index(table,index_row,existing_fps+scheduled,now)
+    return {
+        "status":"SCHEDULED" if scheduled else "ALREADY_SCHEDULED",
+        "day":day,
+        "scheduled_count":len(scheduled),
+        "already_scheduled_count":len(already),
+        "verified_media_objects":len(verified_media),
+        "fingerprints":scheduled+already,
+        "publication_authorized":False,
+    }
+
+
+def ingest_s3_content_package(table,day,now,s3,manifest_key,manifest_version_id=None):
+    """Ingest and persistently schedule a complete approved content package manifest from private S3."""
+    if not isinstance(manifest_key,str) or not manifest_key.startswith(NATIVE_PREFIX) or not manifest_key.endswith(".json") or ".." in manifest_key or len(manifest_key)>256:
+        raise ValueError("invalid S3 package manifest key")
+    args={"Bucket":NATIVE_BUCKET,"Key":manifest_key,"ExpectedBucketOwner":NATIVE_ACCOUNT}
+    if manifest_version_id is not None:
+        if not isinstance(manifest_version_id,str) or not 1<=len(manifest_version_id)<=1024 or manifest_version_id=="null":
+            raise ValueError("invalid manifest version_id")
+        args["VersionId"]=manifest_version_id
+    obj=s3.get_object(**args)
+    if obj.get("ContentLength",0)<=0 or obj["ContentLength"]>500_000:
+        raise ValueError("package manifest exceeds bounded size")
+    body=obj["Body"]
+    try:
+        raw=body.read(500_001)
+    finally:
+        body.close()
+    if len(raw)>500_000:
+        raise ValueError("package manifest exceeds bounded size")
+    manifest=json.loads(raw.decode("utf-8"))
+    if (not isinstance(manifest,dict) or manifest.get("schema")!=PACKAGE_SCHEMA
+            or manifest.get("native_only") is not True or manifest.get("publora_fallback") is not False
+            or manifest.get("timezone")!=IST_ZONE_NAME):
+        raise ValueError("invalid native package manifest contract")
+    bindings=manifest.get("account_bindings") or {}
+    if (bindings.get("youtube_channel_id")!=YT_CHANNEL_ID
+            or str(bindings.get("instagram_account_id"))!=IG_ACTOR_ID
+            or str(bindings.get("instagram_handle","")).casefold()!="launchlayer.tech"):
+        raise ValueError("package account binding mismatch")
+    assets=manifest.get("assets")
+    if not isinstance(assets,list) or not 1<=len(assets)<=100:
+        raise ValueError("package requires 1..100 approved assets")
+    if "assets_sha256" in manifest and manifest["assets_sha256"]!=digest(assets):
+        raise ValueError("package manifest assets_sha256 mismatch")
+    out=schedule_approved_assets(table,day,now,assets,digest(assets),s3=s3,verify_media=True)
+    out["package_id"]=manifest.get("package_id")
+    out["manifest_sha256"]=hashlib.sha256(raw).hexdigest()
+    return out
+
+
+def _youtube_access_token(ssm,http_fn,*,require_upload=True):
+    try:
+        param=ssm.get_parameter(Name="/launchlayer/youtube/oauth",WithDecryption=True)["Parameter"]
+        if param.get("Type")!="SecureString":
+            raise PublishFailure("CREDENTIALS_EXPIRED","YouTube SecureString credential required",retryable=False,uncertain=False)
+        cfg=json.loads(param["Value"])
+    except PublishFailure:
+        raise
+    except Exception:
+        raise PublishFailure("CREDENTIALS_EXPIRED","YouTube OAuth credential unavailable",retryable=False,uncertain=False)
+    scopes=set(str(cfg.get("scope","")).split())|set(cfg.get("scopes") or [])
+    if require_upload and "https://www.googleapis.com/auth/youtube.upload" not in scopes:
+        raise PublishFailure("INSUFFICIENT_PERMISSIONS","youtube.upload OAuth scope not configured",retryable=False,uncertain=False)
+    if any(not isinstance(cfg.get(k),str) or not cfg[k] for k in ("client_id","client_secret","refresh_token")):
+        raise PublishFailure("CREDENTIALS_EXPIRED","YouTube OAuth configuration incomplete",retryable=False,uncertain=False)
+    try:
+        token_res=http_fn(
+            "https://oauth2.googleapis.com/token",
+            {"Content-Type":"application/x-www-form-urlencoded"},
+            urllib.parse.urlencode({"client_id":cfg["client_id"],"client_secret":cfg["client_secret"],
+                                    "refresh_token":cfg["refresh_token"],"grant_type":"refresh_token"}).encode(),
+        )
+    except Exception as exc:
+        raise _classify_http_error(exc,stage="pre_submit",platform="YouTube")
+    access_token=token_res.get("access_token") if isinstance(token_res,dict) else None
+    if not access_token:
+        raise PublishFailure("CREDENTIALS_EXPIRED","YouTube token exchange returned no access_token",retryable=False,uncertain=False)
+    try:
+        ch=http_fn(f"{YT_CHANNELS_URL}?part=id&mine=true",{"Authorization":"Bearer "+access_token,"Accept":"application/json"})
+    except Exception as exc:
+        raise _classify_http_error(exc,stage="pre_submit",platform="YouTube")
+    if [x.get("id") for x in (ch.get("items") or [])]!=[YT_CHANNEL_ID]:
+        raise PublishFailure("INSUFFICIENT_PERMISSIONS","wrong YouTube brand channel",retryable=False,uncertain=False)
+    return access_token
+
+
+def _youtube_upload_thumbnail(access_token,vid,cover_bytes,cover_mime,raw_http_fn):
+    try:
+        url=f"{YT_THUMBNAIL_UPLOAD_URL}?videoId={urllib.parse.quote(vid)}&uploadType=media"
+        status,_,raw=raw_http_fn(url,headers={"Authorization":"Bearer "+access_token,"Content-Type":cover_mime},data=cover_bytes,method="POST")
+        parsed=json.loads(raw.decode("utf-8")) if raw else {}
+        return 200<=status<300 and bool(parsed.get("items"))
+    except Exception:
+        return False
+
+
+def _publish_youtube_scheduled(ssm,s3,asset,now,*,http_fn=None,raw_http_fn=None):
+    """Native YouTube Data API v3 resumable upload + custom thumbnail upload + status readback."""
+    http_fn=http_fn or _official_http
+    raw_http_fn=raw_http_fn or _official_http_raw
+    n=normalize_native_payload(asset)
+    access_token=_youtube_access_token(ssm,http_fn,require_upload=True)
+    try:
+        cover_bytes,cover_mime,_=_read_verified_cover(s3,n["cover"])
+        video_args,_,_=native_object_stream_verify(s3,n["video"],"video")
+    except Exception as exc:
+        if isinstance(exc,ClientError):
+            code=exc.response.get("Error",{}).get("Code","")
+            if code in ("AccessDenied","403"):
+                raise PublishFailure("INSUFFICIENT_PERMISSIONS","S3 read denied for YouTube media",retryable=False,uncertain=False)
+            if code in ("NoSuchKey","NoSuchVersion","404"):
+                raise PublishFailure("INVALID_MEDIA","S3 media object missing",retryable=False,uncertain=False)
+            raise PublishFailure("TRANSIENT_PRE_SUBMIT","S3 transient error: "+code,retryable=True,uncertain=False)
+        raise PublishFailure("INVALID_MEDIA","YouTube media verification failed: "+type(exc).__name__,retryable=False,uncertain=False)
+    ctype=n.get("content_type","short")
+    description=_compose_platform_text(n["copy"],asset,5000,suffix="#Shorts" if ctype=="short" else "")
+    meta={
+        "snippet":{
+            "title":n["title"].strip()[:100],
+            "description":description,
+            "categoryId":"28",
+            "tags":n["tags"],
+        },
+        "status":{
+            "privacyStatus":"public",
+            "selfDeclaredMadeForKids":False,
+            "containsSyntheticMedia":True,
+        },
+    }
+    meta_bytes=json.dumps(meta,ensure_ascii=False).encode("utf-8")
+    total_size=n["video"]["bytes"]
+    try:
+        status,resp_headers,_=raw_http_fn(
+            YT_RESUMABLE_UPLOAD_URL,
+            headers={
+                "Authorization":"Bearer "+access_token,
+                "Content-Type":"application/json; charset=UTF-8",
+                "X-Upload-Content-Length":str(total_size),
+                "X-Upload-Content-Type":"video/mp4",
+            },
+            data=meta_bytes,
+            method="POST",
+        )
+    except Exception as exc:
+        raise _classify_http_error(exc,stage="pre_submit",platform="YouTube")
+    upload_uri=resp_headers.get("location")
+    parsed_uri=urllib.parse.urlparse(upload_uri or "")
+    if parsed_uri.scheme!="https" or parsed_uri.hostname not in ("www.googleapis.com","upload.googleapis.com"):
+        raise PublishFailure("TRANSIENT_PRE_SUBMIT",f"YouTube resumable session missing valid Google Location (HTTP {status})",retryable=True,uncertain=False)
+
+    # Stream exact 256 KiB-aligned (8 MiB) chunks from S3 to YouTube resumable upload URI.
+    # Non-final chunks expect HTTP 308 Resume Incomplete; final chunk transitions into post_submit.
+    obj=s3.get_object(**video_args,ExpectedBucketOwner=NATIVE_ACCOUNT)
+    body=obj["Body"]
+    offset=0
+    final_raw=b""
+    try:
+        while offset<total_size:
+            target_len=min(YOUTUBE_CHUNK_SIZE,total_size-offset)
+            parts=[]; got=0
+            while got<target_len:
+                part=body.read(target_len-got)
+                if not part:
+                    break
+                parts.append(part); got+=len(part)
+            chunk=b"".join(parts)
+            if len(chunk)!=target_len:
+                raise PublishFailure("INVALID_MEDIA","unexpected EOF reading video from S3",retryable=False,uncertain=False)
+            end=offset+len(chunk)-1
+            is_final=(offset+len(chunk))>=total_size
+            stage="post_submit" if is_final else "pre_submit"
+            try:
+                ustatus,_,uraw=raw_http_fn(
+                    upload_uri,
+                    headers={
+                        "Authorization":"Bearer "+access_token,
+                        "Content-Type":"video/mp4",
+                        "Content-Length":str(len(chunk)),
+                        "Content-Range":f"bytes {offset}-{end}/{total_size}",
+                    },
+                    data=chunk,
+                    method="PUT",
+                )
+            except Exception as exc:
+                raise _classify_http_error(exc,stage=stage,platform="YouTube")
+            offset+=len(chunk)
+            if is_final:
+                final_raw=uraw
+                if ustatus not in (200,201):
+                    raise PublishFailure("POST_SUBMIT_UNCERTAIN",f"YouTube final upload status {ustatus}",retryable=False,uncertain=True)
+            elif ustatus!=308:
+                raise PublishFailure("TRANSIENT_PRE_SUBMIT",f"YouTube chunk upload unexpected status {ustatus}",retryable=True,uncertain=False)
+    finally:
+        body.close()
+
+    try:
+        uploaded=json.loads(final_raw.decode("utf-8")) if final_raw else {}
+    except Exception:
+        raise PublishFailure("POST_SUBMIT_UNCERTAIN","YouTube upload returned non-JSON response",retryable=False,uncertain=True)
+    vid=uploaded.get("id")
+    if not isinstance(vid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}",vid):
+        raise PublishFailure("POST_SUBMIT_UNCERTAIN","YouTube upload response missing video id",retryable=False,uncertain=True)
+
+    thumb_ok=_youtube_upload_thumbnail(access_token,vid,cover_bytes,cover_mime,raw_http_fn)
+    try:
+        v=http_fn(f"{YT_VIDEO_LIST}?part=snippet,status,processingDetails&id={vid}",{"Authorization":"Bearer "+access_token,"Accept":"application/json"})
+        items=v.get("items") or []
+        if (len(items)==1 and items[0].get("id")==vid
+                and items[0].get("snippet",{}).get("channelId")==YT_CHANNEL_ID
+                and items[0].get("status",{}).get("privacyStatus")=="public"
+                and items[0].get("status",{}).get("uploadStatus")=="processed"):
+            return {"status":"PUBLISHED","provider_post_id":vid,"thumbnail_applied":thumb_ok}
+    except Exception:
+        pass
+    return {"status":"SUBMITTED","provider_post_id":vid,"thumbnail_applied":thumb_ok}
+
+
+def _instagram_auth_and_verify(ssm,http_fn):
+    try:
+        param=ssm.get_parameter(Name="/launchlayer/instagram/access-token",WithDecryption=True)["Parameter"]
+        if param.get("Type")!="SecureString":
+            raise PublishFailure("CREDENTIALS_EXPIRED","Instagram SecureString credential required",retryable=False,uncertain=False)
+        token,base,graph=_instagram_credential(param["Value"])
+        if not token:
+            raise PublishFailure("CREDENTIALS_EXPIRED","Instagram access token missing or malformed",retryable=False,uncertain=False)
+    except PublishFailure:
+        raise
+    except Exception:
+        raise PublishFailure("CREDENTIALS_EXPIRED","Instagram credential unavailable",retryable=False,uncertain=False)
+    try:
+        if graph:
+            actor=http_fn(f"{base}{IG_ACTOR_ID}?fields=id,username",{"Authorization":"Bearer "+token,"Accept":"application/json"})
+            actor_id=actor.get("id")
+        else:
+            actor=http_fn(f"{IG_GRAPH_BASE}me?fields=user_id,username",{"Authorization":"Bearer "+token,"Accept":"application/json"})
+            actor_id=actor.get("user_id")
+    except Exception as exc:
+        raise _classify_http_error(exc,stage="pre_submit",platform="Instagram")
+    if str(actor_id)!=IG_ACTOR_ID or str(actor.get("username","")).casefold()!="launchlayer.tech":
+        raise PublishFailure("INSUFFICIENT_PERMISSIONS","wrong Instagram account binding",retryable=False,uncertain=False)
+    return token,base,graph
+
+
+def _publish_instagram_scheduled(ssm,s3,asset,now,*,http_fn=None,sleep=time.sleep):
+    """Native Instagram Reels container creation, polling, and publication with uncertainty safety."""
+    http_fn=http_fn or _official_http
+    n=normalize_native_payload(asset)
+    token,base,_=_instagram_auth_and_verify(ssm,http_fn)
+    try:
+        video_args,_,_=native_object_stream_verify(s3,n["video"],"video")
+        cover_args,_,_=native_object_stream_verify(s3,n["cover"],"cover")
+        media_url=s3.generate_presigned_url("get_object",Params=video_args,ExpiresIn=3600)
+        cover_url=s3.generate_presigned_url("get_object",Params=cover_args,ExpiresIn=3600)
+    except Exception as exc:
+        if isinstance(exc,ClientError):
+            code=exc.response.get("Error",{}).get("Code","")
+            if code in ("AccessDenied","403"):
+                raise PublishFailure("INSUFFICIENT_PERMISSIONS","S3 read denied for Instagram media",retryable=False,uncertain=False)
+            if code in ("NoSuchKey","NoSuchVersion","404"):
+                raise PublishFailure("INVALID_MEDIA","S3 media object missing",retryable=False,uncertain=False)
+            raise PublishFailure("TRANSIENT_PRE_SUBMIT","S3 transient error: "+code,retryable=True,uncertain=False)
+        raise PublishFailure("INVALID_MEDIA","Instagram media verification failed: "+type(exc).__name__,retryable=False,uncertain=False)
+    if not isinstance(media_url,str) or not media_url.startswith("https://") or not isinstance(cover_url,str) or not cover_url.startswith("https://"):
+        raise PublishFailure("INVALID_MEDIA","presigned HTTPS URLs required",retryable=False,uncertain=False)
+    caption=_compose_platform_text(n["copy"],asset,2200)
+    try:
+        container=http_fn(
+            f"{base}{IG_ACTOR_ID}/media",
+            {"Content-Type":"application/x-www-form-urlencoded","Authorization":"Bearer "+token},
+            urllib.parse.urlencode({"media_type":"REELS","video_url":media_url,"cover_url":cover_url,"caption":caption,"share_to_feed":"true"}).encode(),
+        )
+    except Exception as exc:
+        raise _classify_http_error(exc,stage="pre_submit",platform="Instagram")
+    cid=str(container.get("id","")) if isinstance(container,dict) else ""
+    if not IG_CONTAINER_ID.fullmatch(cid):
+        raise PublishFailure("TRANSIENT_PRE_SUBMIT","Instagram container id missing",retryable=True,uncertain=False)
+    return _instagram_finish_scheduled(token,base,cid,http_fn,sleep)
+
+
+def _instagram_finish_scheduled(token,base,cid,http_fn,sleep):
+    code="UNKNOWN"
+    for attempt in range(IG_STATUS_ATTEMPTS):
+        if attempt:
+            sleep(IG_STATUS_INTERVAL)
+        try:
+            code=_instagram_container_status(token,cid,http_fn,base)
+        except Exception:
+            code="UNKNOWN"
+        if code not in ("IN_PROGRESS","UNKNOWN"):
+            break
+    if code in ("ERROR","EXPIRED"):
+        raise PublishFailure("TRANSIENT_PRE_SUBMIT","Instagram container "+code,retryable=True,uncertain=False,container_id=cid)
+    if code=="PUBLISHED":
+        raise PublishFailure("POST_SUBMIT_UNCERTAIN","Instagram container already published; reconcile receipt",retryable=False,uncertain=True,container_id=cid)
+    if code!="FINISHED":
+        return {"status":"CONTAINER_PENDING","container_id":cid,"reason":"Instagram container processing"}
+    try:
+        pub=http_fn(
+            f"{base}{IG_ACTOR_ID}/media_publish",
+            {"Content-Type":"application/x-www-form-urlencoded","Authorization":"Bearer "+token},
+            urllib.parse.urlencode({"creation_id":cid}).encode(),
+        )
+    except Exception as exc:
+        pf=_classify_http_error(exc,stage="post_submit",platform="Instagram")
+        pf.container_id=cid
+        raise pf
+    pid=str(pub.get("id","")) if isinstance(pub,dict) else ""
+    if not pid:
+        raise PublishFailure("POST_SUBMIT_UNCERTAIN","Instagram media_publish response missing id",retryable=False,uncertain=True,container_id=cid)
+    return {"status":"PUBLISHED","provider_post_id":pid,"container_id":cid}
+
+
+def _set_channel_delivery_state(table,channel,status,fp,day,now,*,provider_post_id=None):
+    """Synchronize channel-level delivery-state-v1#<Channel> so legacy and scheduled lanes share uncertainty freezes."""
+    item={"pk":f"nickfury#autonomy#delivery-state-v1#{channel}","status":status,"channel":channel,"fingerprint":fp,"day":day,"updated_at":now.astimezone(timezone.utc).isoformat()}
+    if provider_post_id:
+        item["provider_post_id"]=provider_post_id
+    if status!="UNCERTAIN":
+        item["expires"]=int(now.timestamp())+TTL
+    table.put_item(Item=item)
+
+
+def reconcile_scheduled_item(table,ssm,record,day,now,*,http_fn=None,sleep=time.sleep,allow_publish=False):
+    """Read-only reconciliation for SUBMITTED, CONTAINER_PENDING, or UNCERTAIN scheduled items.
+    Never publishes when allow_publish=False; never blindly replays an uncertain submission."""
+    http_fn=http_fn or _official_http
+    state=record["state"]; channel=record["channel"]; fp=record["fingerprint"]; vsha=record["video_sha256"]
+    now_utc=now.astimezone(timezone.utc)
+    if state not in ("SUBMITTED","CONTAINER_PENDING","UNCERTAIN"):
+        return {"status":state,"reconciled":False}
+    expected_rev=int(record["rev"])
+    if channel=="YouTube":
+        try:
+            token=_youtube_access_token(ssm,http_fn,require_upload=False)
+        except PublishFailure as pf:
+            record_alert(table,now,code=pf.code,severity="CRITICAL",channel=channel,fingerprint=fp,detail=pf.detail)
+            return {"status":"RECONCILIATION_REQUIRED","reason":pf.code}
+        headers={"Authorization":"Bearer "+token,"Accept":"application/json"}
+        vid=record.get("provider_post_id")
+        if not vid and state=="UNCERTAIN":
+            # Look up recent uploads on the exact brand channel to recover genuine receipt without re-uploading.
+            try:
+                ch=http_fn(f"{YT_CHANNELS_URL}?part=contentDetails&mine=true",headers)
+                uploads=ch["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
+                pl=http_fn(f"{YT_PLAYLIST_ITEMS_URL}?part=snippet&playlistId={urllib.parse.quote(uploads)}&maxResults=10",headers)
+                expected_title=record["asset"]["native_payload"]["title"].strip()[:100]
+                ref_ts=_parse_provider_ts(record.get("last_attempt_at_utc") or record["publish_at_utc"])
+                for item in pl.get("items") or []:
+                    sn=item.get("snippet") or {}
+                    pub_raw=sn.get("publishedAt","")
+                    cand_vid=(sn.get("resourceId") or {}).get("videoId")
+                    if sn.get("title")==expected_title and isinstance(cand_vid,str) and re.fullmatch(r"[A-Za-z0-9_-]{11}",cand_vid):
+                        pub_dt=_parse_provider_ts(pub_raw)
+                        if ref_ts-timedelta(minutes=5)<=pub_dt<=ref_ts+timedelta(minutes=60):
+                            vid=cand_vid
+                            break
+            except Exception:
+                return {"status":"RECONCILIATION_REQUIRED","reason":"youtube uploads lookup unavailable"}
+        if not vid:
+            return {"status":"RECONCILIATION_REQUIRED","reason":"uncertain YouTube upload not found on channel; manual verification required"}
+        try:
+            data=http_fn(f"{YT_VIDEO_LIST}?part=snippet,status,processingDetails&id={vid}",headers)
+        except Exception:
+            return {"status":"RECONCILIATION_REQUIRED","reason":"youtube status readback unavailable"}
+        items=data.get("items") or []
+        if len(items)!=1 or items[0].get("id")!=vid or items[0].get("snippet",{}).get("channelId")!=YT_CHANNEL_ID:
+            return {"status":"RECONCILIATION_REQUIRED","reason":"youtube video receipt mismatch"}
+        st=items[0].get("status") or {}
+        up=st.get("uploadStatus")
+        if up=="processed" and st.get("privacyStatus")=="public":
+            record["state"]="PUBLISHED"
+            record["provider_post_id"]=vid
+            record["reconciled_at_utc"]=now_utc.isoformat()
+            record["updated_at_utc"]=now_utc.isoformat()
+            _set_durable_locks(table,channel,fp,vsha,day,now,"PUBLISHED",provider_post_id=vid)
+            _set_channel_delivery_state(table,channel,"PUBLISHED",fp,day,now,provider_post_id=vid)
+            _save_schedule_record(table,fp,record,expected_rev=expected_rev)
+            try:save_used_fingerprint(table,channel,fp,now)
+            except Exception:pass
+            return {"status":"PUBLISHED","provider_post_id":vid,"reconciled":True}
+        if up in ("failed","rejected","deleted"):
+            record["state"]="FAILED_TERMINAL"
+            record["provider_post_id"]=vid
+            record["last_error_code"]="YOUTUBE_UPLOAD_"+str(up).upper()
+            record["reconciled_at_utc"]=now_utc.isoformat()
+            record["updated_at_utc"]=now_utc.isoformat()
+            _save_schedule_record(table,fp,record,expected_rev=expected_rev)
+            record_alert(table,now,code="TERMINAL_FAILURE",severity="CRITICAL",channel=channel,fingerprint=fp,detail=f"YouTube upload status {up}")
+            return {"status":"FAILED_TERMINAL","provider_post_id":vid,"reconciled":True}
+        if state=="UNCERTAIN":
+            record["state"]="SUBMITTED"
+            record["provider_post_id"]=vid
+            record["reconciled_at_utc"]=now_utc.isoformat()
+            record["updated_at_utc"]=now_utc.isoformat()
+            _set_durable_locks(table,channel,fp,vsha,day,now,"SUBMITTED",provider_post_id=vid)
+            _set_channel_delivery_state(table,channel,"SUBMITTED",fp,day,now,provider_post_id=vid)
+            _save_schedule_record(table,fp,record,expected_rev=expected_rev)
+        return {"status":"SUBMITTED","provider_post_id":vid,"reconciled":True}
+
+    # Instagram reconciliation
+    cid=record.get("container_id")
+    if not isinstance(cid,str) or not IG_CONTAINER_ID.fullmatch(cid):
+        return {"status":"RECONCILIATION_REQUIRED","reason":"missing Instagram container_id"}
+    try:
+        token,base,_=_instagram_auth_and_verify(ssm,http_fn)
+    except PublishFailure as pf:
+        record_alert(table,now,code=pf.code,severity="CRITICAL",channel=channel,fingerprint=fp,detail=pf.detail)
+        return {"status":"RECONCILIATION_REQUIRED","reason":pf.code}
+    try:
+        code=_instagram_container_status(token,cid,http_fn,base)
+    except Exception:
+        return {"status":"RECONCILIATION_REQUIRED","reason":"instagram container lookup unavailable"}
+    if code=="PUBLISHED":
+        # Recover exact media post ID via recent IG account media readback.
+        try:
+            recent=http_fn(f"{base}{IG_ACTOR_ID}/media?fields=id,caption,timestamp,media_type&limit=10",{"Authorization":"Bearer "+token,"Accept":"application/json"})
+            expected_caption=_compose_platform_text(record["asset"]["native_payload"]["copy"],record["asset"],2200)
+            ref_ts=_parse_provider_ts(record.get("container_created_at_utc") or record["publish_at_utc"])
+            matched_id=None
+            for item in recent.get("data") or []:
+                cap=str(item.get("caption",""))
+                ts_raw=str(item.get("timestamp",""))
+                if cap==expected_caption and item.get("id"):
+                    if ts_raw:
+                        ts_dt=_parse_provider_ts(ts_raw)
+                        if not (ref_ts-timedelta(minutes=5)<=ts_dt<=now_utc+timedelta(minutes=5)):
+                            continue
+                    matched_id=str(item["id"])
+                    break
+            if matched_id:
+                record["state"]="PUBLISHED"
+                record["provider_post_id"]=matched_id
+                record["reconciled_at_utc"]=now_utc.isoformat()
+                record["updated_at_utc"]=now_utc.isoformat()
+                _set_durable_locks(table,channel,fp,vsha,day,now,"PUBLISHED",provider_post_id=matched_id,container_id=cid)
+                _set_channel_delivery_state(table,channel,"PUBLISHED",fp,day,now,provider_post_id=matched_id)
+                _save_schedule_record(table,fp,record,expected_rev=expected_rev)
+                try:save_used_fingerprint(table,channel,fp,now)
+                except Exception:pass
+                return {"status":"PUBLISHED","provider_post_id":matched_id,"reconciled":True}
+        except Exception:
+            pass
+        return {"status":"RECONCILIATION_REQUIRED","reason":"instagram container published; post id not yet matched"}
+    if state=="UNCERTAIN":
+        return {"status":"RECONCILIATION_REQUIRED","reason":f"uncertain Instagram publish (container={code}); manual verification required"}
+    # state == CONTAINER_PENDING
+    created_raw=record.get("container_created_at_utc")
+    expired=False
+    created_day=None
+    try:
+        created_dt=_parse_provider_ts(created_raw)
+        created_day=created_dt.astimezone(IST).date().isoformat()
+        expired=now_utc-created_dt>=IG_CONTAINER_TTL
+    except Exception:
+        expired=True
+    if expired or code in ("ERROR","EXPIRED"):
+        record["attempt_count"]=int(record.get("attempt_count",0))+1
+        record["container_id"]=None
+        record["container_created_at_utc"]=None
+        record["updated_at_utc"]=now_utc.isoformat()
+        _set_durable_locks(table,channel,fp,vsha,day,now,"RELEASED")
+        if created_day==day:
+            _release_channel_quota(table,day,channel,now)
+        if record["attempt_count"]>=int(record.get("max_attempts",DEFAULT_MAX_RETRY_ATTEMPTS)):
+            record["state"]="FAILED_TERMINAL"
+            record["last_error_code"]="RETRY_EXHAUSTED"
+            record["last_error_detail"]="Instagram container "+("EXPIRED" if expired else code)
+            _save_schedule_record(table,fp,record,expected_rev=expected_rev)
+            record_alert(table,now,code="RETRY_EXHAUSTED",severity="CRITICAL",channel=channel,fingerprint=fp,detail=record["last_error_detail"])
+            return {"status":"FAILED_TERMINAL","reason":"RETRY_EXHAUSTED","reconciled":True}
+        backoff=_next_backoff_seconds(record["attempt_count"])
+        record["state"]="RETRY_SCHEDULED"
+        record["next_retry_at_utc"]=(now_utc+timedelta(seconds=backoff)).isoformat()
+        record["last_error_code"]="CONTAINER_"+("EXPIRED" if expired else code)
+        _save_schedule_record(table,fp,record,expected_rev=expected_rev)
+        return {"status":"RETRY_SCHEDULED","next_retry_at_utc":record["next_retry_at_utc"],"reconciled":True}
+    if code=="FINISHED":
+        if not allow_publish:
+            return {"status":"CONTAINER_FINISHED_HOLD","container_id":cid,"reconciled":False,"publication_authorized":False}
+        try:
+            out=_instagram_finish_scheduled(token,base,cid,http_fn,sleep)
+            record["state"]="PUBLISHED"
+            record["provider_post_id"]=out["provider_post_id"]
+            record["reconciled_at_utc"]=now_utc.isoformat()
+            record["updated_at_utc"]=now_utc.isoformat()
+            _set_durable_locks(table,channel,fp,vsha,day,now,"PUBLISHED",provider_post_id=out["provider_post_id"],container_id=cid)
+            _set_channel_delivery_state(table,channel,"PUBLISHED",fp,day,now,provider_post_id=out["provider_post_id"])
+            _save_schedule_record(table,fp,record,expected_rev=expected_rev)
+            try:save_used_fingerprint(table,channel,fp,now)
+            except Exception:pass
+            return {"status":"PUBLISHED","provider_post_id":out["provider_post_id"],"reconciled":True}
+        except PublishFailure as pf:
+            if pf.uncertain:
+                record["state"]="UNCERTAIN"
+                record["last_error_code"]=pf.code
+                record["last_error_detail"]=pf.detail
+                record["updated_at_utc"]=now_utc.isoformat()
+                _set_durable_locks(table,channel,fp,vsha,day,now,"UNCERTAIN",container_id=cid)
+                _set_channel_delivery_state(table,channel,"UNCERTAIN",fp,day,now)
+                _save_schedule_record(table,fp,record,expected_rev=expected_rev)
+                record_alert(table,now,code="UNCERTAIN_OUTCOME",severity="CRITICAL",channel=channel,fingerprint=fp,detail=pf.detail)
+                return {"status":"UNCERTAIN","reason":pf.detail,"reconciled":True}
+            return {"status":"RECONCILIATION_REQUIRED","reason":pf.detail}
+    return {"status":"CONTAINER_PENDING","container_id":cid,"reconciled":False}
+
+
+def reconcile_scheduled_queue(table,ssm,day,now,*,http_fn=None,sleep=time.sleep,allow_publish=False):
+    _,fps=_load_schedule_index(table)
+    outcomes={}
+    for fp in fps:
+        _,rec=_load_schedule_record(table,fp)
+        if not rec or rec.get("state") not in ("SUBMITTED","CONTAINER_PENDING","UNCERTAIN"):
+            continue
+        outcomes[fp]=reconcile_scheduled_item(table,ssm,rec,day,now,http_fn=http_fn,sleep=sleep,allow_publish=allow_publish)
+    return {"status":"RECONCILED","day":day,"checked":len(outcomes),"outcomes":outcomes,"publication_authorized":False}
+
+
+def schedule_status(table,now):
+    """Read-only view of persistent multi-day schedule records, platform readiness, and recent alerts."""
+    _,fps=_load_schedule_index(table)
+    counts={}; items=[]
+    for fp in fps:
+        _,rec=_load_schedule_record(table,fp)
+        if not rec:
+            continue
+        st=rec["state"]
+        counts[st]=counts.get(st,0)+1
+        items.append({
+            "fingerprint":fp,
+            "asset_id":rec.get("asset_id"),
+            "package_id":rec.get("package_id"),
+            "channel":rec["channel"],
+            "content_type":rec.get("content_type"),
+            "timezone":rec.get("timezone",IST_ZONE_NAME),
+            "publish_at_ist":rec["publish_at_ist"],
+            "publish_at_utc":rec["publish_at_utc"],
+            "recovery_deadline_utc":rec.get("recovery_deadline_utc"),
+            "state":st,
+            "attempt_count":rec.get("attempt_count",0),
+            "max_attempts":rec.get("max_attempts",DEFAULT_MAX_RETRY_ATTEMPTS),
+            "next_retry_at_utc":rec.get("next_retry_at_utc"),
+            "provider_post_id":rec.get("provider_post_id"),
+            "thumbnail_applied":rec.get("thumbnail_applied"),
+            "recovered_from_missed":rec.get("recovered_from_missed",False),
+            "last_error_code":rec.get("last_error_code"),
+        })
+    day=now.astimezone(IST).date().isoformat()
+    arow=table.get_item(Key={"pk":ALERT_PREFIX+day},ConsistentRead=True).get("Item") or {}
+    alerts=json.loads(arow["data"]) if arow.get("data") else []
+    return {
+        "status":"OBSERVED",
+        "day":day,
+        "timezone":IST_ZONE_NAME,
+        "budget_fresh":native_budget_ok(table,now),
+        "counts":counts,
+        "items":items,
+        "alerts_today":alerts,
+        "publication_authorized":False,
+    }
+
+
+def run_scheduled_queue(table,ssm,day,now,*,http_request=None,raw_http_request=None,legacy_disabled=False,config=None,sleep=None,s3=None):
+    """Execute due, missed-recoverable, and backoff-ready scheduled items independently per platform."""
+    if os.environ.get("AUTONOMY_ENABLED")!="true" or os.environ.get("AUTO_PUBLISH_ENABLED")!="true":
+        return {"status":"DISABLED","published":0,"channels":{}}
+    if not legacy_disabled:
+        return {"status":"BLOCKED","reason":"legacy publisher must be disabled (single-writer rule)","published":0,"channels":{}}
+    if config is None:
+        cfg_row=table.get_item(Key={"pk":"nickfury#autonomy#config-v1"},ConsistentRead=True).get("Item") or {}
+        if not cfg_row.get("data"):
+            return {"status":"DISABLED","reason":"autonomy config missing","published":0,"channels":{}}
+        config=json.loads(cfg_row["data"])
+    if not config.get("global_enabled") or config.get("kill_switch") or not config.get("social",{}).get("auto_publish_enabled"):
+        return {"status":"BLOCKED" if config.get("kill_switch") else "DISABLED","published":0,"channels":{}}
+
+    now_utc=now.astimezone(timezone.utc)
+    http_fn=http_request or _official_http
+    raw_http_fn=raw_http_request or _official_http_raw
+    sleep=sleep or time.sleep
+    _,fps=_load_schedule_index(table)
+    by_channel={"YouTube":[],"Instagram":[]}
+    for fp in fps:
+        _,rec=_load_schedule_record(table,fp)
+        if rec and rec.get("channel") in by_channel:
+            by_channel[rec["channel"]].append(rec)
+
+    published=0
+    channel_results={}
+    platform_outcomes={}
+
+    for channel in ("YouTube","Instagram"):
+        ch_cfg=config.get("social",{}).get("channels",{}).get(channel,{})
+        if ch_cfg.get("paused") is True:
+            channel_results[channel]={"status":"PAUSED","items":[]}; continue
+        if not ch_cfg.get("enabled"):
+            channel_results[channel]={"status":"DISABLED","items":[]}; continue
+        records=sorted(by_channel[channel],key=lambda r:(r["publish_at_utc"],r["fingerprint"]))
+        outcomes=[]
+        channel_failed=False
+        channel_published=0
+        channel_frozen=False
+        ch_state=table.get_item(Key={"pk":f"nickfury#autonomy#delivery-state-v1#{channel}"},ConsistentRead=True).get("Item") or {}
+        if ch_state.get("status")=="UNCERTAIN" and not any(r["fingerprint"]==ch_state.get("fingerprint") for r in records):
+            channel_results[channel]={"status":"RECONCILIATION_REQUIRED","published":0,"items":[],"reason":"external uncertain channel delivery"}
+            platform_outcomes[channel]={"published":0,"failed":True}
+            continue
+        # Pass 1: Reconcile all in-flight / uncertain items on this channel before publishing any new slot.
+        for rec in records:
+            fp=rec["fingerprint"]; st=rec["state"]
+            if st not in ("SUBMITTED","CONTAINER_PENDING","UNCERTAIN"):
+                continue
+            can_finish=False
+            if st=="CONTAINER_PENDING":
+                try:
+                    deadline_utc=_parse_provider_ts(rec["recovery_deadline_utc"])
+                    validated=validate_approved_assets([rec["asset"]])[0]
+                    can_finish=(validated["fingerprint"]==fp and now_utc<=deadline_utc and native_budget_ok(table,now))
+                except Exception:
+                    can_finish=False
+            r_out=reconcile_scheduled_item(table,ssm,rec,day,now,http_fn=http_fn,sleep=sleep,allow_publish=can_finish)
+            outcomes.append({"fingerprint":fp,**r_out})
+            if r_out.get("status")=="PUBLISHED":
+                published+=1; channel_published+=1
+            elif r_out.get("status") in ("UNCERTAIN","RECONCILIATION_REQUIRED"):
+                channel_frozen=True; channel_failed=True
+        if channel_frozen:
+            channel_results[channel]={"status":"RECONCILIATION_REQUIRED","published":channel_published,"items":outcomes}
+            platform_outcomes[channel]={"published":channel_published,"failed":True}
+            continue
+        # Pass 2: Execute due, recovering, or backoff-ready slots on this channel.
+        for rec in records:
+            fp=rec["fingerprint"]; st=rec["state"]; vsha=rec["video_sha256"]
+            if st in ("PUBLISHED","FAILED_TERMINAL","MISSED_EXPIRED","SUBMITTED","CONTAINER_PENDING","UNCERTAIN"):
+                continue
+            due_utc=datetime.fromisoformat(rec["publish_at_utc"].replace("Z","+00:00"))
+            deadline_utc=datetime.fromisoformat(rec["recovery_deadline_utc"].replace("Z","+00:00"))
+            if now_utc<due_utc:
+                continue
+            if now_utc>deadline_utc:
+                expected_rev=int(rec["rev"])
+                rec["state"]="MISSED_EXPIRED"
+                rec["last_error_code"]="MISSED_SCHEDULE"
+                rec["last_error_detail"]="Recovery window elapsed without publication"
+                rec["updated_at_utc"]=now_utc.isoformat()
+                try:
+                    _save_schedule_record(table,fp,rec,expected_rev=expected_rev)
+                except ClientError:
+                    continue
+                record_alert(table,now,code="MISSED_SCHEDULE",severity="CRITICAL",channel=channel,fingerprint=fp,
+                             detail=f"Scheduled slot {rec['publish_at_ist']} missed past recovery deadline")
+                outcomes.append({"fingerprint":fp,"status":"MISSED_EXPIRED"})
+                channel_failed=True
+                continue
+            if st=="RETRY_SCHEDULED":
+                retry_at=datetime.fromisoformat(rec["next_retry_at_utc"].replace("Z","+00:00"))
+                if now_utc<retry_at:
+                    outcomes.append({"fingerprint":fp,"status":"RETRY_WAITING","next_retry_at_utc":rec["next_retry_at_utc"]})
+                    continue
+
+            # Re-verify approval, fingerprint integrity, and fresh budget immediately before execution.
+            try:
+                validated=validate_approved_assets([rec["asset"]])[0]
+                if validated["fingerprint"]!=fp:
+                    raise ValueError("approval fingerprint mismatch")
+            except ValueError as exc:
+                expected_rev=int(rec["rev"])
+                rec["state"]="FAILED_TERMINAL"
+                rec["last_error_code"]="AUTHORIZATION_REJECTED"
+                rec["last_error_detail"]=str(exc)[:240]
+                rec["updated_at_utc"]=now_utc.isoformat()
+                _save_schedule_record(table,fp,rec,expected_rev=expected_rev)
+                record_alert(table,now,code="TERMINAL_FAILURE",severity="CRITICAL",channel=channel,fingerprint=fp,detail=rec["last_error_detail"])
+                outcomes.append({"fingerprint":fp,"status":"FAILED_TERMINAL","reason":"AUTHORIZATION_REJECTED"})
+                channel_failed=True
+                continue
+
+            if not native_budget_ok(table,now):
+                outcomes.append({"fingerprint":fp,"status":"BLOCKED","reason":"fresh verified budget required"})
+                continue
+
+            dup=_check_durable_duplicate(table,channel,fp,vsha)
+            if dup:
+                outcomes.append({"fingerprint":fp,"status":"DUPLICATE_BLOCKED","reason":dup})
+                continue
+
+            daily_cap=min(5,max(1,int(ch_cfg.get("daily_cap",2))))
+            if not _reserve_channel_quota(table,day,channel,daily_cap,now):
+                outcomes.append({"fingerprint":fp,"status":"DAILY_CAP_REACHED"})
+                break
+
+            claimed,claim_err=_claim_durable_locks(table,channel,fp,vsha,day,now)
+            if not claimed:
+                _release_channel_quota(table,day,channel,now)
+                outcomes.append({"fingerprint":fp,"status":claim_err})
+                continue
+
+            if s3 is None:
+                import boto3
+                s3=boto3.client("s3",region_name="ap-south-1")
+
+            expected_rev=int(rec["rev"])
+            is_recovery=(now_utc-due_utc)>=timedelta(minutes=30)
+            rec["last_attempt_at_utc"]=now_utc.isoformat()
+            rec["recovered_from_missed"]=bool(rec.get("recovered_from_missed") or is_recovery)
+            idemp_key=digest({"lane":"social_publish","channel":channel,"fingerprint":fp})
+            try:
+                if channel=="YouTube":
+                    out=_publish_youtube_scheduled(ssm,s3,validated,now,http_fn=http_fn,raw_http_fn=raw_http_fn)
+                else:
+                    out=_publish_instagram_scheduled(ssm,s3,validated,now,http_fn=http_fn,sleep=sleep)
+                final_st=out["status"]
+                rec["state"]=final_st
+                rec["provider_post_id"]=out.get("provider_post_id")
+                rec["thumbnail_applied"]=out.get("thumbnail_applied")
+                rec["container_id"]=out.get("container_id")
+                if final_st=="CONTAINER_PENDING":
+                    rec["container_created_at_utc"]=now_utc.isoformat()
+                rec["last_error_code"]=None
+                rec["last_error_detail"]=None
+                rec["updated_at_utc"]=now_utc.isoformat()
+                _set_durable_locks(table,channel,fp,vsha,day,now,final_st,
+                                   provider_post_id=out.get("provider_post_id"),container_id=out.get("container_id"))
+                _set_channel_delivery_state(table,channel,final_st,fp,day,now,provider_post_id=out.get("provider_post_id"))
+                _save_schedule_record(table,fp,rec,expected_rev=expected_rev)
+                if final_st=="PUBLISHED":
+                    published+=1; channel_published+=1
+                    try:save_used_fingerprint(table,channel,fp,now)
+                    except Exception:pass
+                _autonomy_log(table,now,idempotency_key=idemp_key,channel=channel,action="scheduled_publish",
+                              target_hash=fp,status="EXECUTED" if final_st=="PUBLISHED" else final_st,
+                              detail=f"{channel} {rec.get('content_type')} {final_st}")
+                outcomes.append({"fingerprint":fp,"recovered":is_recovery,**out})
+            except PublishFailure as pf:
+                rec["last_error_code"]=pf.code
+                rec["last_error_detail"]=pf.detail
+                rec["updated_at_utc"]=now_utc.isoformat()
+                if pf.uncertain:
+                    # NEVER retry uncertain post-submission outcomes until reconciled!
+                    rec["state"]="UNCERTAIN"
+                    if pf.container_id:
+                        rec["container_id"]=pf.container_id
+                        rec["container_created_at_utc"]=rec.get("container_created_at_utc") or now_utc.isoformat()
+                    _set_durable_locks(table,channel,fp,vsha,day,now,"UNCERTAIN",container_id=pf.container_id)
+                    _set_channel_delivery_state(table,channel,"UNCERTAIN",fp,day,now)
+                    _save_schedule_record(table,fp,rec,expected_rev=expected_rev)
+                    record_alert(table,now,code="UNCERTAIN_OUTCOME",severity="CRITICAL",channel=channel,fingerprint=fp,detail=pf.detail)
+                    _autonomy_log(table,now,idempotency_key=idemp_key,channel=channel,action="publish_uncertain",target_hash=fp,status="UNCERTAIN",detail=pf.detail)
+                    outcomes.append({"fingerprint":fp,"status":"UNCERTAIN","reason":pf.code})
+                    channel_failed=True
+                    break
+                elif pf.retryable:
+                    # Verified pre-submission transient error: release claim & quota and apply bounded exponential backoff.
+                    _set_durable_locks(table,channel,fp,vsha,day,now,"RELEASED")
+                    _release_channel_quota(table,day,channel,now)
+                    rec["attempt_count"]=int(rec.get("attempt_count",0))+1
+                    if rec["attempt_count"]>=int(rec.get("max_attempts",DEFAULT_MAX_RETRY_ATTEMPTS)):
+                        rec["state"]="FAILED_TERMINAL"
+                        rec["last_error_code"]="RETRY_EXHAUSTED"
+                        _save_schedule_record(table,fp,rec,expected_rev=expected_rev)
+                        record_alert(table,now,code="RETRY_EXHAUSTED",severity="CRITICAL",channel=channel,fingerprint=fp,detail=pf.detail)
+                        outcomes.append({"fingerprint":fp,"status":"FAILED_TERMINAL","reason":"RETRY_EXHAUSTED"})
+                        channel_failed=True
+                    else:
+                        backoff=_next_backoff_seconds(rec["attempt_count"])
+                        next_retry=now_utc+timedelta(seconds=backoff)
+                        if next_retry>deadline_utc:
+                            rec["state"]="MISSED_EXPIRED"
+                            _save_schedule_record(table,fp,rec,expected_rev=expected_rev)
+                            record_alert(table,now,code="MISSED_SCHEDULE",severity="CRITICAL",channel=channel,fingerprint=fp,detail="Backoff exceeds recovery deadline")
+                            outcomes.append({"fingerprint":fp,"status":"MISSED_EXPIRED","reason":"BACKOFF_EXCEEDS_WINDOW"})
+                            channel_failed=True
+                        else:
+                            rec["state"]="RETRY_SCHEDULED"
+                            rec["next_retry_at_utc"]=next_retry.isoformat()
+                            _save_schedule_record(table,fp,rec,expected_rev=expected_rev)
+                            outcomes.append({"fingerprint":fp,"status":"RETRY_SCHEDULED","attempt":rec["attempt_count"],"next_retry_at_utc":rec["next_retry_at_utc"],"reason":pf.code})
+                else:
+                    # Terminal pre-submission failure (expired creds, insufficient permissions, invalid media).
+                    _set_durable_locks(table,channel,fp,vsha,day,now,"RELEASED")
+                    _release_channel_quota(table,day,channel,now)
+                    rec["state"]="FAILED_TERMINAL"
+                    _save_schedule_record(table,fp,rec,expected_rev=expected_rev)
+                    record_alert(table,now,code=pf.code,severity="CRITICAL",channel=channel,fingerprint=fp,detail=pf.detail)
+                    _autonomy_log(table,now,idempotency_key=idemp_key,channel=channel,action="publish_failed_terminal",target_hash=fp,status="FAILED",detail=pf.detail)
+                    outcomes.append({"fingerprint":fp,"status":"FAILED_TERMINAL","reason":pf.code})
+                    channel_failed=True
+                    if pf.code in ("CREDENTIALS_EXPIRED","INSUFFICIENT_PERMISSIONS"):
+                        break
+            except Exception as exc:
+                # Unknown failure: fail closed to UNCERTAIN and preserve durable lock.
+                rec["state"]="UNCERTAIN"
+                rec["last_error_code"]=type(exc).__name__
+                rec["last_error_detail"]="Unexpected execution error; reconcile before any retry"
+                rec["updated_at_utc"]=now_utc.isoformat()
+                _set_durable_locks(table,channel,fp,vsha,day,now,"UNCERTAIN")
+                _set_channel_delivery_state(table,channel,"UNCERTAIN",fp,day,now)
+                _save_schedule_record(table,fp,rec,expected_rev=expected_rev)
+                record_alert(table,now,code="UNCERTAIN_OUTCOME",severity="CRITICAL",channel=channel,fingerprint=fp,detail=rec["last_error_detail"])
+                outcomes.append({"fingerprint":fp,"status":"UNCERTAIN","reason":type(exc).__name__})
+                channel_failed=True
+                break
+        channel_results[channel]={"status":"OK" if not channel_failed else ("PARTIAL" if channel_published else "FAILED"),"published":channel_published,"items":outcomes}
+        platform_outcomes[channel]={"published":channel_published,"failed":channel_failed}
+
+    if any(v["failed"] for v in platform_outcomes.values()) and any(v["published"]>0 for v in platform_outcomes.values()):
+        record_alert(table,now,code="PARTIAL_PLATFORM_FAILURE",severity="WARNING",channel="ALL",
+                     detail="One platform published while another failed; check per-channel receipts",
+                     metadata=platform_outcomes)
+    return {"status":"EXECUTED","day":day,"published":published,"channels":channel_results}
+
 

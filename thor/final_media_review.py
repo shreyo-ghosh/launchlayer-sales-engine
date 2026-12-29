@@ -11,6 +11,7 @@ from pathlib import Path
 
 PROFILES={
     "short":{"size":(1080,1920),"seconds":(15,60)},
+    "reel":{"size":(1080,1920),"seconds":(15,90)},
     "flagship":{"size":(1920,1080),"seconds":(60,900)},
 }
 RUBRIC={"opening":20,"technical_accuracy":20,"educational_value":15,"visual_quality":15,
