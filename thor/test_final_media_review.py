@@ -60,6 +60,14 @@ class MediaReviewTests(unittest.TestCase):
             r=review(self.packet);edit(r)
             with self.assertRaises(ValueError):m.assess(self.packet,r)
 
+    def test_reel_profile_supports_up_to_90s_and_rejects_out_of_bounds(self):
+        self.assertEqual(m.PROFILES["reel"],{"size":(1080,1920),"seconds":(15,90)})
+        reel_packet={"media_sha256":"c"*64,"profile":"reel","machine_pass":True,"facts":{"duration_seconds":79.08}}
+        res=m.assess(reel_packet,review(reel_packet))
+        self.assertEqual(res["state"],"REVIEW_PACKET_READY")
+        self.assertEqual(res["score"],100)
+        self.assertFalse(res["publication_authorized"])
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"offline media tools required")
     def test_actual_mp4_decode_and_machine_rejection(self):
         with tempfile.TemporaryDirectory() as tmp:
